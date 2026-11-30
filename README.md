@@ -17,11 +17,11 @@
 | 写作02｜学术语言润色 | `writing02-skill-submission/submission` | 1.2.0 |
 | 写作04｜参考文献与引用管理 | `writing04-skill-submission/submission` | 1.3.0 |
 | 写作08｜引言与相关工作写作 | `writing08-skill-submission/submission` | 1.2.0 |
-| 写作09｜方法与实验章节写作 | `writing09-skill-submission/submission` | 2.3.0 |
+| 写作09｜方法与实验章节写作 | `writing09-skill-submission/submission` | 2.4.0 |
 | 写作13｜LaTeX 写作与编译 | `writing13-skill-submission/submission` | 1.7.0 |
 
 ## 说明
 
-- `writing09` 的 2.3.0 包按 Harbor canonical 路径 `/app/submission/SKILL.md` 组织；GitHub 上的 `submission/` 目录对应这一布局。
+- `writing09` 的 2.4.0 包按 Harbor canonical 路径 `/app/submission/SKILL.md` 组织；GitHub 上的 `submission/` 目录对应这一布局。
 - 部分历史目录中的 `GITHUB_URL.txt` 可能保留旧地址；以本 README 的目录链接为准。
 - 仓库中的示例输出用于演示 Skill。

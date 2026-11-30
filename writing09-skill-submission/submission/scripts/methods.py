@@ -1537,7 +1537,8 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
 
     if out_dir is not None:
         expected = ["methods.md", "param_table.csv", "fact_map.json",
-                    "questions.md", "review.md", "check_report.json"]
+                    "questions.md", "review.md", "check_report.json",
+                    "config-check.json", "hyperparameters.json"]
         present = sum(1 for rel in expected if (Path(out_dir) / rel).is_file())
         add("V-ARTIFACT", "核心交付文件存在", len(expected), present,
             len(expected) - present)
@@ -1563,16 +1564,13 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
     return checks
 
 
-def cmd_build(wk_dir, result):
+def cmd_build(wk_dir, result, *, write_result=True):
     state = C.read_json(wk_dir / "facts.json", {})
     facts = state.get("facts", [])
     conflicts = state.get("conflicts", [])
     gaps = state.get("gaps", [])
     draft_path = wk_dir / "draft.md"
     draft = C.read_text(draft_path) or ""
-    if not draft:
-        print(json.dumps({"status": "failed", "reason": "no draft.md"}, ensure_ascii=False))
-        return
 
     issues, fact_map, stats = analyze_draft(draft, facts, conflicts, gaps)
     review = {
@@ -1601,12 +1599,13 @@ def cmd_build(wk_dir, result):
         md.append(f"- [{i['code']}] L{i['line']} `{i['token']}` — {i['message']}")
     (wk_dir / "review.md").write_text("\n".join(md), encoding="utf-8")
 
-    result["verification"] = {
-        "checks": _verification_checks(review, state, facts, [], draft=draft),
-        "fail_count": review["fail_count"], "warn_count": review["warn_count"],
-    }
-    result["coverage"] = _coverage_result(state)
-    C.write_result(result)
+    if write_result:
+        result["verification"] = {
+            "checks": _verification_checks(review, state, facts, [], draft=draft),
+            "fail_count": review["fail_count"], "warn_count": review["warn_count"],
+        }
+        result["coverage"] = _coverage_result(state)
+        C.write_result(result)
     print(json.dumps({"prose_numbers": review["prose_numbers"], "mapped": review["mapped"],
                       "unsourced": review["unsourced"], "conflicts": len(conflicts),
                       "fail": review["fail_count"], "warn": review["warn_count"]}, ensure_ascii=False))
@@ -1689,29 +1688,33 @@ def _missing_reason(k, draft, param_rows, fact_map_data):
 
 def _fill_contract_values(contract, draft, param_rows, fact_map_data, questions, contract_status=None,
                           existing=None):
-    """把 output_contract 的字段名映射为实际值（status/run_status 先占位，最后再填）。
-
-    Unknown fields are not silently overwritten: an Agent may have explicitly
-    filled them in result.json before finalize.  Empty unknowns remain None and
-    are honestly reported as missing.
-    """
-    out = {}
+    """Populate known contract fields and preserve agent-authored extensions."""
     existing = existing or {}
-    for n in _contract_field_names(contract):
-        k = str(n)
-        if k in ("status", "run_status"):
+    values = {
+        "case_id": existing.get("case_id"),
+        "config_check": existing.get("config_check"),
+        "hyperparameters": existing.get("hyperparameters"),
+        "change_log": existing.get("changes"),
+        "preserved_facts": param_rows,
+        "evidence_map": fact_map_data,
+        "deliverable": draft,
+    }
+    out = {}
+    for k in _contract_field_names(contract):
+        normalized = _canon_key(k)
+        if normalized in _STATUS_FIELDS:
             out[k] = contract_status
-        elif k in ("methods_section", "methods", "chapter", "manuscript", "section", "document", "content"):
+        elif normalized in ("methods_section", "methods", "chapter", "manuscript", "section", "document", "content"):
             out[k] = draft or ""
-        elif k in ("parameter_table", "params", "parameters", "param_table"):
+        elif normalized in ("parameter_table", "params", "parameters", "param_table"):
             out[k] = param_rows
-        elif k in ("source_map", "fact_map", "evidence", "sources", "source_mapping", "provenance"):
+        elif normalized in ("source_map", "fact_map", "source_mapping", "provenance"):
             out[k] = fact_map_data
-        elif k in ("open_questions", "questions", "needs_confirmation", "uncertainty", "pending"):
+        elif normalized in _QUESTION_FIELDS and normalized not in ("uncertainty", "pending_human"):
             out[k] = questions
-        elif k == "fields":
-            continue
-        else:
+        elif normalized in values:
+            out[k] = values[normalized]
+        elif k != "fields":
             out[k] = existing.get(k) if _non_empty(existing.get(k)) else None
     return out
 
@@ -1889,13 +1892,8 @@ def _parameter_rows(facts, conflicts):
             continue
         obj = _object_of(f)
         scope = canon_scope(f.get("scope"))
-        # Dataset/baseline/model names and versions legitimately share a key;
-        # keep their object in the identity.  Other parameters are identified
-        # by key+value so a log echo cannot duplicate the config row.
-        if key in ("name", "version", "dataset", "corpus", "benchmark"):
-            sig = (key, str(f.get("value", "")), scope, obj)
-        else:
-            sig = (key, str(f.get("value", "")))
+        # A parameter with the same value in two phases still has two sources.
+        sig = (key, str(f.get("value", "")), scope, obj)
         quality = (1 if obj else 0, 1 if f.get("path") else 0,
                    1 if f.get("kind") in ("config", "parameter", "hyperparameter") else 0,
                    1 if str(f.get("file", "")).endswith((".yaml", ".yml", ".json", ".toml", ".ini")) else 0)
@@ -1908,11 +1906,33 @@ def _parameter_rows(facts, conflicts):
             "object": _object_of(f), "scope": canon_scope(f.get("scope")),
             "source": f"{f['file']}:{f['line']}",
             "status": "conflicting" if f.get("id") in conflict_ids else "ok",
+            "fact_id": f["id"],
         })
     order = {"data": 0, "training": 1, "evaluation": 2, "environment": 3,
              "hardware": 4, "baseline": 5}
     rows.sort(key=lambda r: (order.get(r["object"], 9), r["name"], str(r["value"])))
     return rows
+
+
+def _config_checks(param_rows, fact_map, review):
+    """Keep material evidence separate from the claims validated in the draft."""
+    rejected = {(issue["line"], issue["token"]) for issue in review.get("issues", [])
+                if issue["code"] in ("X01", "T02", "C1")}
+    mapped = {}
+    for entry in fact_map.get("fact_map", []):
+        fact_id = entry.get("fact")
+        if fact_id and (entry["line"], entry["token"]) not in rejected:
+            mapped.setdefault(fact_id, []).append({
+                "line": entry["line"], "token": entry["token"], "type": entry["type"],
+            })
+    checks = []
+    for row in param_rows:
+        references = mapped.get(row["fact_id"], [])
+        status = "conflicting" if row["status"] == "conflicting" else "not_checked_in_draft"
+        if references and status != "conflicting":
+            status = "mapped_in_draft"
+        checks.append({**row, "draft_references": references, "status": status})
+    return {"checks": checks, "issues": review.get("issues", [])}
 
 
 def _validate_contract(result_path, contract):
@@ -1924,13 +1944,13 @@ def _validate_contract(result_path, contract):
     elif isinstance(contract, list):
         names = contract
     missing, null = [], []
-    for n in names:
-        k = str(n)
+    required = set(_required_contract_fields(contract))
+    for k in _contract_field_names(contract):
         if k == "fields":
             continue
         if k not in data:
             missing.append(k)
-        elif data[k] is None or (isinstance(data[k], str) and not data[k].strip()):
+        elif data[k] is None or (k in required and not _non_empty(data[k])):
             null.append(k)
     return {"contract_fields": list(names), "missing": missing, "null": null,
             "ok": not (missing or null)}
@@ -1938,13 +1958,15 @@ def _validate_contract(result_path, contract):
 
 def cmd_finalize(wk_dir, out_dir, result):
     state = C.read_json(wk_dir / "facts.json", {})
-    review = C.read_json(wk_dir / "check_report.json", {})
+    review = cmd_build(wk_dir, result, write_result=False)
     facts = state.get("facts", [])
     conflicts = state.get("conflicts", [])
     gaps = state.get("gaps", [])
     draft = C.read_text(wk_dir / "draft.md") or ""
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("methods.md", "methods.docx", "methods.pdf", "methods_preview.pdf", "param_table.md"):
+        (out_dir / name).unlink(missing_ok=True)
     # 正文 + 附件
     docx_ok = False
     pdf_ok = False
@@ -1961,7 +1983,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     # 参数表（名称/取值/单位/作用对象/作用域/来源/状态）
     param_rows = _parameter_rows(facts, conflicts)
     _write_csv(out_dir, "param_table.csv",
-               ["name", "value", "unit", "object", "scope", "source", "status"], param_rows)
+               ["name", "value", "unit", "object", "scope", "source", "status", "fact_id"], param_rows)
     if param_rows:
         md = ["| name | value | unit | object | scope | source | status |",
               "|---|---|---|---|---|---|---|"]
@@ -1970,8 +1992,18 @@ def cmd_finalize(wk_dir, out_dir, result):
                       f"{r['scope']} | {r['source']} | {r['status']} |")
         (out_dir / "param_table.md").write_text("\n".join(md), encoding="utf-8")
 
-    # fact_map
-    C.write_json(out_dir / "fact_map.json", {"facts": facts, "map": C.read_json(wk_dir / "fact_map.json", {})})
+    fact_map_data = C.read_json(wk_dir / "fact_map.json", {})
+    C.write_json(out_dir / "fact_map.json", {"facts": facts, "map": fact_map_data})
+    config_checks = _config_checks(param_rows, fact_map_data, review)
+    by_id = {fact["id"]: fact for fact in facts}
+    hyperparameters = [row for row in param_rows
+                       if _fact_category(by_id[row["fact_id"]]) == "parameters"
+                       and row["scope"] not in ("val", "test", "baseline")]
+    C.write_json(out_dir / "config-check.json", config_checks)
+    C.write_json(out_dir / "hyperparameters.json", hyperparameters)
+    result["config_check"] = config_checks
+    result["hyperparameters"] = hyperparameters
+    result["changes"] = [{"action": "generated", "artifact": "methods.md", "source": "work/draft.md"}] if draft else []
 
     # questions.md
     qmd = ["# 待作者确认问题", ""]
@@ -2000,7 +2032,6 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["output_contract"] = contract if contract else result.get("output_contract", {})
 
     # 必填字段判定：status 由「必填字段是否非空 + 证据校验」共同决定，不由乐观决定。
-    fact_map_data = C.read_json(wk_dir / "fact_map.json", {})
     questions_list = [q for q in qmd if q.startswith("- ")]
     contract_vals = _fill_contract_values(contract, draft, param_rows, fact_map_data, questions_list,
                                           existing=result)
@@ -2047,13 +2078,14 @@ def cmd_finalize(wk_dir, out_dir, result):
                          f"无来源 {review.get('unsourced', 0)} 个，fail {review.get('fail_count', 0)}。")
     artifacts = []
     for rel in ("methods.md", "methods.docx", "methods_preview.pdf", "param_table.csv",
-                "param_table.md", "fact_map.json", "questions.md", "review.md", "check_report.json"):
+                "param_table.md", "fact_map.json", "questions.md", "review.md", "check_report.json",
+                "config-check.json", "hyperparameters.json"):
         if rel == "methods.docx" and not docx_ok:
             continue
         if rel == "methods_preview.pdf" and not pdf_ok:
             continue
         if (out_dir / rel).exists():
-            artifacts.append({"path": f"outputs/{rel}", "kind": "output"})
+            artifacts.append({"path": rel, "kind": "output"})
     result["artifacts"] = artifacts
     result["primary_result"] = {
         "facts": facts, "parameters": param_rows, "conflicts": conflicts, "gaps": gaps,
@@ -2095,12 +2127,11 @@ def cmd_finalize(wk_dir, out_dir, result):
     if contract_missing_info:
         uncertainties.append("存在空必填契约字段，详见 missing_information。")
     result["uncertainty"] = uncertainties
-    result["changes"] = [{"action": "generated", "artifact": "methods.md", "source": "work/draft.md"}] if draft else []
     started = state.get("extract_started_at")
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.3.0"},
+        "script_versions": {"methods.py": "2.4.0"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)

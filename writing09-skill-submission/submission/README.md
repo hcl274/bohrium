@@ -29,6 +29,7 @@ Python 标准库实现主流程；读取 PDF 文本层调用预装 `pdftotext`�
 - 工作：`/app/work/brief.md`（数据/步骤/设置/对照/复现/限制六段清单与冲突缺口）
 - 输出：`/app/output/`
   - `methods.md` + `methods.docx`（可编辑）+ `methods_preview.pdf`（预览）
+  - `config-check.json`（带来源的配置核对与正文行定位）、`hyperparameters.json`（训练参数候选）
   - `param_table.csv/.md`（名称/取值/单位/作用对象/作用域/来源/状态）
   - `fact_map.json`（正文↔事实映射）、`questions.md`（缺口+冲突追问）
   - `review.md`、`check_report.json`、`result.json`（回填 output_contract + `missing_information` + `contract_validation` + 逐项 `verification.checks`）
