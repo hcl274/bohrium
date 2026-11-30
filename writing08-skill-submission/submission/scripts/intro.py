@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 import _common as C
+from citation_style import resolve_author_year
 
 BANNED_PHRASES = [
     "近年来受到广泛关注", "随着人工智能的发展", "众所周知", "越来越多的研究",
@@ -124,10 +125,11 @@ def _find_sources(in_dir: Path) -> list:
                 if isinstance(items, list):
                     for it in items:
                         if isinstance(it, dict):
+                            authors = it.get("authors") or it.get("author") or it.get("au") or ""
                             sources.append({
                                 "key": str(it.get("id") or it.get("key") or it.get("citekey") or f"s{len(sources) + 1}"),
                                 "title": str(it.get("title") or it.get("ti") or ""),
-                                "authors": str(it.get("authors") or it.get("author") or it.get("au") or ""),
+                                "authors": " and ".join(map(str, authors)) if isinstance(authors, list) else str(authors),
                                 "year": str(it.get("year") or it.get("py") or ""),
                                 "venue": str(it.get("venue") or it.get("journal") or it.get("jo") or ""),
                                 "doi": str(it.get("doi") or it.get("do") or ""),
@@ -227,6 +229,7 @@ def _find_task_spec(case: dict) -> dict:
 def _read_corpus_files(in_dir: Path) -> dict:
     """Read text by relative path, preserving file and line boundaries."""
     parts = {}
+    pdf_deadline = time.monotonic() + 90
     for rel in C.discover_inputs(in_dir)["files"]:
         p = Path(rel)
         low = p.name.lower()
@@ -234,6 +237,13 @@ def _read_corpus_files(in_dir: Path) -> dict:
             continue
         if p.suffix.lower() in (".txt", ".md", ".markdown"):
             parts[Path(rel).relative_to(in_dir).as_posix()] = C.read_text(p)
+        elif p.suffix.lower() == ".pdf":
+            remaining = pdf_deadline - time.monotonic()
+            if remaining <= 0:
+                continue
+            rc, extracted, _ = C.run_cmd(["pdftotext", "-layout", str(p), "-"], timeout=min(20, remaining))
+            if rc == 0:
+                parts[Path(rel).relative_to(in_dir).as_posix()] = extracted
         elif p.suffix.lower() in (".html", ".htm"):
             parts[Path(rel).relative_to(in_dir).as_posix()] = re.sub(r"<[^>]+>", " ", C.read_text(p))
     return {name: value for name, value in parts.items() if value.strip()}
@@ -255,7 +265,13 @@ def _source_documents(sources, files):
         entries = []
         if len(candidates) == 1:
             name = candidates[0]
-            entries.append({"file": name, "access": "text", "text": files[name]})
+            if Path(name).suffix.lower() == ".pdf":
+                for page, text in enumerate(files[name].split("\f"), 1):
+                    if text.strip():
+                        entries.append({"file": name, "access": "pdf_text",
+                                        "page": page, "text": text})
+            else:
+                entries.append({"file": name, "access": "text", "text": files[name]})
         if source.get("abstract"):
             entries.append({"file": source["metadata_file"], "access": "abstract",
                             "text": source["abstract"]})
@@ -270,6 +286,8 @@ def _quote_locations(entries, quote):
         if quote not in C.normalize_quote(text):
             continue
         hit = {"file": doc["file"], "access": doc["access"]}
+        if "page" in doc:
+            hit["page"] = doc["page"]
         if doc["access"] == "text":
             # Prefer an exact line; multi-line matches retain the file.
             for line, raw in enumerate(text.splitlines(), 1):
@@ -289,13 +307,19 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
     corpus_text = "\n".join(material_files.values())
     C.write_json(wk_dir / "sources.json", {"sources": sources, "count": len(sources),
                                            "corpus_text": corpus_text,
-                                           "source_documents": _source_documents(sources, material_files)})
+                                           "source_documents": _source_documents(sources, material_files),
+                                           "material_files": material_files})
 
     disc = C.discover_inputs(in_dir)
     case = {}
     if disc["case_json"]:
         case = C.read_json(in_dir / disc["case_json"][0], {}) or {}
     task_spec = _find_task_spec(case)
+    if not task_spec.get("citation_format") and disc["task_md"]:
+        task = C.read_text(Path(disc["task_md"][0]))
+        match = re.search(r"(?im)^\s*(?:[-*]\s*)?(?:citation (?:format|style)|引用格式|引文格式)\s*[:：]\s*([^\n]+)", task)
+        if match:
+            task_spec["citation_format"] = match[1].strip()
     C.write_json(wk_dir / "task_spec.json", task_spec)
 
     # 把来源逐条写进 result.sources（可逐条核对的引用清单），而不是只放一个计数。
@@ -360,7 +384,8 @@ def _split_statements(text: str) -> list:
     """
     parts = []
     for chunk in re.split(r"\n+", text):
-        for sub in re.split(r"(?<=[。！？!?])\s*|(?<=\.)\s+(?!\[\d)", chunk):
+        boundary = r"(?<=[。！？!?])\s*|(?<!et al\.)(?<!pp\.)(?<=\.)\s+(?!\[\d|[(（]\d{4})"
+        for sub in re.split(boundary, chunk, flags=re.I):
             s = sub.strip()
             if s:
                 parts.append(s)
@@ -405,12 +430,35 @@ _BOUNDED_GAP = re.compile(
 # check：全部机械校验集中于此，check 与 selftest 共用
 # ---------------------------------------------------------------------------
 
-def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "", source_documents=None) -> dict:
+def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "",
+                source_documents=None, citation_format="") -> dict:
     text = manuscript.get("text", "")
-    citations = _extract_citations(text)
+    style = str(citation_format or "").lower()
+    author_year = bool(re.search(r"author|apa|harvard|著者|年份|authoryear", style))
+    numeric_refs = _extract_citations(text)
+
+    def references(statement):
+        numeric = set(_extract_citations(statement))
+        if author_year:
+            resolved, _, _ = resolve_author_year(statement, sources)
+            return numeric | resolved
+        return numeric
+
+    def normalized_claim(statement):
+        if author_year:
+            _, _, statement = resolve_author_year(statement, sources)
+        return _claim_text(statement)
+
+    citations = sorted(references(text))
     n_sources = len(sources)
     spans = _section_positions(text)
     issues, warnings = [], []
+
+    if author_year:
+        if numeric_refs:
+            issues.append("citation_format_mismatch=author_year_expected")
+        _, unresolved, _ = resolve_author_year(text, sources)
+        issues.extend(f"author_year_unresolved={label}" for label in sorted(unresolved))
 
     # 1) 四段齐全 + 按 背景<相关工作<空白<贡献 顺序承接
     canonical = [name for name, _ in _SECTION_MARKERS if name in spans]
@@ -430,7 +478,7 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
     for st in _split_statements(text):
         if any(b in st for b in BANNED_PHRASES):
             issues.append(f"banned_phrase_in={st[:30]}")
-        if re.search(_PRIOR_WORK_HINT, st) and not re.search(r"\[\d", st) and not _AUTHOR_JUDGE_HINT.search(st):
+        if re.search(_PRIOR_WORK_HINT, st) and not references(st) and not _AUTHOR_JUDGE_HINT.search(st):
             if re.search(r"(20\d\d|19\d\d|达到|实现|表明|发现|achieve|report|propose|show)", st):
                 issues.append(f"unsourced_claim_in={st[:40]}")
 
@@ -444,7 +492,7 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
 
     # 5) 研究空白必须由已引文献推出（题面"说得实"）——空白段至少含一条引用
     if "gap" in spans:
-        gap_cites = _extract_citations(spans["gap"])
+        gap_cites = references(spans["gap"])
         if not gap_cites:
             issues.append("gap_without_citation")
         for statement in _split_statements(spans["gap"]):
@@ -466,7 +514,7 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
     claims = claim_map.get("claims", [])
     claimed_numbers = set()
     corpus_norm = C.normalize_quote(corpus_text)
-    cited_statements = [(statement, set(_extract_citations(statement)))
+    cited_statements = [(statement, references(statement))
                         for statement in _split_statements(text)]
     mapped_statements = set()
     evidence_checks = []
@@ -481,9 +529,9 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         anchor = str(cl.get("anchor", "")).strip()
         if not anchor:
             issues.append(f"claim_{i}_no_anchor")
-        claim = _claim_text(str(cl.get("claim") or ""))
+        claim = normalized_claim(str(cl.get("claim") or ""))
         linked = [j for j, (statement, refs) in enumerate(cited_statements)
-                  if valid and claim and claim in _claim_text(statement) and set(nums) <= refs]
+                  if valid and claim and claim in normalized_claim(statement) and set(nums) <= refs]
         if not linked:
             issues.append(f"claim_{i}_not_linked_to_cited_statement")
         else:
@@ -556,7 +604,10 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     corpus_text = sources_data.get("corpus_text", "")
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
     claim_map = C.read_json(wk_dir / "claim_map.json", {})
-    verification = _run_checks(sources, manuscript, claim_map, corpus_text, sources_data.get("source_documents"))
+    task_spec = C.read_json(wk_dir / "task_spec.json", {})
+    verification = _run_checks(sources, manuscript, claim_map, corpus_text,
+                               sources_data.get("source_documents"), task_spec.get("citation_format", ""))
+    _add_alignment_check(verification, manuscript.get("text", ""), wk_dir, sources_data)
     C.write_json(wk_dir / "verification.json", verification)
     result["verification"] = {"checks": [], "fail_count": verification["fail_count"],
                               "warn_count": verification["warn_count"]}
@@ -731,6 +782,38 @@ def _decide_status(verification: dict, missing: list) -> str:
     return "failed"
 
 
+def _audit_gap_responses(text, mapping, files):
+    """Locate exact excerpts for both manuscript claims and the target evidence."""
+    sections = _section_positions(text)
+    rows = []
+    for i, item in enumerate(mapping.get("links", []), 1):
+        gap = C.normalize_quote(str(item.get("gap") or ""))
+        response = C.normalize_quote(str(item.get("contribution") or ""))
+        source = item.get("target_file") or ""
+        quote = C.normalize_quote(str(item.get("target_quote") or ""))
+        scope = str(item.get("scope") or "").strip()
+        pages = files.get(source, "").split("\f") if Path(source).suffix.lower() == ".pdf" else [files.get(source, "")]
+        page = next((p for p, value in enumerate(pages, 1)
+                     if quote and quote in C.normalize_quote(value)), None)
+        located = bool(gap and gap in C.normalize_quote(sections.get("gap", ""))
+                       and response and response in C.normalize_quote(sections.get("contributions", ""))
+                       and page and scope)
+        rows.append({"index": i, "gap": gap, "scope": scope, "contribution": response,
+                     "target_file": source, "target_quote": quote, "located": located,
+                     "target_page": page if Path(source).suffix.lower() == ".pdf" else None})
+    return rows
+
+
+def _add_alignment_check(verification, text, wk_dir, sources_data):
+    alignment = _audit_gap_responses(text, C.read_json(wk_dir / "gap_response_map.json", {}),
+                                     sources_data.get("material_files", {}))
+    verification["gap_response_alignment"] = alignment
+    if alignment:
+        misses = [row for row in alignment if not row["located"]]
+        verification["issues"].extend(f"gap_response_unlocated={row['index']}" for row in misses)
+        verification["fail_count"] += len(misses)
+
+
 def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
     text = manuscript.get("text", "")
@@ -738,8 +821,11 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     change_log = C.read_json(wk_dir / "change_log.json", {})
     sources_data = C.read_json(wk_dir / "sources.json", {})
     sources = sources_data.get("sources", [])
+    task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""),
-                               sources_data.get("source_documents"))
+                               sources_data.get("source_documents"), task_spec.get("citation_format", ""))
+    _add_alignment_check(verification, text, wk_dir, sources_data)
+    alignment = verification["gap_response_alignment"]
     C.write_json(wk_dir / "verification.json", verification)
     missing_information = _build_missing_information(sources, manuscript, claim_map)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -749,6 +835,11 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     else:
         manuscript_path.unlink(missing_ok=True)
     C.write_json(out_dir / "verification.json", verification)
+    alignment_path = out_dir / "gap_response_alignment.json"
+    if alignment:
+        C.write_json(alignment_path, alignment)
+    else:
+        alignment_path.unlink(missing_ok=True)
     cmd_sources(wk_dir, out_dir)
     cmd_map(wk_dir, out_dir)
     try:
@@ -787,7 +878,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         "manuscript_path": str(manuscript_path) if manuscript_path.is_file() else None,
         "sections": _section_positions(text),
         "claims": claim_map.get("claims", []),
-        "task_spec": C.read_json(wk_dir / "task_spec.json", {}),
+        "task_spec": task_spec,
+        "gap_response_alignment": alignment,
     }
     # 引用格式是否驱动正文渲染：author-year/APA 类任务下仍用 [N] 数值引用 → 提示
     task_spec = primary["task_spec"] or {}
@@ -808,6 +900,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         "manuscript": text, "text": text, "manuscript_path": primary["manuscript_path"],
         "claim_source_map": primary["claims"], "claim_map": primary["claims"],
         "change_log": change_log.get("changes", []), "changes": change_log.get("changes", []),
+        "gap_response_alignment": alignment,
     }
     for name, section in primary["sections"].items():
         values[name] = section.partition("\n")[2].strip()
@@ -829,7 +922,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
             result[key] = values[key]
         elif key not in result:
             result[key] = None
-        if key in required and result[key] in (None, ""):
+        if key in required and result[key] in (None, "", [], {}):
             missing_information.append({"field": key, "required": True, "value": None,
                                         "reason": "案例要求的字段尚未填入可用内容。"})
     status = _decide_status(verification, missing_information)
@@ -841,7 +934,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         f"校验 fail {verification.get('fail_count', 0)}，必填字段缺失 {len(missing_information)}。"
     )
     artifacts = []
-    for rel in ("manuscript.md", "sources_used.md", "claim_source_map.md", "change_log.md", "verification.json"):
+    for rel in ("manuscript.md", "sources_used.md", "claim_source_map.md", "change_log.md", "verification.json", "gap_response_alignment.json"):
         p = out_dir / rel
         if p.exists():
             artifacts.append({"path": str(p), "kind": "markdown"})

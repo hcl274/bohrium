@@ -22,7 +22,7 @@
 
 ## 依赖
 
-纯 Python 标准库，无第三方依赖。
+核心使用 Python 标准库。PDF 文本层读取使用可选的系统工具 `pdftotext`，扫描件及不可读 PDF 需 Agent 补证。
 
 ## 输入 / 输出
 
@@ -33,6 +33,7 @@
   - `claim_source_map.md` 论断→来源映射
   - `change_log.md` 修改记录
   - `verification.json` 终稿重新校验的报告
+  - `gap_response_alignment.json` 有提供空白回应映射时记录两段正文和本文证据定位
   - `result.json` 结构化结果（16 必填顶层字段 + `missing_information`；`evidence` 由 claim_map 逐条生成，`sources` 为逐条来源记录，`status` 由字段值与校验结果算出）
 
 ## 调用步骤

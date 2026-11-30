@@ -1,6 +1,14 @@
 # 写作08｜引言与相关工作写作
 
-**v1.4.0** 在逐句校验上补充按文献核对引句和研究空白证据。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+**v1.5.0** 补充 PDF 按页核对、著者–年份引用和研究空白与贡献对照。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+
+## v1.5.0 验证
+
+- 自建两页 PDF 的相关工作引句只在第 2 页出现，校验返回文献和页码。无文本层 PDF 不生成原文证据。
+- 自建 APA 稿件包含叙述式与括号式引用，两种都能回到来源表；替换为来源表不存在的著者后报告异常。
+- 自建研究空白回应记录连接稿件两段及本文 PDF 第 2 页结果。替换为材料中不存在的目标引句后报告无法定位，交付降为 partial。
+
+著者–年份校验覆盖常见写法。复杂姓氏、扫描 PDF 和科学推论需要核对具体材料。正式案例效果待平台验证。
 
 ## v1.4.0 验证
 

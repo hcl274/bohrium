@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.4.0
+version: 1.5.0
 license: MIT
 ---
 
@@ -91,6 +91,12 @@ license: MIT
 
 先按研究问题和评测范围记录每篇文献的所用数据、对照条件与明确局限，再选有共同条件的文献比较。JSON 文献记录可用 `text_file` 关联输入内的可读文本，或用唯一的文献键同名文件。摘要从文献元数据中单独读取。对空白段中每个引用，登记一条对应的论断和该文献的原文引句，再说明该局限覆盖的场景，以及本文的哪项方法或结果回应了它。若没有该文献的可读材料或本文证据，标为待核实。引句通过匹配后，仍须查阅上下文判断它是否支持正文。
 
+### 引用格式与空白回应
+
+案例指定 APA、Harvard 或著者–年份时，正文用常见著者–年份形式，例如 `Smith (2022)`、`(Smith & Lee, 2022; Chen, 2023)`。论断映射的 `source_numbers` 继续使用来源库的内部编号。作者和年份出现歧义时，先核对文献元数据。PDF 文件可用 `text_file` 明确关联，或用唯一的文献键同名 PDF。
+
+为据实回应研究空白，在 `work/gap_response_map.json` 写 `links` 数组。每条填写 `gap`（空白段逐字片段）、`scope`（适用场景）、`contribution`（贡献段逐字片段）、`target_file`（本文材料的相对路径）及 `target_quote`（该材料中的原文证据）。输出 `gap_response_alignment.json` 的 `located` 表示这些文本位置可找到。判断证据是否真正对应科学主张时，仍需结合上下文。
+
 ## Validation
 
 以下检查由 `scripts/intro.py check` 真实执行（`_run_checks`，check 与 selftest 共用同一函数）：
@@ -135,7 +141,7 @@ license: MIT
 - 预算：**64 次模型请求 / 900 秒 / 单次响应 16384 token（含推理）**。
 - `prep` 后立即写 partial `result.json`（`status=partial`）；`check`/`finalize` 各重写一次。
 - 接近 **780 秒** 或 **56 次请求** 时停止扩写，直接 `finalize` 收尾；已写内容不删。
-- 纯 Python 标准库，无第三方依赖；素材 PDF 无 PyMuPDF 时不抽全文，诚实留空语料（quote 匹配仅对可读文本素材）。
+- 纯 Python 标准库，无第三方依赖；PDF 文本层由环境中的 `pdftotext` 按页读取，无文本层或缺工具的材料保留待核实。
 
 ## 写作规则（六条铁律）
 
