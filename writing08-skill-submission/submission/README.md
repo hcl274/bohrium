@@ -33,6 +33,7 @@
   - `claim_source_map.md` 论断→来源映射
   - `change_log.md` 修改记录
   - `verification.json` 终稿重新校验的报告
+  - `comparison_matrix.json` 提供比较底稿时生成，记录同维度分组、局限及各自出处
   - `gap_response_alignment.json` 有提供空白回应映射时记录两段正文和本文证据定位
   - `result.json` 结构化结果（16 必填顶层字段 + `missing_information`；`evidence` 由 claim_map 逐条生成，`sources` 为逐条来源记录，`status` 由字段值与校验结果算出）
 

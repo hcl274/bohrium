@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.5.0
+version: 1.6.0
 license: MIT
 ---
 
@@ -96,6 +96,12 @@ license: MIT
 案例指定 APA、Harvard 或著者–年份时，正文用常见著者–年份形式，例如 `Smith (2022)`、`(Smith & Lee, 2022; Chen, 2023)`。论断映射的 `source_numbers` 继续使用来源库的内部编号。作者和年份出现歧义时，先核对文献元数据。PDF 文件可用 `text_file` 明确关联，或用唯一的文献键同名 PDF。
 
 为据实回应研究空白，在 `work/gap_response_map.json` 写 `links` 数组。每条填写 `gap`（空白段逐字片段）、`scope`（适用场景）、`contribution`（贡献段逐字片段）、`target_file`（本文材料的相对路径）及 `target_quote`（该材料中的原文证据）。输出 `gap_response_alignment.json` 的 `located` 表示这些文本位置可找到。判断证据是否真正对应科学主张时，仍需结合上下文。
+
+### 跨文献比较矩阵
+
+`prep` 生成 `work/comparison_brief.md`。按实际材料为每个比较维度在 `work/comparison_matrix.json` 写入 `rows`，每行包括唯一 `id`、`source_number`、`dimension`、`finding`、`evaluation_scope`、`quote`，有局限时另填 `limitation` 和 `limitation_quote`。可用的比较组至少包含同一维度下两篇有原文依据的文献。来源未交代的条件留空或在正文标明待核实。
+
+当空白基于跨文献比较时，在对应 `gap_response_map.json` 的条目中加 `basis_ids`，列出矩阵局限行的 ID。校验要求矩阵行的局限可回原文，来自同一维度下至少两篇文献，且与该空白句的引用号码一致。终稿可输出 `comparison_matrix.json`，保留证据位置。由单项研究直接指出的局限继续使用原先的逐句证据流程。比较语义和推论范围仍需核对正文及上下文。
 
 ## Validation
 

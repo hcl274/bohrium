@@ -26,6 +26,7 @@ from pathlib import Path
 
 import _common as C
 from citation_style import resolve_author_year
+from comparison_matrix import audit_gap_basis, audit_matrix
 
 BANNED_PHRASES = [
     "近年来受到广泛关注", "随着人工智能的发展", "众所周知", "越来越多的研究",
@@ -305,6 +306,12 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
     wk_dir.mkdir(parents=True, exist_ok=True)
     material_files = _read_corpus_files(in_dir)
     corpus_text = "\n".join(material_files.values())
+    brief = ["# 跨文献比较底稿", "", "| 文献编号 | 标题 | 比较维度 | 发现 | 评测范围 | 局限 |",
+             "|---|---|---|---|---|---|"]
+    for source in sources:
+        title = " ".join(source["title"].split()).replace("|", "&#124;")
+        brief.append(f"| {source['number']} | {title} | | | | |")
+    (wk_dir / "comparison_brief.md").write_text("\n".join(brief) + "\n", encoding="utf-8")
     C.write_json(wk_dir / "sources.json", {"sources": sources, "count": len(sources),
                                            "corpus_text": corpus_text,
                                            "source_documents": _source_documents(sources, material_files),
@@ -607,7 +614,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, corpus_text,
                                sources_data.get("source_documents"), task_spec.get("citation_format", ""))
-    _add_alignment_check(verification, manuscript.get("text", ""), wk_dir, sources_data)
+    _add_alignment_check(verification, manuscript.get("text", ""), wk_dir, sources_data,
+                         task_spec.get("citation_format", ""))
     C.write_json(wk_dir / "verification.json", verification)
     result["verification"] = {"checks": [], "fail_count": verification["fail_count"],
                               "warn_count": verification["warn_count"]}
@@ -782,11 +790,14 @@ def _decide_status(verification: dict, missing: list) -> str:
     return "failed"
 
 
-def _audit_gap_responses(text, mapping, files):
+def _audit_gap_responses(text, mapping, files, matrix, sources, citation_format):
     """Locate exact excerpts for both manuscript claims and the target evidence."""
     sections = _section_positions(text)
     rows = []
     for i, item in enumerate(mapping.get("links", []), 1):
+        if not isinstance(item, dict):
+            rows.append({"index": i, "located": False, "basis_issues": ["invalid_link"]})
+            continue
         gap = C.normalize_quote(str(item.get("gap") or ""))
         response = C.normalize_quote(str(item.get("contribution") or ""))
         source = item.get("target_file") or ""
@@ -798,20 +809,46 @@ def _audit_gap_responses(text, mapping, files):
         located = bool(gap and gap in C.normalize_quote(sections.get("gap", ""))
                        and response and response in C.normalize_quote(sections.get("contributions", ""))
                        and page and scope)
+        statements = [line for line in _split_statements(sections.get("gap", ""))
+                      if gap and gap in C.normalize_quote(line)]
+        basis, basis_issues = [], []
+        if "basis_ids" in item:
+            if len(statements) != 1:
+                basis_issues = ["gap_statement_not_unique"]
+            else:
+                statement = statements[0]
+                refs = set(_extract_citations(statement))
+                if re.search(r"author|apa|harvard|著者|年份", str(citation_format), re.I):
+                    resolved, _, _ = resolve_author_year(statement, sources)
+                    refs.update(resolved)
+                basis, basis_issues = audit_gap_basis(item, matrix, refs)
         rows.append({"index": i, "gap": gap, "scope": scope, "contribution": response,
+                     "basis_ids": item.get("basis_ids", []), "basis_issues": basis_issues,
+                     "basis_locators": [{"source_number": row["source_number"],
+                                         "locators": row["limitation_locators"]} for row in basis],
                      "target_file": source, "target_quote": quote, "located": located,
                      "target_page": page if Path(source).suffix.lower() == ".pdf" else None})
     return rows
 
 
-def _add_alignment_check(verification, text, wk_dir, sources_data):
+def _add_alignment_check(verification, text, wk_dir, sources_data, citation_format):
+    matrix = audit_matrix(C.read_json(wk_dir / "comparison_matrix.json", {}),
+                          sources_data.get("source_documents", {}), _quote_locations, C.normalize_quote)
+    verification["comparison_matrix"] = matrix
+    verification["issues"].extend(matrix["issues"])
+    verification["fail_count"] += len(matrix["issues"])
     alignment = _audit_gap_responses(text, C.read_json(wk_dir / "gap_response_map.json", {}),
-                                     sources_data.get("material_files", {}))
+                                     sources_data.get("material_files", {}), matrix,
+                                     sources_data.get("sources", []), citation_format)
     verification["gap_response_alignment"] = alignment
     if alignment:
         misses = [row for row in alignment if not row["located"]]
         verification["issues"].extend(f"gap_response_unlocated={row['index']}" for row in misses)
         verification["fail_count"] += len(misses)
+        basis_failures = [f"gap_response_basis_invalid={row['index']}:{issue}"
+                          for row in alignment for issue in row["basis_issues"]]
+        verification["issues"].extend(basis_failures)
+        verification["fail_count"] += len(basis_failures)
 
 
 def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
@@ -824,7 +861,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""),
                                sources_data.get("source_documents"), task_spec.get("citation_format", ""))
-    _add_alignment_check(verification, text, wk_dir, sources_data)
+    _add_alignment_check(verification, text, wk_dir, sources_data, task_spec.get("citation_format", ""))
     alignment = verification["gap_response_alignment"]
     C.write_json(wk_dir / "verification.json", verification)
     missing_information = _build_missing_information(sources, manuscript, claim_map)
@@ -840,6 +877,12 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         C.write_json(alignment_path, alignment)
     else:
         alignment_path.unlink(missing_ok=True)
+    matrix = verification["comparison_matrix"]
+    matrix_path = out_dir / "comparison_matrix.json"
+    if matrix["rows"] or matrix["issues"]:
+        C.write_json(matrix_path, matrix)
+    else:
+        matrix_path.unlink(missing_ok=True)
     cmd_sources(wk_dir, out_dir)
     cmd_map(wk_dir, out_dir)
     try:
@@ -880,6 +923,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         "claims": claim_map.get("claims", []),
         "task_spec": task_spec,
         "gap_response_alignment": alignment,
+        "comparison_matrix": matrix,
     }
     # 引用格式是否驱动正文渲染：author-year/APA 类任务下仍用 [N] 数值引用 → 提示
     task_spec = primary["task_spec"] or {}
@@ -901,6 +945,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         "claim_source_map": primary["claims"], "claim_map": primary["claims"],
         "change_log": change_log.get("changes", []), "changes": change_log.get("changes", []),
         "gap_response_alignment": alignment,
+        "comparison_matrix": matrix,
     }
     for name, section in primary["sections"].items():
         values[name] = section.partition("\n")[2].strip()
@@ -934,7 +979,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         f"校验 fail {verification.get('fail_count', 0)}，必填字段缺失 {len(missing_information)}。"
     )
     artifacts = []
-    for rel in ("manuscript.md", "sources_used.md", "claim_source_map.md", "change_log.md", "verification.json", "gap_response_alignment.json"):
+    for rel in ("manuscript.md", "sources_used.md", "claim_source_map.md", "change_log.md", "verification.json", "gap_response_alignment.json", "comparison_matrix.json"):
         p = out_dir / rel
         if p.exists():
             artifacts.append({"path": str(p), "kind": "markdown"})

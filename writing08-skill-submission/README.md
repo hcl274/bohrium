@@ -1,6 +1,12 @@
 # 写作08｜引言与相关工作写作
 
-**v1.5.0** 补充 PDF 按页核对、著者–年份引用和研究空白与贡献对照。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+**v1.6.0** 新增跨文献比较矩阵，并将比较得到的局限绑定到研究空白。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+
+## v1.6.0 验证
+
+- 两篇文献在同一评测维度下各有可定位的发现和局限，形成一组比较。研究空白引用的两篇文献与矩阵行一致，验证报告返回文本文件和 PDF 页码。
+- 将第一篇文献的局限换成只出现在第二篇的引句后，矩阵报告局限无法定位，空白依据检查失败，终稿降为 `partial`。
+- 原有 PDF、著者–年份、单篇空白及错挂引用回归通过。矩阵由 Agent 根据材料填写，脚本检查来源、分组和引用一致性。转述是否忠于原文、推论是否成立仍需对照材料审阅。正式案例待平台验证。
 
 ## v1.5.0 验证
 
