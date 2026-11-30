@@ -1,7 +1,7 @@
 ---
 name: latex-writing-compilation
 description: 把稿件（Markdown/纯文本/章节稿/PDF）与模板（.cls/.sty）整理成可编译、可维护的 LaTeX 源码，交付 .tex + .bib + BUILD.md + diff/change log + 可复核日志与构建收据；支持单命令 run、全工程 lint、真实编译、日志根因定位（file:line + 宏包映射 + 级联假设）、安全 repair、verify/rollback、fact guard、evidence/sources 映射和源码/PDF 新鲜度校验。无编译器时诚实声明 unverified；finalize 的 status 由「契约必填字段 + 编译/lint + 源码新鲜度」共同决定，自动播种的题目台账不单独否决交付。当任务涉及 LaTeX 写作、编译、公式、表格、交叉引用、模板适配、编译报错、缺宏包/字体/子文件时使用。触发词：LaTeX、tex、编译、公式、表格、交叉引用、pdflatex、xelatex、模板、compile。
-version: 1.6.0
+version: 1.7.0
 license: MIT
 ---
 
@@ -31,6 +31,9 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 > 下文命令使用官方固定安装路径 `/skills/weekly-skill`；本地包把该前缀替换为包根目录即可。所有脚本都从自身位置解析 `resources/`，不依赖当前工作目录。
 
 ## Workflow
+
+先读实际的 `/input/task.md`、`case.json`、稿件和模板，列出每项明确要求及来源位置。若题目要求修改现有稿件，先用 `run` 取得初始交付与诊断，再编辑 `/app/work/src/`，把每项修改对应到文件和行、公式标签、表格或引用键。编辑后执行 `build → verify → check → finalize`，并核对实际的 `/app/output/result.json` 和 PDF。再次运行 `run` 会从输入重新初始化工作源码，所以精修后使用上述分步流程。
+
 
 1. `python3 /skills/weekly-skill/scripts/latex.py prep` — 发现稿件/模板/`.bib`/已有 `.tex`，整树复制到 `work/src`（可编辑）+ `work/orig`（输入快照，永不改），读稿件内容写 `project.json`。稿件支持 `.md/.txt/.docx`（docx 解包）与 `.pdf`（pdftotext 抽取）；`task.md`/`case.json` 是任务元数据、绝不混入稿件。同时从 `case.json`/`task.md` 抽取受众、文体、格式、模板等约束写入 `project.constraints`，并把题面动作要求播种到 `work/tasks.json`。
 2. **题目台账（可选审计）**：`prep` 会把题面动作播种到 `work/tasks.json`，状态为 `noted`。Agent 可在完成一项后填写 `target`、`action`、`evidence`、`status=done`；明确未完成用 `pending_human` 并写原因（此时 finalize 不会静默给 ok）。自动播种项不会因未手工回填而单独把已编译、契约完整的交付降级；它只作为审阅索引，不是编译成功的替代证据。
@@ -75,7 +78,7 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 | `fontspec`/`xeCJK`/`ctex` 配 pdflatex | 判定 `engine_mismatch`，换 XeLaTeX/LuaLaTeX；与 `% !TEX program` 不一致时如实报告。 |
 | `&` 相关报错 | `ampersands` 逐字符分类 `literal_escaped`/`table_separator`/`math_alignment`/`literal_text`，禁止全局替换/删除所有 `&`。 |
 | 子目录主文件 / 相对 `\input`/`.bib` | 在主文件所在目录运行引擎，并设相对 `TEXINPUTS`/`BIBINPUTS`/`BSTINPUTS`。 |
-| `.bib` 引用未收敛 | 在主文件与所有子 `.tex` 中检测 bibliography/biblatex；bibtex/biber 链 `engine→bib→engine→engine→engine`；最终 pass 仍 undefined 或 rerun 则 check 失败。 |
+| `.bib` 引用未收敛 | 先运行 TeX，再按生成的 `.bcf` 使用 Biber，或按 `.aux` 的文献请求使用 BibTeX。根据引用与 rerun 警告最多运行五轮 TeX。缺指定后端时报告原名，最终仍有未解析引用或 rerun 请求时 check 失败。 |
 | 旧 PDF 残留 / 编译后又改源码 | 每轮新 build 先撤销旧输出 PDF + 隔离目录 + 源码树 SHA-256；失败/无引擎不保留旧预览，当前源码哈希不一致时删除旧 PDF、降级 partial，重新 build 后才交付。 |
 | 编辑改了事实（数字/单位/上下标/引用键/公式编号） | fact guard 记录并置 pending_human，不静默放行； scaffold 的新文件与原稿/.bib 对照，避免把合法新增误判为事实突变。 |
 | 契约必填字段为空（无 PDF / 未知字段未回填） | 写 `missing_information`（字段+原因）+ `status=partial`，空字段不静默丢弃。 |

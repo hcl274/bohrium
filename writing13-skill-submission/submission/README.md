@@ -17,7 +17,7 @@
 
 ## 方法
 
-稿件/模板/文献库发现 + Markdown→LaTeX 脚手架（`tabularx` 可换行三线表、原生 `.bib`、提供 `.sty`、中文 `xeCJK`）+ 全工程静态 lint（递归子文件、剔除注释/verbatim、花括号/数学定界符/重复 label/未定义 ref-cite/环境配对）+ 隔离目录真实编译（主文件支持子目录，`\input/\include` 与 `.bib/.sty/.cls` 相对主文件/工程根解析，bibtex/biber 链）+ 引擎显式探测 + 日志错误分类 + 最终 ref/cite/rerun/Overfull 检查 + 模板必填项与题目要求台账 + fact guard（数字/单位/上下标/符号/引用键/label-ref/公式编号）+ 源码/PDF 新鲜度 + output_contract 与产物路径回填校验。单脚本多子命令：
+稿件/模板/文献库发现 + Markdown→LaTeX 脚手架（`tabularx` 可换行三线表、原生 `.bib`、提供 `.sty`、中文 `xeCJK`）+ 全工程静态 lint（递归子文件、剔除注释/verbatim、花括号/数学定界符/重复 label/未定义 ref-cite/环境配对）+ 隔离目录真实编译（主文件支持子目录，`\input/\include` 与 `.bib/.sty/.cls` 相对主文件/工程根解析，以生成的 .bcf/.aux 选择 Biber/BibTeX，按日志实际需要重跑）+ 引擎显式探测 + 日志错误分类 + 最终 ref/cite/rerun/Overfull 检查 + 模板必填项与题目要求台账 + fact guard（数字/单位/上下标/符号/引用键/label-ref/公式编号）+ 源码/PDF 新鲜度 + output_contract 与产物路径回填校验。单脚本多子命令：
 
 `run / prep / scaffold / lint / build / repair / ampersands / verify / rollback / check / doctor / selftest / finalize`
 
@@ -65,6 +65,8 @@ python3 "$SKILL_DIR/scripts/latex.py" check      # 必填项 + lint + 编译汇�
 python3 "$SKILL_DIR/scripts/latex.py" finalize   # src/ + BUILD.md + 日志 + result.json（契约/证据校验）
 python3 "$SKILL_DIR/scripts/latex.py" selftest   # 负例
 ```
+
+精修后运行 `build → verify → check → finalize`。记录每项要求对应的源码行、公式标签、表格或引用键，并对照原始材料核对。再次执行 `run` 会从输入重新初始化源码树。
 
 ## 限制与失败处理
 

@@ -115,13 +115,12 @@ def _load_primary_case(in_dir: Path) -> dict:
 
 def _read_case_manuscript(in_dir: Path) -> tuple:
     """Return (text, engine, title) from case.json embedded content if present."""
-    for rel in C.discover_inputs(in_dir)["case_json"]:
-        case = C.read_json(in_dir / rel, {}) or {}
-        for k in ("text", "body", "content", "manuscript", "draft"):
-            v = case.get(k)
-            if isinstance(v, str) and len(v) > 20:
-                return v, case.get("engine"), case.get("title", "")
-    return "", None, ""
+    case = _load_primary_case(in_dir)
+    text = next((case[key] for key in ("text", "body", "content", "manuscript", "draft")
+                 if isinstance(case.get(key), str) and case[key].strip()), "")
+    engine = case.get("engine")
+    title = case.get("title")
+    return text, engine if isinstance(engine, str) else None, title if isinstance(title, str) else ""
 
 
 def _read_constraints(in_dir: Path) -> dict:
@@ -1220,41 +1219,78 @@ def _key_log_lines(stdout: str, stderr: str, limit: int = 40) -> list:
 
 
 def _build_sequence(build_dir: Path, main_dir: Path, main_name: str, jobname: str,
-                    engine_path: str, bibtool: str | None,
-                    bibtool_path: str | None, rounds: list, env: dict):
-    """Run engine/bib rounds in an isolated dir; return (log_text, exit_code, steps).
+                    engine_path: str, env: dict):
+    """Follow TeX's generated bibliography requests and rerun diagnostics."""
+    engine_cmd = [engine_path, "-interaction=nonstopmode", "-file-line-error",
+                  "-recorder", "-no-shell-escape", main_name]
+    aux = main_dir / f"{jobname}.aux"
+    bcf = main_dir / f"{jobname}.bcf"
+    steps, log_parts = [], []
+    bibtool = bibtool_path = None
+    last_bibliography_request = None
+    exit_code = 0
 
-    * engine runs from `main_dir` (the root file's directory), so \\input/\\include/
-      \\usepackage/\\documentclass/\\bibliography resolve relative to the root file —
-      exactly like a human running `cd <main_dir> && <engine> main.tex`.
-    * bib runs from `main_dir` with the bare jobname (aux/bbl live next to the root
-      file, never under a stale sub-directory prefix).
-    * every step's command, exit code and key log lines are recorded; later steps are
-      marked skipped when an engine pass fails.
-    """
-    engine_args = ["-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape", main_name]
-    steps, log_parts, exit_code = [], [], None
-    for idx, step in enumerate(rounds):
-        if step == "bib":
-            cmd = [bibtool_path, jobname]
-            proc = _run_bibtool(bibtool_path, jobname, main_dir, env)
+    def run_step(step, command, runner):
+        try:
+            proc = runner()
+            rc, stdout, stderr = proc.returncode, proc.stdout or "", proc.stderr or ""
+        except subprocess.TimeoutExpired as exc:
+            rc = 124
+            stdout = (exc.stdout or b"").decode("utf-8", errors="replace")
+            stderr = (exc.stderr or b"").decode("utf-8", errors="replace")
+            stderr += f"\nTimeout after {exc.timeout} seconds"
+        steps.append({"step": step, "command": " ".join(command), "exit_code": rc,
+                      "key_lines": _key_log_lines(stdout, stderr)})
+        log_parts.append(f"# step {step} (exit {rc})\n{stdout}\n{stderr}")
+        return rc, stdout + "\n" + stderr
+
+    for engine_pass in range(1, 6):
+        # Remove an input PDF or previous pass's PDF before invoking the engine.
+        (main_dir / f"{jobname}.pdf").unlink(missing_ok=True)
+        exit_code, output = run_step("engine", engine_cmd,
+                                     lambda: _run_engine(engine_path, main_name, main_dir, env))
+        if exit_code:
+            break
+        if bcf.is_file():
+            backend, request = "biber", bcf.read_bytes()
         else:
-            cmd = [engine_path] + engine_args
-            proc = _run_engine(engine_path, main_name, main_dir, env)
-        rc = proc.returncode
-        key_lines = _key_log_lines(proc.stdout or "", proc.stderr or "")
-        steps.append({"step": step, "command": " ".join(cmd), "exit_code": rc,
-                      "key_lines": key_lines})
-        log_parts.append(f"# step {step} (exit {rc})\n{(proc.stdout or '')}\n{(proc.stderr or '')}")
-        exit_code = rc
-        if step == "engine" and rc != 0:
-            for skipped in rounds[idx + 1:]:
-                steps.append({"step": skipped, "command": None, "exit_code": None,
-                              "skipped": True, "reason": "previous engine pass failed"})
+            # BibTeX follows \@input entries in the main aux. Include their
+            # requests in the signature because citations may change there.
+            aux_texts = [C.read_text(aux) or ""]
+            for child in sorted(build_dir.rglob("*.aux")):
+                if child != aux:
+                    aux_texts.append(C.read_text(child) or "")
+            directives = re.findall(r"^\\(?:bibdata|bibstyle|citation)\{.*\}$",
+                                    "\n".join(aux_texts), re.M)
+            backend = "bibtex"
+            request = ("\n".join(directives).encode("utf-8")
+                       if any(line.startswith(r"\bibdata") for line in directives) else None)
+        key = (backend, request)
+        if request is not None and key != last_bibliography_request:
+            # Reserve the final iteration for a TeX pass, so it can consume the
+            # previous bibliography and report any remaining rerun request.
+            if engine_pass == 5:
+                log_parts[-1] += "\nRerun LaTeX after updating the bibliography"
+                break
+            bibtool, bibtool_path = backend, C.find_tool(backend)
+            if not bibtool_path:
+                exit_code = 127
+                steps.append({"step": "bib", "command": None, "exit_code": exit_code,
+                              "key_lines": [f"Required bibliography tool not found: {backend}"]})
+                log_parts.append(f"# step bib (exit 127)\nRequired bibliography tool not found: {backend}")
+                break
+            exit_code, _ = run_step("bib", [bibtool_path, jobname],
+                                    lambda: _run_bibtool(bibtool_path, jobname, main_dir, env))
+            if exit_code:
+                break
+            last_bibliography_request = key
+            continue
+        warnings = _final_build_issues(output)
+        if not warnings["rerun_required"] and not warnings["references"] and not warnings["citations"]:
             break
     log_text = "\n".join(log_parts)
     (build_dir / "build.log").write_text(log_text, encoding="utf-8")
-    return log_text, exit_code, steps
+    return log_text, exit_code, steps, bibtool, bibtool_path
 
 
 def _source_manifest(src_dir: Path) -> dict:
@@ -1424,29 +1460,28 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     final_issues = {"citations": [], "references": [], "duplicate_labels": [],
                     "rerun_required": False, "overfull_boxes": []}
     try:
-        # bibliography/biblatex 声明可位于被 \input 的章节，而非主文件中。
-        # 扫描当前源码树的所有 .tex，避免漏跑 bib 工具导致引用始终未收敛。
-        all_tex_text = "\n".join(C.read_text(p) or "" for p in sorted(src_dir.rglob("*.tex")))
-        uses_bib = bool(re.search(r"\\bibliography\s*\{", all_tex_text) or re.search(r"\\addbibresource", all_tex_text))
-        bibtex_path = C.find_tool("bibtex")
-        biber_path = C.find_tool("biber")
-        if uses_bib:
-            if re.search(r"biblatex|biber", all_tex_text) and biber_path:
-                bibtool, bibtool_path = "biber", biber_path
-            elif bibtex_path:
-                bibtool, bibtool_path = "bibtex", bibtex_path
-        # 常规三轮/含文献四轮；最终日志另行检查是否仍需 rerun，不宣称固定轮次必收敛。
-        rounds = ["engine", "bib", "engine", "engine", "engine"] if (uses_bib and bibtool) else ["engine", "engine", "engine"]
-        log_text, exit_code, steps = _build_sequence(
-            build_dir, main_dir, main_name, jobname, engine_path, bibtool, bibtool_path, rounds, env)
+        # Remove copied build state while keeping supplied bibliography and
+        # editable inputs intact in the source tree.
+        for aux_file in build_dir.rglob("*.aux"):
+            aux_file.unlink()
+        for suffix in (".bcf", ".log", ".fls", ".toc", ".lof", ".lot", ".out"):
+            (main_dir / (jobname + suffix)).unlink(missing_ok=True)
+        log_text, exit_code, steps, bibtool, bibtool_path = _build_sequence(
+            build_dir, main_dir, main_name, jobname, engine_path, env)
         commands = [s["command"] for s in steps]
         final_issues = _final_build_issues(log_text)
         unresolved_citations = final_issues["citations"]
         # 任意实际执行步骤非零都算构建失败；不能只看最后一步退出码。
         failed_steps = [s for s in steps if not s.get("skipped") and s.get("exit_code") not in (0, None)]
-        if failed_steps or "Emergency stop" in log_text or "! " in log_text:
+        if failed_steps:
             build_status = "error"
             root_causes = _classify_log(log_text, rules, pkgs, project, src_dir)
+            if exit_code == 127 and bibtool and not bibtool_path:
+                root_causes.append({"class": "bibliography_tool_missing", "severity": "error",
+                                    "file": main_rel, "line": None, "hint": f"需要 {bibtool}，但 PATH 未找到该程序。"})
+            if exit_code == 124:
+                root_causes.append({"class": "build_timeout", "severity": "error", "file": main_rel,
+                                    "line": None, "hint": "构建步骤超时，见 build.log。"})
             if not root_causes:
                 root_causes = [{"class": "unknown_error", "severity": "error",
                                 "file": main_name, "line": None,
@@ -2774,7 +2809,6 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     C.write_result(result)
     proj = cmd_prep(in_dir, wk_dir, result)
     cmd_scaffold(in_dir, wk_dir, result)
-    cmd_lint(wk_dir, result)
     last = cmd_build(wk_dir, out_dir, result)
     for _ in range(2):
         if last.get("status") != "error":
@@ -2784,10 +2818,9 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
             break
         last = cmd_build(wk_dir, out_dir, result)
     cmd_check(wk_dir, result)
-    cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.6.0", "_common.py": "1.6.0"}
-    C.write_result(result)
+    result["runtime"]["script_versions"] = {"latex.py": "1.7.0", "_common.py": "1.6.0"}
+    cmd_finalize(wk_dir, out_dir, result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}
         print(json.dumps({"status": data.get("status"), "build": data.get("coverage", {}).get("build"),

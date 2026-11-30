@@ -72,3 +72,19 @@ python3 -B <开发测试目录>/run_samples.py
 - `SOURCE_DATE_EPOCH` 只去除时间戳来源；跨干净目录重建的 PDF **不保证字节一致**，本包只声明记录命令、源码/PDF 哈希和页数，不宣称已证明字节可复现。
 - 自动 `repair` 不处理数学定界符、环境错配、重复 label、缺文件等需要语义判断的错误；这些必须由 Agent 按 `verify` 闭环修复。
 - 台账 evidence 只验证路径真实存在，不能自动证明每项科学修改语义正确；作者仍需逐项核对公式、表格数值、引用和模板要求。
+
+## 7. v1.7.0 构建回归
+
+使用仓库快照 `1e7b326` 和 v1.7.0 对照运行相同的七组自建输入。两版均通过公开 `run` 入口，分别使用干净的输入、工作和输出目录。工具为本机 TeX Live 的 XeLaTeX、pdfLaTeX 与 BibTeX。
+
+| 自建输入 | v1.6.0 | v1.7.0 |
+|---|---|---|
+| 无交叉引用的一段正文 | 3 轮 XeLaTeX，ok | 1 轮 XeLaTeX，ok |
+| 含未加载的草稿，草稿有 `\bibliography{unused}` | 误启 BibTeX，failed | 1 轮 XeLaTeX，ok |
+| 正文引用同一文件内的章节标签 | 3 轮 XeLaTeX，ok | 2 轮 XeLaTeX，ok |
+| 被 `\input` 加载的子文件含引用及 BibTeX 声明 | 4 轮 XeLaTeX + 1 轮 BibTeX，ok | 3 轮 XeLaTeX + 1 轮 BibTeX，ok |
+| `case.json` 指定 pdfLaTeX，正文单独提供 | 误用 XeLaTeX | 1 轮 pdfLaTeX，ok，保留数值型 case_id |
+| 空文档搭配输入目录中的同名旧 PDF | 误报 ok，交付旧 PDF | failed，无输出 PDF |
+| 正文引用不存在的键 | partial | partial，保留未解析项 |
+
+本机未安装真实 Biber。正式三案例和新平台分数仍待平台验证。后端选择与按需重跑的设计参考 [CTAN latexmk 手册](https://tug.ctan.org/support/latexmk/latexmk.pdf)。
