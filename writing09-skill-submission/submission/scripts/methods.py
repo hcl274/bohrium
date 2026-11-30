@@ -380,8 +380,9 @@ def extract_config(rel, text, F):
 
 
 def _locate_key(lines, leaf):
+    key = re.compile(r'(?<![\w.-])["\']?' + re.escape(str(leaf)) + r'["\']?\s*[:=]')
     for i, ln in enumerate(lines):
-        if str(leaf) in ln and re.search(r"[=:]\s", ln):
+        if key.search(ln):
             return i + 1
     return 0
 
@@ -1276,7 +1277,23 @@ def _extract_prose_commands(text):
     return cmds
 
 
-def _map_number(val, is_percent, facts):
+def _supports_number_unit(fact, value, unit):
+    """Bind a stated unit to the same numeric token in a source value."""
+    raw = str(fact["value"])
+    count_keys = {
+        "epochs": {"epoch", "epochs"},
+        "warmup_steps": {"step", "steps"},
+        "max_length": {"token", "tokens"},
+    }
+    for token, number, percent, start in num_token_spans(raw):
+        suffix = UNIT_AFTER.match(raw[start + len(token):])
+        units = {suffix.group(1)} if suffix else count_keys.get(_canon_key(fact["key"]), set())
+        if not percent and unit in units and nums_close(value, number):
+            return True
+    return False
+
+
+def _map_number(val, is_percent, facts, unit=""):
     """把正文数值映射到事实。返回 [事实] 或 []（无来源）。
 
     同时识别百分数量纲：正文 80% 可命中材料 0.8，正文 0.8 可命中材料 80%。
@@ -1286,6 +1303,8 @@ def _map_number(val, is_percent, facts):
         prose_cands.add(round(val / 100.0, 9))
     hits = []
     for f in facts:
+        if unit and not _supports_number_unit(f, val, unit):
+            continue
         cands = fact_num_candidates(f)
         if any(nums_close(p, c) or rounds_to(p, c) for p in prose_cands for c in cands):
             hits.append(f)
@@ -1356,8 +1375,10 @@ def analyze_draft(draft, facts, conflicts, gaps):
     lines = draft.splitlines()
     prose_nums = _extract_prose_numbers(draft)
     for pn in prose_nums:
-        hits = _map_number(pn["value"], pn["is_percent"], facts)
-        line = lines[pn["line"] - 1] if 0 < pn["line"] <= len(lines) else ""
+        line = lines[pn["line"] - 1]
+        suffix = UNIT_AFTER.match(line[pn["col"] + len(pn["token"]):])
+        unit = suffix.group(1) if suffix and not pn["is_percent"] else ""
+        hits = _map_number(pn["value"], pn["is_percent"], facts, unit)
         # 数值相同不等于语义相同。正文明确命名参数时，只有同一规范参数键
         # 才能提供来源；split_seed 与 seed 也因规范键不同而保持隔离。
         claimed_params = [pm for pm in _prose_param_matches(line)
@@ -1400,18 +1421,22 @@ def analyze_draft(draft, facts, conflicts, gaps):
                 for h in hits)), None)
         fscopes = sorted({canon_scope(f.get("scope")) for f in hits
                           if canon_scope(f.get("scope")) in ("train", "val", "test", "baseline")})
+        wrong_scope = bool(pscope and fscopes and pscope not in fscopes
+                           and not any(canon_scope(f.get("scope")) == "general" for f in hits))
+        ambiguous_scope = not pscope and len(fscopes) >= 2
         fact_map.append({"line": pn["line"], "token": pn["token"], "type": "number",
-                         "fact": hits[0]["id"],
+                         "fact": None if wrong_scope or ambiguous_scope or conflict_hit else hits[0]["id"],
+                         "candidate_fact_ids": [f["id"] for f in hits],
                          "conflict": conflict_hit["id"] if conflict_hit else None,
                          "scope_claimed": pscope, "fact_scopes": fscopes})
         if conflict_hit:
             issues.append({"code": "C1", "line": pn["line"], "token": pn["token"],
                            "message": f"数值 {pn['token']} 命中冲突 {conflict_hit['id']}，需【待作者确认】。"})
-        if pscope and fscopes and pscope not in fscopes:
+        if wrong_scope:
             issues.append({"code": "X01", "line": pn["line"], "token": pn["token"],
                            "message": (f"数值 {pn['token']} 在材料中仅见于作用域 {fscopes}，"
                                        f"与正文声称的 {pscope} 不一致（串条件）。")})
-        elif not pscope and len(fscopes) >= 2:
+        elif ambiguous_scope:
             issues.append({"code": "T02", "line": pn["line"], "token": pn["token"],
                            "message": (f"数值 {pn['token']} 同时命中作用域 {fscopes}，"
                                        "正文未指明 train/val/test/baseline 条件。")})
@@ -1470,7 +1495,7 @@ def analyze_draft(draft, facts, conflicts, gaps):
         "prose_numbers": len(prose_nums),
         "prose_versions": len(_extract_prose_versions(draft)),
         "mapped": sum(1 for fm in fact_map if fm.get("fact") and fm.get("type") == "number"),
-        "unsourced": sum(1 for fm in fact_map if not fm.get("fact") and fm.get("type") == "number"),
+        "unsourced": sum(1 for fm in fact_map if not fm.get("candidate_fact_ids") and not fm.get("fact") and fm.get("type") == "number"),
         "unsourced_versions": sum(1 for fm in fact_map if not fm.get("fact") and fm.get("type") == "version"),
         "prose_commands": command_total,
         "mapped_commands": command_mapped,
@@ -1557,20 +1582,20 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
     if status is not None:
         false_ok = (status == "ok" and (
             review.get("fail_count", 0) or state.get("conflicts") or state.get("gaps")
-            or (contract_missing or [])))
+            or state.get("extraction_issues") or (contract_missing or [])))
         add("V-STATUS", "状态未在存在未决项时声称 ok", 1, 0 if false_ok else 1,
             1 if false_ok else 0)
 
     return checks
 
 
-def cmd_build(wk_dir, result, *, write_result=True):
+def cmd_build(wk_dir, result, *, write_result=True, draft=None):
     state = C.read_json(wk_dir / "facts.json", {})
     facts = state.get("facts", [])
     conflicts = state.get("conflicts", [])
     gaps = state.get("gaps", [])
-    draft_path = wk_dir / "draft.md"
-    draft = C.read_text(draft_path) or ""
+    if draft is None:
+        draft = C.read_text(wk_dir / "draft.md") or ""
 
     issues, fact_map, stats = analyze_draft(draft, facts, conflicts, gaps)
     review = {
@@ -1628,7 +1653,8 @@ def _decide_status(review, state, draft="", missing_required=None):
     facts = state.get("fact_count", 0)
     has_draft = bool((draft or "").strip())
     missing = missing_required or []
-    unresolved = bool(state.get("conflicts") or state.get("gaps") or review.get("warn_count", 0))
+    unresolved = bool(state.get("conflicts") or state.get("gaps") or state.get("extraction_issues")
+                      or review.get("warn_count", 0) or review.get("partial_draft"))
     if facts and has_draft and fail == 0 and not missing and not unresolved:
         return "ok"
     if has_draft or facts:
@@ -1956,13 +1982,41 @@ def _validate_contract(result_path, contract):
             "ok": not (missing or null)}
 
 
+def _partial_draft(state):
+    """Provide editable material notes if the agent has not written a draft."""
+    facts = state.get("facts", [])
+    if not facts:
+        return ""
+    chinese = state.get("language") == "zh"
+    title = "方法与实验（待作者完善）" if chinese else "Methods and experiments (partial draft)"
+    labels = ("步骤", "设置", "参数", "数据集", "对照与评价", "复现与限制") if chinese else (
+        "Steps", "Setup", "Parameters", "Dataset", "Controls and evaluation", "Reproducibility and limitations")
+    conflicts = {fid for item in state.get("conflicts", []) for fid in item.get("fact_ids", [])}
+    note = "材料未报告或待确认。详见 questions.md。" if chinese else "Unreported or unresolved. See questions.md."
+    sections = [f"# {title}"]
+    for category, label in zip(SIX_ELEMENTS, labels):
+        sections.append(f"## {label}")
+        rows = []
+        for fact in facts:
+            if category not in fact_categories(fact) or fact["id"] in conflicts or not fact.get("quote"):
+                continue
+            excerpt = " ".join(fact["quote"].split()).replace("`", "'")
+            rows.append(f"- `{excerpt}` [{fact['id']}]")
+        sections.append("\n".join(rows[:8]) if rows else note)
+    return "\n\n".join(sections) + "\n"
+
+
 def cmd_finalize(wk_dir, out_dir, result):
     state = C.read_json(wk_dir / "facts.json", {})
-    review = cmd_build(wk_dir, result, write_result=False)
     facts = state.get("facts", [])
     conflicts = state.get("conflicts", [])
     gaps = state.get("gaps", [])
     draft = C.read_text(wk_dir / "draft.md") or ""
+    partial_draft = not draft.strip() and bool(facts)
+    if partial_draft:
+        draft = _partial_draft(state)
+    review = cmd_build(wk_dir, result, write_result=False, draft=draft)
+    review["partial_draft"] = partial_draft
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for name in ("methods.md", "methods.docx", "methods.pdf", "methods_preview.pdf", "param_table.md"):
@@ -2003,7 +2057,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     C.write_json(out_dir / "hyperparameters.json", hyperparameters)
     result["config_check"] = config_checks
     result["hyperparameters"] = hyperparameters
-    result["changes"] = [{"action": "generated", "artifact": "methods.md", "source": "work/draft.md"}] if draft else []
+    result["changes"] = [{"action": "generated", "artifact": "methods.md", "source": "work/facts.json" if partial_draft else "work/draft.md"}] if draft else []
 
     # questions.md
     qmd = ["# 待作者确认问题", ""]
@@ -2094,6 +2148,8 @@ def cmd_finalize(wk_dir, out_dir, result):
     pending = [f"{c['id']} {c['category']}/{c['key']}/{c['scope']}：{c['reason']}" for c in conflicts]
     pending.extend(f"{g['id']} {g.get('key', g['element'])}：{g['action']}" for g in gaps)
     pending.extend(f"必填字段 {m['field']}：{m['reason']}" for m in contract_missing_info)
+    if partial_draft:
+        pending.append("已交付材料摘录初稿，需由 Agent 补写并审阅正文。")
     if review.get("fail_count", 0):
         pending.append("正文仍有证据校验 fail；逐项见 review.md，不得视为已完成复现。")
     if canonical_status == "failed":
@@ -2131,7 +2187,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.4.0"},
+        "script_versions": {"methods.py": "2.5.0"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)

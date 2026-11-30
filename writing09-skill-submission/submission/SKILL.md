@@ -1,7 +1,7 @@
 ---
 name: methods-experiments-writing
 description: 把散落的实验材料（配置/日志/代码/CSV/LAMMPS/SLURM/数据说明/依赖）自动抽取成带 file:line 的事实库与有序步骤序列，Agent 写自然正文，脚本自动把正文每个数字/版本/命令/模型名回映射到材料，抓无来源数字/版本(N01/V01)、串条件值(X01/T02)、捏造命令(P02)、捏造 GPU(N02)、占位符(M01)、冲突值(【待作者确认】)，并支持从无标准配置格式的自由文本笔记/散文里抽取参数（学习率设为 2e-5、batch size 取 32、训练 5 个 epoch、learning rate of 2e-5），交付 methods.md + docx + PDF 预览 + 参数表(name/value/unit/object/scope/source/status) + fact_map + 问题清单 + result.json 契约校验；finalize 的 status 由「必填字段是否非空 + 证据校验」共同决定，空字段写入 missing_information 并降级 partial。当任务涉及方法章节、实验章节、复现、参数对齐、实验设置、对照实验、可复现性时使用。触发词：方法章节、实验章节、方法、实验设置、参数、复现、baseline、methods、experiments、reproducibility。
-version: 2.4.0
+version: 2.5.0
 license: MIT
 ---
 
@@ -30,6 +30,8 @@ license: MIT
 5. `python3 scripts/methods.py finalize` — 重新校验磁盘上的终稿，然后组装 `config-check.json`、`hyperparameters.json`、`methods.md`/`methods.docx`/`methods_preview.pdf`/参数表/`fact_map.json`/`questions.md`/`review.md`，判定必填字段是否非空，写 `result.json`（含 `missing_information` + `contract_validation` + 完整 `verification.checks`）。
 
 **步骤 2 是核心**：正文写正常学术语言，脚本自动回映射，不需要任何特殊标记。材料只有自由文本笔记（`.md`/`.txt` 散文）时，`extract` 也识别「参数名 + 数值」（学习率设为 2e-5、batch size 取 32、learning rate of 2e-5）与「数值 + 计数名词」（训练 5 个 epoch、5 epochs），经 `_canon_key` 归并（lr/learning_rate、batch/batch_size、轮数/epochs）后抽成 `parameters` 事实，`build` 不再误报 N01；80%↔0.8 百分数量纲兼容成立。
+
+若时间紧、草稿尚未写成，可在 `extract` 后先执行 `finalize`。只要抽取到事实，就会交付带事实编号的材料摘录稿，状态保持 `partial`；后面写入 `work/draft.md` 后再次执行 `finalize` 可交付终稿。输入解析失败也会阻止 `ok`。正文显式物理单位须在同一个来源数值上得到支持，条件冲突的候选不会计为核实。
 
 ## Validation
 
