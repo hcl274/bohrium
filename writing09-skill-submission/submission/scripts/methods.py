@@ -28,6 +28,8 @@ import time
 from pathlib import Path
 
 import _common as C
+from config_locations import json_leaf_lines, toml_leaf_lines
+from requirements_audit import audit_requirements, reproducibility_checklist
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -169,26 +171,6 @@ def fact_numbers(f):
     return out
 
 
-def fact_num_candidates(f):
-    """正文数值回映射的候选集合：含原数字与百分数换算，避免 80% vs 0.8 漏配。"""
-    raw = f["value"]
-    if isinstance(raw, bool):
-        return set()
-    if isinstance(raw, (int, float)):
-        return set() if (isinstance(raw, float) and math.isnan(raw)) else {float(raw)}
-    if isinstance(raw, (list, tuple)):
-        s = set()
-        for x in raw:
-            s |= fact_num_candidates({"value": x})
-        return s
-    s = set()
-    for _, v, pct in num_tokens(str(raw)):
-        s.add(round(v, 9))
-        if pct:
-            s.add(round(v / 100.0, 9))
-    return s
-
-
 # ---------------------------------------------------------------------------
 # 事实库
 # ---------------------------------------------------------------------------
@@ -317,29 +299,16 @@ def parse_yaml_lines(text):
     return out
 
 
-def _line_finder(text):
-    """返回一个函数，按 (key, value) 在文本里定位行号。"""
-    lines = text.splitlines()
-
-    def find(leaf, v):
-        for i, ln in enumerate(lines):
-            if str(leaf) in ln and (v is None or _scalar(v) is not None):
-                return i + 1
-        return 0
-    return find, lines
-
-
 def extract_config(rel, text, F):
     ext = Path(rel).suffix.lower()
-    name = Path(rel).name.lower()
-    hint = rel.lower()
-    lines = text.splitlines()
+    lines = text.split("\n") if ext == ".json" else text.splitlines()
     if ext == ".json":
         try:
             obj = json.loads(text)
+            locations = json_leaf_lines(text)
             for path, v in _flatten(obj):
                 leaf = path.split(".")[-1]
-                ln = _locate_key(lines, leaf)
+                ln = locations.get(path, 0)
                 F.add(rel, ln, "config", leaf, v, quote=_line_at(lines, ln), path=path)
             return
         except ValueError:
@@ -348,9 +317,10 @@ def extract_config(rel, text, F):
         try:
             import tomllib
             obj = tomllib.loads(text)
+            locations = toml_leaf_lines(text)
             for path, v in _flatten(obj):
                 leaf = path.split(".")[-1]
-                ln = _locate_key(lines, leaf)
+                ln = locations.get(path, 0)
                 F.add(rel, ln, "config", leaf, v, quote=_line_at(lines, ln), path=path)
             return
         except Exception:
@@ -377,14 +347,6 @@ def extract_config(rel, text, F):
             path = f"{section}.{key}" if section else key
             F.add(rel, ln, "config", key, val, quote=raw, path=path)
             continue
-
-
-def _locate_key(lines, leaf):
-    key = re.compile(r'(?<![\w.-])["\']?' + re.escape(str(leaf)) + r'["\']?\s*[:=]')
-    for i, ln in enumerate(lines):
-        if key.search(ln):
-            return i + 1
-    return 0
 
 
 def _line_at(lines, ln):
@@ -1116,7 +1078,9 @@ def cmd_extract(in_dir, wk_dir, result):
         tp = Path(disc["task_md"][0])
         task_text = C.read_text(tp if tp.is_absolute() else in_dir / tp)
     if not task_text and isinstance(case, dict):
-        task_text = case.get("task") or ""
+        task_text = case.get("task_instruction") or case.get("task") or ""
+    if not isinstance(task_text, str):
+        task_text = ""
     lang = detect_language(task_text)
 
     material_files = [f for f in disc["files"] if Path(f).name not in ("task.md", "case.json")
@@ -1159,6 +1123,8 @@ def cmd_extract(in_dir, wk_dir, result):
         source_records.append(source)
 
     facts = F.to_dict()
+    for rel in sorted({fact["file"] for fact in facts if fact["kind"] == "config" and not fact["line"]}):
+        extraction_issues.append({"file": rel, "reason": "部分配置值无法定位到明确的来源行。"})
     conflicts = find_conflicts(facts)
     gaps = _add_declared_repetition_gaps(find_gaps(facts), material_texts)
     covered = set()
@@ -1166,7 +1132,7 @@ def cmd_extract(in_dir, wk_dir, result):
         covered |= fact_categories(f)
     state = {
         "case_id": C.find_case_id(case) if case else "unknown",
-        "language": lang, "facts": facts, "conflicts": conflicts, "gaps": gaps,
+        "language": lang, "task_text": task_text, "facts": facts, "conflicts": conflicts, "gaps": gaps,
         "material_files": material_files, "sources": source_records,
         "extraction_issues": extraction_issues, "extract_started_at": time.time(),
         "fact_count": len(facts), "conflict_count": len(conflicts), "gap_count": len(gaps),
@@ -1217,7 +1183,7 @@ def cmd_extract(in_dir, wk_dir, result):
     result["sources"] = source_records
     result["evidence"] = [
         {"id": f["id"], "claim": f"{f['key']}={f['value']}", "quote": f["quote"],
-         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": True}
+         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": f["line"] > 0 and bool(f["quote"])}
         for f in facts
     ]
     result["extracted"] = {"facts": len(facts), "conflicts": len(conflicts), "gaps": len(gaps)}
@@ -1294,20 +1260,27 @@ def _supports_number_unit(fact, value, unit):
 
 
 def _map_number(val, is_percent, facts, unit=""):
-    """把正文数值映射到事实。返回 [事实] 或 []（无来源）。
-
-    同时识别百分数量纲：正文 80% 可命中材料 0.8，正文 0.8 可命中材料 80%。
-    """
-    prose_cands = {round(val, 9)}
-    if is_percent:
-        prose_cands.add(round(val / 100.0, 9))
+    """Match values, converting percentages only against ratio evidence."""
+    prose_value = val / 100.0 if is_percent else val
     hits = []
-    for f in facts:
-        if unit and not _supports_number_unit(f, val, unit):
+    for fact in facts:
+        if fact.get("kind") == "config" and fact.get("line") == 0:
             continue
-        cands = fact_num_candidates(f)
-        if any(nums_close(p, c) or rounds_to(p, c) for p in prose_cands for c in cands):
-            hits.append(f)
+        if unit and not _supports_number_unit(fact, val, unit):
+            continue
+        key = _canon_key(fact["key"])
+        ratio_key = (
+            key in {"acc", "accuracy", "precision", "recall", "f1", "f1_score",
+                    "dropout", "warmup_ratio", "train_size", "test_size", "val_size",
+                    "auc", "auroc", "accuracy_score", "准确率", "精确率", "召回率"}
+            or key.endswith(("_ratio", "_rate", "_accuracy"))
+            and key != "learning_rate"
+        )
+        if is_percent and not ratio_key and not any(pct for _, _, pct in num_tokens(str(fact["value"]))):
+            continue
+        if any(nums_close(prose_value, candidate) or rounds_to(prose_value, candidate)
+               for candidate in fact_numbers(fact)):
+            hits.append(fact)
     return hits
 
 
@@ -1444,7 +1417,8 @@ def analyze_draft(draft, facts, conflicts, gaps):
     # 版本号独立回映射（VERSION_RE 在数值扫描中被排除）。
     for pv in _extract_prose_versions(draft):
         token_l = pv["token"].lower()
-        hits = [f for f in facts if str(f.get("value", "")).strip().lower() == token_l]
+        hits = [f for f in facts if str(f.get("value", "")).strip().lower() == token_l
+                and (f.get("kind") != "config" or f.get("line") != 0)]
         if not hits:
             issues.append({"code": "V01", "line": pv["line"], "token": pv["token"],
                            "message": f"正文版本 {pv['token']} 无材料中的精确来源。"})
@@ -1582,7 +1556,8 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
     if status is not None:
         false_ok = (status == "ok" and (
             review.get("fail_count", 0) or state.get("conflicts") or state.get("gaps")
-            or state.get("extraction_issues") or (contract_missing or [])))
+            or state.get("extraction_issues") or review.get("unresolved_requirements")
+            or (contract_missing or [])))
         add("V-STATUS", "状态未在存在未决项时声称 ok", 1, 0 if false_ok else 1,
             1 if false_ok else 0)
 
@@ -1598,7 +1573,13 @@ def cmd_build(wk_dir, result, *, write_result=True, draft=None):
         draft = C.read_text(wk_dir / "draft.md") or ""
 
     issues, fact_map, stats = analyze_draft(draft, facts, conflicts, gaps)
+    requirements = audit_requirements(state.get("task_text", ""), draft, facts,
+                                      extraction_issues=state.get("extraction_issues", []))
+    unresolved_requirements = [row for row in requirements
+                               if row["status"] not in ("covered", "acknowledged_gap")]
     review = {
+        "requirements": requirements,
+        "unresolved_requirements": unresolved_requirements,
         "draft_has_text": bool(draft.strip()),
         "prose_numbers": stats["prose_numbers"],
         "prose_versions": stats["prose_versions"],
@@ -1622,6 +1603,11 @@ def cmd_build(wk_dir, result, *, write_result=True, draft=None):
           f"- 冲突 {len(conflicts)}，缺口 {len(gaps)}，fail {review['fail_count']}，warn {review['warn_count']}。", "", "## 问题"]
     for i in issues:
         md.append(f"- [{i['code']}] L{i['line']} `{i['token']}` — {i['message']}")
+    if requirements:
+        md.extend(["", "## 案例明确要求的正文核对", ""])
+        for row in requirements:
+            sources = "、".join(f"{source['file']}:{source['line']}" for source in row["sources"])
+            md.append(f"- {row['key']} ({row['status']}) · 任务 L{row['task_line']} · {sources or '—'}")
     (wk_dir / "review.md").write_text("\n".join(md), encoding="utf-8")
 
     if write_result:
@@ -1654,7 +1640,8 @@ def _decide_status(review, state, draft="", missing_required=None):
     has_draft = bool((draft or "").strip())
     missing = missing_required or []
     unresolved = bool(state.get("conflicts") or state.get("gaps") or state.get("extraction_issues")
-                      or review.get("warn_count", 0) or review.get("partial_draft"))
+                      or review.get("warn_count", 0) or review.get("partial_draft")
+                      or review.get("unresolved_requirements"))
     if facts and has_draft and fail == 0 and not missing and not unresolved:
         return "ok"
     if has_draft or facts:
@@ -1672,6 +1659,8 @@ _QUESTION_FIELDS = {
 
 def _contract_field_names(contract):
     if isinstance(contract, dict):
+        if isinstance(contract.get("properties"), dict):
+            return list(contract["properties"])
         if isinstance(contract.get("fields"), list):
             return [str(x) for x in contract["fields"] if str(x).strip()]
         return [str(k) for k in contract.keys() if k != "fields"]
@@ -1683,7 +1672,10 @@ def _contract_field_names(contract):
 def _required_contract_fields(contract):
     """契约中必须非空的字段（status 自身与开放问题类字段除外）。"""
     out = []
+    explicit = contract.get("required", []) if isinstance(contract, dict) and isinstance(contract.get("properties"), dict) else None
     for k in _contract_field_names(contract):
+        if isinstance(explicit, list) and k not in explicit:
+            continue
         ck = _canon_key(k)
         if ck in _STATUS_FIELDS or ck in _QUESTION_FIELDS:
             continue
@@ -1720,6 +1712,7 @@ def _fill_contract_values(contract, draft, param_rows, fact_map_data, questions,
         "case_id": existing.get("case_id"),
         "config_check": existing.get("config_check"),
         "hyperparameters": existing.get("hyperparameters"),
+        "reproducibility_checklist": existing.get("reproducibility_checklist"),
         "change_log": existing.get("changes"),
         "preserved_facts": param_rows,
         "evidence_map": fact_map_data,
@@ -1961,25 +1954,44 @@ def _config_checks(param_rows, fact_map, review):
     return {"checks": checks, "issues": review.get("issues", [])}
 
 
-def _validate_contract(result_path, contract):
-    """重读 result.json，校验契约字段已存在且非空。"""
-    data = C.read_json(result_path, {})
-    names = []
-    if isinstance(contract, dict):
-        names = contract.get("fields") if isinstance(contract.get("fields"), list) else list(contract.keys())
-    elif isinstance(contract, list):
-        names = contract
-    missing, null = [], []
-    required = set(_required_contract_fields(contract))
-    for k in _contract_field_names(contract):
-        if k == "fields":
+_CONTRACT_TYPES = {
+    "array": (list,), "object": (dict,), "string": (str,),
+    "integer": (int,), "number": (int, float), "boolean": (bool,),
+    "null": (type(None),),
+}
+
+
+def _contract_type_errors(contract, values):
+    if not isinstance(contract, dict):
+        return {}
+    specs = contract.get("properties", contract)
+    if not isinstance(specs, dict):
+        return {}
+    errors = {}
+    for field in _contract_field_names(contract):
+        spec = specs.get(field)
+        declared = spec.get("type") if isinstance(spec, dict) else spec
+        names = declared if isinstance(declared, list) else [declared]
+        if not names or any(not isinstance(name, str) or name not in _CONTRACT_TYPES for name in names):
             continue
-        if k not in data:
-            missing.append(k)
-        elif data[k] is None or (k in required and not _non_empty(data[k])):
-            null.append(k)
-    return {"contract_fields": list(names), "missing": missing, "null": null,
-            "ok": not (missing or null)}
+        if field not in values:
+            continue
+        value = values[field]
+        if not any(type(value) in _CONTRACT_TYPES[name] for name in names):
+            errors[field] = f"期望类型 {' / '.join(names)}，实际为 {type(value).__name__}。"
+    return errors
+
+
+def _validate_contract(result_path, contract):
+    """Validate case-declared fields and top-level types after serialization."""
+    data = C.read_json(result_path, {})
+    names = _contract_field_names(contract)
+    required = set(_required_contract_fields(contract))
+    missing = [key for key in names if key not in data]
+    null = [key for key in names if key in required and key in data and not _non_empty(data[key])]
+    type_errors = _contract_type_errors(contract, data)
+    return {"contract_fields": names, "missing": missing, "null": null,
+            "type_errors": type_errors, "ok": not (missing or null or type_errors)}
 
 
 def _partial_draft(state):
@@ -2078,12 +2090,14 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["sources"] = state.get("sources", result.get("sources", []))
     result["evidence"] = [
         {"id": f["id"], "claim": f"{f['key']}={f['value']}", "quote": f["quote"],
-         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": True}
+         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": f["line"] > 0 and bool(f["quote"])}
         for f in facts
     ]
     result["coverage"] = _coverage_result(state)
     contract = C.find_output_contract(case)
     result["output_contract"] = contract if contract else result.get("output_contract", {})
+    if any(_canon_key(key) == "reproducibility_checklist" for key in _contract_field_names(contract)):
+        result["reproducibility_checklist"] = reproducibility_checklist(facts)
 
     # 必填字段判定：status 由「必填字段是否非空 + 证据校验」共同决定，不由乐观决定。
     questions_list = [q for q in qmd if q.startswith("- ")]
@@ -2094,6 +2108,12 @@ def cmd_finalize(wk_dir, out_dir, result):
         for k in _required_contract_fields(contract)
         if not _non_empty(contract_vals.get(k))
     ]
+    status_fields = {key for key in contract_vals if _canon_key(key) in _STATUS_FIELDS}
+    type_values = {**contract_vals, **{key: "partial" for key in status_fields}}
+    type_errors = _contract_type_errors(contract, type_values)
+    already_missing = {item["field"] for item in contract_missing_info}
+    contract_missing_info.extend({"field": key, "reason": reason}
+                                 for key, reason in type_errors.items() if key not in already_missing)
     # missing_information 不只描述空契约字段，也必须与材料 gaps 一致；否则
     # repetition 虽出现在 questions/pending_human，顶层缺失清单仍会错误地为空。
     material_missing_info = []
@@ -2104,7 +2124,11 @@ def cmd_finalize(wk_dir, out_dir, result):
             "field": field,
             "reason": f"{g.get('description', '材料信息缺失')}{source}{g.get('action', '')}",
         })
-    missing_info = contract_missing_info + material_missing_info
+    missing_requirements = [
+        {"field": row["key"], "reason": f"{row['status']}（任务第 {row['task_line']} 行）"}
+        for row in review["unresolved_requirements"]
+    ]
+    missing_info = contract_missing_info + material_missing_info + missing_requirements
     canonical_status = _decide_status(review, state, draft, contract_missing_info)
 
     # 顶层 status 始终遵循 result_schema.json 规范词表 ok/partial/failed。
@@ -2148,6 +2172,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     pending = [f"{c['id']} {c['category']}/{c['key']}/{c['scope']}：{c['reason']}" for c in conflicts]
     pending.extend(f"{g['id']} {g.get('key', g['element'])}：{g['action']}" for g in gaps)
     pending.extend(f"必填字段 {m['field']}：{m['reason']}" for m in contract_missing_info)
+    pending.extend(f"任务要求 {m['field']}：{m['reason']}" for m in missing_requirements)
     if partial_draft:
         pending.append("已交付材料摘录初稿，需由 Agent 补写并审阅正文。")
     if review.get("fail_count", 0):
@@ -2181,18 +2206,24 @@ def cmd_finalize(wk_dir, out_dir, result):
     uncertainties.extend(f"材料缺口 {g['id']}（{g.get('key', g['element'])}），未补造内容。" for g in gaps)
     uncertainties.extend(f"材料解析缺口：{i['file']}：{i['reason']}" for i in state.get("extraction_issues", []))
     if contract_missing_info:
-        uncertainties.append("存在空必填契约字段，详见 missing_information。")
+        uncertainties.append("存在未填写或类型不符的契约字段，详见 missing_information。")
     result["uncertainty"] = uncertainties
     started = state.get("extract_started_at")
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.5.0"},
+        "script_versions": {"methods.py": "2.6.0"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
     validation = _validate_contract(out_dir / "result.json", contract)
     result["contract_validation"] = validation
+    if not validation["ok"] and canonical_status == "ok":
+        canonical_status = result["status"] = "partial"
+        contract_status = _map_status(canonical_status, _resolve_status_vocab(contract))
+        if "run_status" in contract_vals:
+            result["run_status"] = contract_status
+        result["pending_human"].append("最终交付未通过契约复核，详见 contract_validation。")
     C.write_result(result)
     print(json.dumps({"status": canonical_status, "contract_status": contract_status,
                       "facts": state.get("fact_count", 0),
