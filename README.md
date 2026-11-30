@@ -16,7 +16,7 @@
 | 阅读15｜文献知识图谱构建 | `reading15-skill-submission/submission` | 1.0.0 |
 | 写作02｜学术语言润色 | `writing02-skill-submission/submission` | 1.2.0 |
 | 写作04｜参考文献与引用管理 | `writing04-skill-submission/submission` | 1.3.0 |
-| 写作08｜引言与相关工作写作 | `writing08-skill-submission/submission` | 1.6.0 |
+| 写作08｜引言与相关工作写作 | `writing08-skill-submission/submission` | 1.7.0 |
 | 写作09｜方法与实验章节写作 | `writing09-skill-submission/submission` | 2.6.0 |
 | 写作13｜LaTeX 写作与编译 | `writing13-skill-submission/submission` | 1.7.0 |
 

@@ -1,6 +1,10 @@
 # 写作08｜引言与相关工作写作
 
-**v1.6.0** 新增跨文献比较矩阵，并将比较得到的局限绑定到研究空白。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+**v1.7.0** 补充素材摘录初稿，保留 v1.6.0 的跨文献比较与终稿核验。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+
+## v1.7.0 验证
+
+参考同题实现的早期成稿流程。用一条有摘要的来源和一条仅有元数据的来源试跑，`prep` 当场交付摘录稿，未读到原文的来源单独标明。无 Agent 稿件时，`finalize` 交付 `partial`；添加 Agent 稿件后重跑，保留实际稿件并继续终稿校验。原回归和内置自检通过。稿件兜底是材料摘录与写作提示，正式成稿仍需综合材料证据。 [同题初稿实现](https://github.com/CFZWzsc/bohr-p4-product-arena-04-4b82ad21/blob/c65755f/scripts/taskgen.py#L2977)
 
 ## v1.6.0 验证
 

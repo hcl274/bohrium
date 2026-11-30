@@ -301,6 +301,48 @@ def _quote_locations(entries, quote):
 
 
 
+def _starter_draft(sources, documents, language):
+    """Build a clearly unfinished draft from actual source excerpts."""
+    english = str(language or "").lower() in ("en", "english", "en-us", "en-gb")
+    if english:
+        labels = ("Background", "Related Work", "Research Gap", "Contributions")
+        notes = (
+            "Author review: connect the material to the research question and its setting.",
+            "Working excerpts. Compare the studies under matched evaluation conditions.",
+            "Pending: infer a bounded gap only after comparing the studies' documented limitations.",
+            "Pending: connect each contribution to the target manuscript or an observed result.",
+        )
+    else:
+        labels = ("研究背景", "相关工作", "研究空白", "贡献")
+        notes = (
+            "待补写：从材料定位本文的问题设定与研究背景。",
+            "以下为可核对的材料摘录，待按同一条件分组比较。",
+            "待确认：先对照文献的明确局限，再限定研究空白的适用范围。",
+            "待确认：将每项贡献对应到本文方法、图表或实际结果。",
+        )
+    sections = [f"## {label}\n\n{note}" for label, note in zip(labels, notes)]
+    excerpts = []
+    for source in sources[:12]:
+        number = source["number"]
+        entries = documents.get(str(number), [])
+        title = " ".join(source["title"].split()) or source["key"]
+        if not entries:
+            notice = "Source text unavailable." if english else "缺少可读原文。"
+            excerpts.append(f"- {title} · {notice}")
+            continue
+        doc = next((entry for entry in entries if entry["access"] == "abstract"), entries[0])
+        quote = " ".join(doc["text"].split())
+        if len(quote) > 300:
+            quote = quote[:300].rsplit(" ", 1)[0] or quote[:300]
+        position = doc["file"]
+        if "page" in doc:
+            position += f" · p. {doc['page']}"
+        excerpts.append(f"- {title} · {position}\n\n  > {quote}")
+    if excerpts:
+        sections[1] += "\n\n" + "\n\n".join(excerpts)
+    return "\n\n".join(sections) + "\n"
+
+
 def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
     sources = _find_sources(in_dir)
     wk_dir.mkdir(parents=True, exist_ok=True)
@@ -312,9 +354,10 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
         title = " ".join(source["title"].split()).replace("|", "&#124;")
         brief.append(f"| {source['number']} | {title} | | | | |")
     (wk_dir / "comparison_brief.md").write_text("\n".join(brief) + "\n", encoding="utf-8")
+    documents = _source_documents(sources, material_files)
     C.write_json(wk_dir / "sources.json", {"sources": sources, "count": len(sources),
                                            "corpus_text": corpus_text,
-                                           "source_documents": _source_documents(sources, material_files),
+                                           "source_documents": documents,
                                            "material_files": material_files})
 
     disc = C.discover_inputs(in_dir)
@@ -328,6 +371,20 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
         if match:
             task_spec["citation_format"] = match[1].strip()
     C.write_json(wk_dir / "task_spec.json", task_spec)
+    starter_path = wk_dir / "starter_draft.md"
+    early_path = C.output_dir() / "starter_draft.md"
+    manuscript_path = wk_dir / "manuscript.json"
+    if sources:
+        starter = _starter_draft(sources, documents, task_spec.get("language"))
+        starter_path.write_text(starter, encoding="utf-8")
+        if not str(C.read_json(manuscript_path, {}).get("text") or "").strip():
+            early_path.parent.mkdir(parents=True, exist_ok=True)
+            early_path.write_text(starter, encoding="utf-8")
+            result["artifacts"] = [{"path": str(early_path), "kind": "markdown"}]
+            result["primary_result"] = {"manuscript_path": str(early_path), "partial_draft": True}
+    else:
+        starter_path.unlink(missing_ok=True)
+        early_path.unlink(missing_ok=True)
 
     # 把来源逐条写进 result.sources（可逐条核对的引用清单），而不是只放一个计数。
     result["sources"] = [
@@ -858,11 +915,21 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     change_log = C.read_json(wk_dir / "change_log.json", {})
     sources_data = C.read_json(wk_dir / "sources.json", {})
     sources = sources_data.get("sources", [])
+    fallback = not text.strip() and bool(sources)
+    if fallback:
+        text = C.read_text(wk_dir / "starter_draft.md") or ""
+        if not text.strip():
+            text = _starter_draft(sources, sources_data.get("source_documents", {}), None)
+        manuscript = {**manuscript, "text": text}
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""),
                                sources_data.get("source_documents"), task_spec.get("citation_format", ""))
     _add_alignment_check(verification, text, wk_dir, sources_data, task_spec.get("citation_format", ""))
     alignment = verification["gap_response_alignment"]
+    verification["partial_draft"] = fallback
+    if fallback:
+        verification["issues"].append("starter_draft_requires_review")
+        verification["fail_count"] += 1
     C.write_json(wk_dir / "verification.json", verification)
     missing_information = _build_missing_information(sources, manuscript, claim_map)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -871,6 +938,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         manuscript_path.write_text(text, encoding="utf-8")
     else:
         manuscript_path.unlink(missing_ok=True)
+    (out_dir / "starter_draft.md").unlink(missing_ok=True)
     C.write_json(out_dir / "verification.json", verification)
     alignment_path = out_dir / "gap_response_alignment.json"
     if alignment:
@@ -970,6 +1038,9 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         if key in required and result[key] in (None, "", [], {}):
             missing_information.append({"field": key, "required": True, "value": None,
                                         "reason": "案例要求的字段尚未填入可用内容。"})
+    if fallback:
+        missing_information.append({"field": "final_manuscript", "required": True, "value": None,
+                                    "reason": "已交付素材摘录稿，背景、比较、空白和贡献仍待形成正式论证。"})
     status = _decide_status(verification, missing_information)
     result["status"] = status
     result["missing_information"] = missing_information

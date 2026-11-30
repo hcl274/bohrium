@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.6.0
+version: 1.7.0
 license: MIT
 ---
 
@@ -102,6 +102,10 @@ license: MIT
 `prep` 生成 `work/comparison_brief.md`。按实际材料为每个比较维度在 `work/comparison_matrix.json` 写入 `rows`，每行包括唯一 `id`、`source_number`、`dimension`、`finding`、`evaluation_scope`、`quote`，有局限时另填 `limitation` 和 `limitation_quote`。可用的比较组至少包含同一维度下两篇有原文依据的文献。来源未交代的条件留空或在正文标明待核实。
 
 当空白基于跨文献比较时，在对应 `gap_response_map.json` 的条目中加 `basis_ids`，列出矩阵局限行的 ID。校验要求矩阵行的局限可回原文，来自同一维度下至少两篇文献，且与该空白句的引用号码一致。终稿可输出 `comparison_matrix.json`，保留证据位置。由单项研究直接指出的局限继续使用原先的逐句证据流程。比较语义和推论范围仍需核对正文及上下文。
+
+### 启动时的部分交付
+
+`prep` 会生成 `work/starter_draft.md`。在 Agent 尚未写入 `work/manuscript.json` 的情况下，也会将素材摘录稿放入输出目录，供中途检查及续写。摘录保留材料路径或 PDF 页码，未读到的全文、研究空白和贡献均明确标注待确认。随后若仍无 Agent 稿件，`finalize` 将摘录稿交为 `manuscript.md` 并标为 `partial`。已有稿件直接进入正常终稿校验。
 
 ## Validation
 
