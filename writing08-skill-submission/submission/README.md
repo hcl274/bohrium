@@ -1,0 +1,52 @@
+# intro-related-work-writing
+
+基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），引用落在具体论断，交付可复核的来源清单与论断—来源映射。
+
+## 解决什么问题
+
+基础 Agent 写引言与相关工作的失败模式，本 Skill 用「模板 + 规则 + 机械核验」固定：
+
+1. 编造文献/作者/年份/数字 → 只用素材，缺失标 `unknown`。
+2. 相关工作按年份逐篇罗列 → 分组矩阵（问题/方法/数据）+ `related_work_no_grouping` 校验。
+3. 空白凭空说"尚未研究" → 空白段必须含已引文献 `[N]`（`gap_without_citation` 校验）。
+4. 贡献无锚点 → 每条贡献必须有 图/表/节/实验/结果/数据 锚点（`contributions_missing_anchor` 校验）。
+5. "近年来受到广泛关注"空转铺垫 → 禁用词表 + 校验拦截。
+6. 引用挂空/编号不一致 → 编号一致性 + 引用→论断映射校验（`citation_without_claim`）。
+
+## 方法
+
+来源库建立 + 任务规格提取（目标期刊/语言/引用格式）+ 逐段可执行模板 + 六条铁律 + 论断—来源映射 + 机械核验。单脚本多子命令（`prep / sources / check / selftest / map / finalize`）。
+
+## 依赖
+
+纯 Python 标准库，无第三方依赖。
+
+## 输入 / 输出
+
+- 输入：`/input/`（论文/摘要/文献库 `.bib/.ris/.json`、`case.json`、`task.md`）
+- 输出：`/app/output/`
+  - `manuscript.md` 四段式引言与相关工作
+  - `sources_used.md` 编号来源清单
+  - `claim_source_map.md` 论断→来源映射
+  - `change_log.md` 修改记录
+  - `result.json` 结构化结果（16 必填顶层字段 + `missing_information`；`evidence` 由 claim_map 逐条生成，`sources` 为逐条来源记录，`status` 由字段值与校验结果算出）
+
+## 调用步骤
+
+```bash
+python3 scripts/intro.py prep       # 建来源库 + 任务规格
+# 写 manuscript.json + claim_map.json（模板见 SKILL.md）
+python3 scripts/intro.py check      # 四段齐且按序/引用可回/分组/空白引用/贡献锚点/映射
+python3 scripts/intro.py finalize   # 组装 manuscript.md + sources_used.md + claim_source_map.md + change_log.md + result.json
+python3 scripts/intro.py selftest   # 正/负例夹具验证校验器本身
+```
+
+## 限制与失败处理
+
+- 只用素材，不编造；引用查不到原文标 `unknown`。
+- 素材缺失/文献库空：写 degradation 且 `status=failed`。
+- 校验器只做可机械核验的部分（结构/引用/分组信号/锚点/映射）；语义层面的"转述是否与原文逐字一致"仍需人工或对照原文，缺原文时如实标 `pending_human`。
+
+## 示例
+
+见 `examples/example_result.json`（示意输出，仅说明接口，非正式案例结果）。

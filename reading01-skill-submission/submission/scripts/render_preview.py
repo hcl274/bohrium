@@ -90,7 +90,9 @@ def main():
         for png in sorted(preview_dir.glob("page-*.png")):
             artifacts.append({"path": str(png), "kind": "png-preview"})
     result["artifacts"] = artifacts
-    result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
+    previous = result.get("runtime", {}).get("elapsed_seconds", 0)
+    result["runtime"]["elapsed_seconds"] = round(float(previous) + time.time() - t0, 1)
+    result["runtime"]["render_seconds"] = round(time.time() - t0, 1)
     C.write_result(result)
     print(json.dumps({"status": result["status"], "deck_pdf": str(out_dir / "deck.pdf"),
                       "previews": len(list((out_dir / "previews").glob("*.png"))) if (out_dir / "previews").exists() else 0,

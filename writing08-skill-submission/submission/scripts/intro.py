@@ -1,0 +1,780 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""intro.py — 引言与相关工作写作：单脚本多子命令。
+
+基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），
+引用落在具体论断上，交付可复核的来源清单与论断—来源映射。
+
+子命令：
+  prep      读素材（论文/摘要/文献库 + case.json 任务规格），建立来源记录，写 sources.json/task_spec.json + 早期 partial result
+  sources   由 sources.json 生成 sources_used.md（编号来源清单）
+  check     机械校验：四段齐全且按序、每条引用可回来源、相关工作有分组比较、空白由引用推出、贡献有锚点、论断可映射
+  selftest  用正/负例夹具真实走一遍 check，验证校验器本身可用（非内联重写）
+  map       由 claim_map.json 生成 claim_source_map.md
+  finalize  无条件组装 manuscript.md + sources_used.md + claim_source_map.md + change_log.md + result.json
+
+用法：python3 intro.py prep|sources|check|selftest|map|finalize
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+import _common as C
+
+BANNED_PHRASES = [
+    "近年来受到广泛关注", "随着人工智能的发展", "众所周知", "越来越多的研究",
+    "近年来取得了长足进步", "近年来取得长足进步", "革命性", "颠覆性", "重大突破",
+    "完全解决", "彻底克服", "随着深度学习的发展", "随着大模型的发展",
+]
+
+_PRIOR_WORK_HINT = re.compile(
+    r"(20\d\d|19\d\d|等人|et al\.|提出|表明|发现|实现|报告|采用|改进|达到|"
+    r"propose|proposed|show|showed|report|reported|achieve|achieved|adopt|adopted|present|demonstrate)"
+)
+
+_AUTHOR_JUDGE_HINT = re.compile(r"【作者判断】|本文|我们|our |this paper|we propose|we present|本文提出|本文认为")
+
+# (组名, 匹配模式) —— 用于确认四段齐全与顺序；匹配位置必须按 背景<相关工作<空白<贡献 递增
+_SECTION_MARKERS = [
+    ("background", r"(研究背景|背景|引言|Introduction|Background)"),
+    ("related_work", r"(相关工作|Related\s*Work)"),
+    ("gap", r"(研究空白|研究缺口|空白|Research\s*Gap|Gap|未解决)"),
+    ("contributions", r"(贡献|Contributions?|本文贡献|主要贡献)"),
+]
+
+_GROUPING_HINTS = re.compile(
+    r"(相比之下|与之相比|不同于|相比之下|相比|对比|比较|另一方面|相反|然而|分组|"
+    r"按\s*(问题|方法|数据|任务|设定|技术路线|评价)|问题设定|方法路线|数据与评价|评价方式|"
+    r"标签依赖|场景假设|in\s*contrast|whereas|compared|unlike|dimension|categor)",
+    re.IGNORECASE,
+)
+
+# 相关工作里出现 ≥2 个不同「路线/方法词」才认为真做了分组比较（避免只写一句「已有方法」也过）。
+_ROUTE_WORDS = re.compile(
+    r"(规则方法|统计方法|学习方法|深度学习|机器学习|符号方法|神经方法|"
+    r"基于[^，。,\s]{0,10}的方法|方法|框架|模型|路线|技术|策略|范式|"
+    r"approach|framework|model|method|strategy|technique)",
+    re.IGNORECASE,
+)
+
+_ANCHOR_HINTS = re.compile(
+    r"(图\s*\d+|表\s*\d+|第\s*[0-9一二三四五六七八九十]+\s*[章节]|§|Section\s*\d+|"
+    r"Fig(?:ure)?\.?\s*\d+|Table\s*\d+|Eq(?:uation)?\.?\s*\d+|公式|实验|方法部分|结果|数据)",
+    re.IGNORECASE,
+)
+
+
+# ---------------------------------------------------------------------------
+# 输入发现 / 来源解析（.json/.bib/.ris）
+# ---------------------------------------------------------------------------
+
+def _parse_bib_fields(rec: str) -> dict:
+    """解析 BibTeX 字段，支持嵌套花括号与带引号/转义的字符串值。"""
+    fld = {}
+    for m in re.finditer(r"([A-Za-z][\w-]*)\s*=\s*(\{|\")", rec):
+        key = m.group(1).lower()
+        opench = m.group(2)
+        i = m.end()
+        val = []
+        if opench == "{":
+            depth = 1
+            while i < len(rec) and depth > 0:
+                ch = rec[i]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                val.append(ch)
+                i += 1
+        else:
+            while i < len(rec):
+                ch = rec[i]
+                if ch == "\\" and i + 1 < len(rec):
+                    val.append(rec[i + 1])
+                    i += 2
+                    continue
+                if ch == '"':
+                    break
+                val.append(ch)
+                i += 1
+        fld[key] = "".join(val).strip()
+    return fld
+
+
+def _find_sources(in_dir: Path) -> list:
+    """发现并解析来源素材，返回 [{key,title,authors,year,venue,doi,number}]。"""
+    sources = []
+    disc = C.discover_inputs(in_dir)
+    for rel in disc["files"]:
+        p = in_dir / rel
+        low = p.name.lower()
+        if low.endswith((".bib", ".ris")):
+            continue
+        if low.endswith(".json") and "case" not in low:
+            try:
+                d = C.read_json(p)
+                items = d if isinstance(d, list) else d.get("sources", d.get("references", d.get("papers", [])))
+                if isinstance(items, list):
+                    for it in items:
+                        if isinstance(it, dict):
+                            sources.append({
+                                "key": str(it.get("id") or it.get("key") or it.get("citekey") or f"s{len(sources) + 1}"),
+                                "title": str(it.get("title") or it.get("ti") or ""),
+                                "authors": str(it.get("authors") or it.get("author") or it.get("au") or ""),
+                                "year": str(it.get("year") or it.get("py") or ""),
+                                "venue": str(it.get("venue") or it.get("journal") or it.get("jo") or ""),
+                                "doi": str(it.get("doi") or it.get("do") or ""),
+                            })
+            except Exception:
+                continue
+    for rel in disc["files"]:
+        p = in_dir / rel
+        low = p.name.lower()
+        if low.endswith(".bib"):
+            try:
+                for rec in re.split(r"(?=@\w+\s*\{)", C.read_text(p)):
+                    m = re.match(r"@(\w+)\s*\{\s*([^,]+),", rec)
+                    if not m:
+                        continue
+                    fld = _parse_bib_fields(rec)
+                    sources.append({
+                        "key": m.group(2).strip(),
+                        "title": fld.get("title", ""),
+                        "authors": fld.get("author", ""),
+                        "year": fld.get("year", ""),
+                        "venue": fld.get("journal", fld.get("booktitle", "")),
+                        "doi": fld.get("doi", ""),
+                    })
+            except Exception:
+                continue
+        elif low.endswith(".ris"):
+            try:
+                cur = None
+                for line in C.read_text(p).splitlines():
+                    if line.startswith("TY  -"):
+                        cur = {}
+                    elif line.startswith("ER  -"):
+                        if cur:
+                            sources.append({
+                                "key": cur.get("id", f"s{len(sources) + 1}"),
+                                "title": cur.get("ti", ""),
+                                "authors": cur.get("au", ""),
+                                "year": cur.get("py", ""),
+                                "venue": cur.get("jo", cur.get("t2", "")),
+                                "doi": cur.get("do", ""),
+                            })
+                        cur = None
+                    elif cur is not None and "  - " in line:
+                        tag, val = line.split("  - ", 1)
+                        cur[tag.strip().lower()] = val.strip()
+            except Exception:
+                continue
+    seen = set()
+    uniq = []
+    for s in sources:
+        if s["key"] and s["key"] not in seen:
+            seen.add(s["key"])
+            uniq.append(s)
+    for i, s in enumerate(uniq, start=1):
+        s["number"] = i
+    return uniq
+
+
+def _find_task_spec(case: dict) -> dict:
+    """从 case.json 递归提取任务规格（目标期刊/语言/引用格式/体裁/受众）。"""
+    spec = {}
+    if isinstance(case, dict):
+        for key, value in case.items():
+            k = str(key).lower()
+            if k in ("target_journal", "journal", "venue", "targetjournal") and value:
+                spec["target_journal"] = str(value)
+            elif k in ("language", "lang") and value:
+                spec["language"] = str(value)
+            elif k in ("citation_format", "citation_style", "cite_format", "csl", "style") and value:
+                spec["citation_format"] = str(value)
+            elif k in ("genre", "audience", "体裁", "受众") and value:
+                spec["genre"] = str(value)
+        for value in case.values():
+            sub = _find_task_spec(value)
+            for k2, v2 in sub.items():
+                spec.setdefault(k2, v2)
+    elif isinstance(case, list):
+        for item in case:
+            sub = _find_task_spec(item)
+            for k2, v2 in sub.items():
+                spec.setdefault(k2, v2)
+    return spec
+
+
+# ---------------------------------------------------------------------------
+# prep
+# ---------------------------------------------------------------------------
+
+def _read_corpus(in_dir: Path) -> str:
+    """把可读文本素材（.txt/.md/.html，非 case/task/README/bib/ris）拼成语料，
+    供 claim.quote 逐字匹配。PDF 无 PyMuPDF 时不抽文本，如实留空。"""
+    disc = C.discover_inputs(in_dir)
+    parts = []
+    for rel in disc["files"]:
+        p = in_dir / rel
+        low = p.name.lower()
+        if low in ("task.md", "readme.md", "case.json") or low.startswith(("task.", "readme.")):
+            continue
+        if low.endswith((".txt", ".md", ".markdown")):
+            parts.append(C.read_text(p))
+        elif low.endswith((".html", ".htm")):
+            parts.append(re.sub(r"<[^>]+>", " ", C.read_text(p)))
+    return "\n".join(x for x in parts if x)
+
+
+def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
+    sources = _find_sources(in_dir)
+    wk_dir.mkdir(parents=True, exist_ok=True)
+    corpus_text = _read_corpus(in_dir)
+    C.write_json(wk_dir / "sources.json", {"sources": sources, "count": len(sources),
+                                           "corpus_text": corpus_text})
+
+    disc = C.discover_inputs(in_dir)
+    case = {}
+    if disc["case_json"]:
+        case = C.read_json(in_dir / disc["case_json"][0], {}) or {}
+    task_spec = _find_task_spec(case)
+    C.write_json(wk_dir / "task_spec.json", task_spec)
+
+    # 把来源逐条写进 result.sources（可逐条核对的引用清单），而不是只放一个计数。
+    result["sources"] = [
+        {
+            "number": s["number"], "key": s["key"], "title": s["title"],
+            "authors": s["authors"], "year": s["year"], "venue": s["venue"], "doi": s["doi"],
+        }
+        for s in sources
+    ]
+    result["coverage"] = {"sources": len(sources), "task_spec": task_spec}
+    if not sources:
+        C.record_error(result, "no source materials found", "prep")
+    return sources
+
+
+# ---------------------------------------------------------------------------
+# sources
+# ---------------------------------------------------------------------------
+
+def cmd_sources(wk_dir: Path, out_dir: Path) -> str:
+    sources = C.read_json(wk_dir / "sources.json", {}).get("sources", [])
+    lines = ["# 使用来源清单", ""]
+    for s in sources:
+        meta = "; ".join(x for x in [s.get("authors"), s.get("year"), s.get("venue"), s.get("doi")] if x) or "unknown"
+        lines.append(f"- [{s['number']}] {s.get('title') or 'unknown'}. {meta}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = "\n".join(lines)
+    try:
+        (out_dir / "sources_used.md").write_text(text, encoding="utf-8")
+    except Exception:
+        pass
+    return text
+
+
+# ---------------------------------------------------------------------------
+# 文本切分与引用提取
+# ---------------------------------------------------------------------------
+
+def _extract_citations(text: str) -> list:
+    """提取正文 [N]、[3,5]、[3-5] 引用编号，去重排序。"""
+    nums = []
+    for m in re.finditer(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]", text):
+        for part in m.group(1).split(","):
+            part = part.strip()
+            if re.search(r"[-–]", part):
+                a, b = re.split(r"[-–]", part)
+                try:
+                    nums.extend(range(int(a), int(b) + 1))
+                except ValueError:
+                    pass
+            elif part.isdigit():
+                nums.append(int(part))
+    return sorted(set(nums))
+
+
+def _split_statements(text: str) -> list:
+    """按换行 + 句末标点切成论断级片段（用于逐条核对引用/空转）。
+
+    中文句号后常无空格，因此句末标点后用 `\\s*` 而不是 `\\s+`；先按换行切，
+    再按句末标点切，保证"张三 [1] 表明…。李四 [2]…"能拆成两条分别核对。
+    """
+    parts = []
+    for chunk in re.split(r"\n+", text):
+        for sub in re.split(r"(?<=[.!?。！？])\s*", chunk):
+            s = sub.strip()
+            if s:
+                parts.append(s)
+    return parts
+
+
+def _section_positions(text: str) -> dict:
+    """返回每个段落标题首次出现位置与（到下一标题的）区间。"""
+    found = {}
+    for name, pat in _SECTION_MARKERS:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            found[name] = m.start()
+    ordered = sorted(found.items(), key=lambda kv: kv[1])
+    spans = {}
+    for i, (name, start) in enumerate(ordered):
+        end = ordered[i + 1][1] if i + 1 < len(ordered) else len(text)
+        spans[name] = text[start:end]
+    return spans
+
+
+# ---------------------------------------------------------------------------
+# check：全部机械校验集中于此，check 与 selftest 共用
+# ---------------------------------------------------------------------------
+
+def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "") -> dict:
+    text = manuscript.get("text", "")
+    citations = _extract_citations(text)
+    n_sources = len(sources)
+    spans = _section_positions(text)
+    issues, warnings = [], []
+
+    # 1) 四段齐全 + 按 背景<相关工作<空白<贡献 顺序承接
+    positions = {}
+    for name, pat in _SECTION_MARKERS:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            positions[name] = m.start()
+    missing = [name for name, _ in _SECTION_MARKERS if name not in positions]
+    for name in missing:
+        issues.append(f"missing_section={name}")
+    present_order = sorted(positions, key=lambda n: positions[n])
+    canonical = [n for n, _ in _SECTION_MARKERS if n in positions]
+    if present_order and present_order != canonical:
+        issues.append(f"section_order_wrong={','.join(present_order)}")
+
+    # 2) 每条引用可回来源
+    for c in citations:
+        if c < 1 or c > n_sources:
+            issues.append(f"citation_without_source={c}")
+
+    # 3) 空转铺垫 / 无引用断言
+    for st in _split_statements(text):
+        if any(b in st for b in BANNED_PHRASES):
+            issues.append(f"banned_phrase_in={st[:30]}")
+        if re.search(_PRIOR_WORK_HINT, st) and not re.search(r"\[\d", st) and not _AUTHOR_JUDGE_HINT.search(st):
+            if re.search(r"(20\d\d|19\d\d|达到|实现|表明|发现|achieve|report|propose|show)", st):
+                issues.append(f"unsourced_claim_in={st[:40]}")
+
+    # 4) 相关工作必须有"分组比较"信号（题面"分得清"）：比较词 + ≥2 个不同路线/方法词
+    if "related_work" in spans:
+        rw = spans["related_work"]
+        has_grouping = bool(_GROUPING_HINTS.search(rw))
+        has_multi_route = len(set(_ROUTE_WORDS.findall(rw))) >= 2
+        if not has_grouping or not has_multi_route:
+            issues.append("related_work_no_grouping")
+
+    # 5) 研究空白必须由已引文献推出（题面"说得实"）——空白段至少含一条引用
+    if "gap" in spans:
+        gap_cites = _extract_citations(spans["gap"])
+        if not gap_cites:
+            issues.append("gap_without_citation")
+    else:
+        issues.append("missing_section=gap")
+
+    # 6) 贡献条目必须可对照正文锚点（题面"对得上"）
+    if "contributions" in spans:
+        items = [s for s in _split_statements(spans["contributions"]) if len(s) >= 8]
+        unanchored = [s[:30] for s in items if not _ANCHOR_HINTS.search(s)]
+        if items and len(unanchored) == len(items):
+            issues.append(f"contributions_missing_anchor={unanchored[0]}")
+    else:
+        issues.append("missing_section=contributions")
+
+    # 7) 论断—来源映射完整性
+    claims = claim_map.get("claims", [])
+    claimed_numbers = set()
+    corpus_norm = C.normalize_quote(corpus_text)
+    for i, cl in enumerate(claims, start=1):
+        nums = cl.get("source_numbers", [])
+        if not nums:
+            issues.append(f"claim_{i}_no_source")
+        for n in nums:
+            if n < 1 or n > n_sources:
+                issues.append(f"claim_source_unmapped={n}")
+            claimed_numbers.add(n)
+        if not str(cl.get("anchor", "")).strip():
+            issues.append(f"claim_{i}_no_anchor")
+        # claim.quote 与素材语料做 normalize_quote 子串匹配（有全文时；失败仅 warning）
+        q = str(cl.get("quote", "") or "").strip()
+        if q and corpus_norm:
+            if C.normalize_quote(q) not in corpus_norm:
+                warnings.append(f"claim_{i}_quote_not_found")
+    for c in citations:
+        if c not in claimed_numbers:
+            issues.append(f"citation_without_claim={c}")
+
+    # 8) 未被引用的来源仅告警，不判失败
+    cited = set(citations)
+    for s in sources:
+        if s["number"] not in cited:
+            warnings.append(f"source_unused={s['number']}")
+
+    issues = issues[:40]
+    verification = {
+        "citation_count": len(citations), "source_count": n_sources,
+        "claim_count": len(claims), "issues": issues, "warnings": warnings[:20],
+        "fail_count": len(issues), "warn_count": len(warnings),
+        "sections_found": sorted(spans.keys()),
+    }
+    return verification
+
+
+def _order_of(name: str) -> int:
+    return [m[0] for m in _SECTION_MARKERS].index(name)
+
+
+def cmd_check(wk_dir: Path, result: dict) -> dict:
+    sources_data = C.read_json(wk_dir / "sources.json", {})
+    sources = sources_data.get("sources", [])
+    corpus_text = sources_data.get("corpus_text", "")
+    manuscript = C.read_json(wk_dir / "manuscript.json", {})
+    claim_map = C.read_json(wk_dir / "claim_map.json", {})
+    verification = _run_checks(sources, manuscript, claim_map, corpus_text)
+    C.write_json(wk_dir / "verification.json", verification)
+    result["verification"] = {"checks": [], "fail_count": verification["fail_count"],
+                              "warn_count": verification["warn_count"]}
+    result["coverage"] = {"citations": verification["citation_count"],
+                          "sources": verification["source_count"],
+                          "claims": verification["claim_count"],
+                          "fail_count": verification["fail_count"],
+                          "sections": verification["sections_found"]}
+    C.write_result(result)
+    print(json.dumps(verification, ensure_ascii=False))
+    return verification
+
+
+# ---------------------------------------------------------------------------
+# selftest：用正/负例夹具真实走 _run_checks（不是内联重写校验逻辑）
+# ---------------------------------------------------------------------------
+
+def cmd_selftest(wk_dir: Path, result: dict) -> None:
+    srcs = [
+        {"number": 1, "key": "a", "title": "A", "authors": "A", "year": "2020", "venue": "J", "doi": ""},
+        {"number": 2, "key": "b", "title": "B", "authors": "B", "year": "2021", "venue": "C", "doi": ""},
+        {"number": 3, "key": "c", "title": "C", "authors": "C", "year": "2022", "venue": "C", "doi": ""},
+    ]
+    # 负例：挂空引用 + 无引用断言 + 空转 + 缺段 + 空白无引用 + 贡献无锚点
+    bad_text = (
+        "## 研究背景\n近年来受到广泛关注，相关研究越来越多。\n"
+        "## 相关工作\n张等人提出了一个方法，达到了 95% 的准确率。[9] 表明该方法有效。\n"
+        "## 研究空白\n现有方法仍存在不足，本文提出改进。\n"
+        "## 贡献\n本文工作意义重大。"
+    )
+    bad_claims = {"claims": [{"claim": "张等人提出方法", "source_numbers": [9], "anchor": ""}]}
+    bad = _run_checks(srcs, {"text": bad_text}, bad_claims)
+
+    # 缺段负例：少"贡献"段
+    missing_sec_text = "## 研究背景\n本文研究文档解析。\n## 相关工作\n[1] 提出规则方法。\n## 研究空白\n[1] 未覆盖扫描件。"
+    missing_sec = _run_checks(srcs, {"text": missing_sec_text}, {"claims": []})
+
+    # 正例：四段齐全、引用可回、有分组/空白引用/贡献锚点、映射完整
+    good_text = (
+        "## 研究背景\n文档解析需处理多栏版式与复杂表格，现有工具在真实论文上仍有局限。\n"
+        "## 相关工作\n与 [1] 的规则方法不同，[2] 采用学习式方法；按方法路线分组比较，二者在标签依赖上取舍不同。\n"
+        "## 研究空白\n上述工作 [1,2] 均假设有文字层，未覆盖扫描件，这构成本文空白。\n"
+        "## 贡献\n(1) 提出端到端解析器（见第 3 节方法）；(2) 在表 1 中报告扫描件准确率 95%。"
+    )
+    good_claims = {"claims": [
+        {"claim": "规则方法", "source_numbers": [1], "anchor": "相关工作第1段"},
+        {"claim": "学习式方法", "source_numbers": [2], "anchor": "相关工作第1段"},
+    ]}
+    good = _run_checks(srcs, {"text": good_text}, good_claims)
+
+    # claim.quote 子串匹配：语料命中不告警；未命中记 warning（不误伤 paraphrase，仅提示）
+    corpus = "The rule-based method achieves 95 percent accuracy."
+    q_ok = _run_checks(srcs, {"text": good_text},
+                       {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                    "quote": "rule-based method achieves 95 percent accuracy."}]},
+                       corpus)
+    q_bad = _run_checks(srcs, {"text": good_text},
+                        {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                     "quote": "this sentence is not in the corpus"}]},
+                        corpus)
+    quote_ok = not any("quote_not_found" in w for w in q_ok["warnings"])
+    quote_bad = any("claim_1_quote_not_found" in w for w in q_bad["warnings"])
+
+    expect_bad = ["citation_without_source", "unsourced_claim", "banned_phrase",
+                  "gap_without_citation", "contributions_missing_anchor", "related_work_no_grouping"]
+    caught = [e for e in expect_bad if any(e in x for x in bad["issues"])]
+    missed = [e for e in expect_bad if e not in caught]
+    missing_caught = any("missing_section" in x for x in missing_sec["issues"])
+
+    # status 自洽：必填字段缺失必须把 ok 降为 partial，即使校验 fail=0。
+    complete_missing = _build_missing_information(srcs, {"text": good_text}, good_claims)
+    complete_status = _decide_status(good, complete_missing)
+    srcs_bad_meta = [dict(s) for s in srcs]
+    srcs_bad_meta[1]["year"] = ""  # 来源 2 缺年份 → 必填字段缺失
+    meta_missing = _build_missing_information(srcs_bad_meta, {"text": good_text}, good_claims)
+    meta_status = _decide_status(good, meta_missing)
+    status_ok = complete_status == "ok" and not complete_missing
+    status_downgrade = meta_status == "partial" and any(
+        m["field"] == "source[2].year" for m in meta_missing)
+
+    print(json.dumps({
+        "bad_fixture": {"fail_count": bad["fail_count"], "caught": caught, "missed": missed},
+        "missing_section_fixture": {"caught": missing_caught},
+        "good_fixture": {"fail_count": good["fail_count"], "warn_count": good["warn_count"]},
+        "quote_match_fixture": {"found_ok": quote_ok, "missing_flagged": quote_bad},
+        "status_fixture": {"complete_status": complete_status,
+                           "missing_meta_status": meta_status,
+                           "status_ok": status_ok, "status_downgrade": status_downgrade},
+        "selftest_pass": bool(not missed and missing_caught and good["fail_count"] == 0
+                              and quote_ok and quote_bad
+                              and status_ok and status_downgrade),
+    }, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# map
+# ---------------------------------------------------------------------------
+
+def cmd_map(wk_dir: Path, out_dir: Path) -> str:
+    claim_map = C.read_json(wk_dir / "claim_map.json", {})
+    claims = claim_map.get("claims", [])
+    lines = ["# 论断—来源映射", ""]
+    for i, cl in enumerate(claims, start=1):
+        srcs = ", ".join(f"[{n}]" for n in cl.get("source_numbers", []))
+        anchor = cl.get("anchor", "")
+        quote = cl.get("quote", "")
+        lines.append(f"- 论断 {i}：{cl.get('claim', '')} → {srcs}（锚点：{anchor or '无'}）")
+        if quote:
+            lines.append(f"    - 原文引文：{quote}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = "\n".join(lines)
+    try:
+        (out_dir / "claim_source_map.md").write_text(text, encoding="utf-8")
+    except Exception:
+        pass
+    return text
+
+
+# ---------------------------------------------------------------------------
+# finalize
+# ---------------------------------------------------------------------------
+
+def _build_missing_information(sources: list, manuscript: dict, claim_map: dict) -> list:
+    """List required answer fields that are empty and why (never silently dropped).
+
+    Required fields for this topic (task.md "完成标准" + "必要字段"): the four
+    sections (background/related_work/gap/contributions) must all exist with
+    real content; each source must carry authors/year/title; and at least one
+    claim-source mapping must exist. status=ok requires this list to be empty.
+    """
+    text = manuscript.get("text", "")
+    spans = _section_positions(text)
+    missing = []
+    if not sources:
+        missing.append({
+            "field": "sources", "required": True, "value": None,
+            "reason": "材料缺失：未发现有效来源素材（无来源则无法写作）",
+        })
+    section_labels = {
+        "background": "研究背景", "related_work": "相关工作",
+        "gap": "研究空白", "contributions": "贡献",
+    }
+    for name in ("background", "related_work", "gap", "contributions"):
+        if name not in spans:
+            missing.append({"field": f"section:{name}", "required": True, "value": None,
+                            "reason": f"段落缺失：未找到「{section_labels[name]}」标题"})
+            continue
+        content = re.sub(r"^#{1,6}\s*[^\n]*", "", spans[name]).strip()
+        if len(content) < 8:
+            missing.append({"field": f"section:{name}", "required": True, "value": None,
+                            "reason": f"「{section_labels[name]}」段落内容为空或过短"})
+    for s in sources:
+        num = s.get("number")
+        for key, label in (("title", "标题"), ("authors", "作者"), ("year", "年份")):
+            if not str(s.get(key, "") or "").strip():
+                missing.append({"field": f"source[{num}].{key}", "required": True, "value": None,
+                                "reason": f"来源 [{num}] 缺少必要元数据字段 {label}"})
+    if not claim_map.get("claims"):
+        missing.append({"field": "claims", "required": True, "value": None,
+                        "reason": "无论断—来源映射（claim_map.claims 为空）"})
+    return missing
+
+
+def _decide_status(verification: dict, missing: list) -> str:
+    fail = verification.get("fail_count", 0)
+    has_text = bool(verification.get("source_count", 0))
+    if has_text and fail == 0 and not missing:
+        return "ok"
+    if has_text:
+        return "partial"
+    return "failed"
+
+
+def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
+    manuscript = C.read_json(wk_dir / "manuscript.json", {})
+    text = manuscript.get("text", "")
+    claim_map = C.read_json(wk_dir / "claim_map.json", {})
+    change_log = C.read_json(wk_dir / "change_log.json", {})
+    sources_data = C.read_json(wk_dir / "sources.json", {})
+    sources = sources_data.get("sources", [])
+    verification = C.read_json(wk_dir / "verification.json", {})
+    # Never trust a stale/missing verification file: recompute from sources +
+    # manuscript + claim_map so status always reflects the actual field values.
+    if not isinstance(verification, dict) or "fail_count" not in verification:
+        verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""))
+        C.write_json(wk_dir / "verification.json", verification)
+    missing_information = _build_missing_information(sources, manuscript, claim_map)
+    status = _decide_status(verification, missing_information)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if text:
+        try:
+            (out_dir / "manuscript.md").write_text(text, encoding="utf-8")
+        except Exception:
+            pass
+    cmd_sources(wk_dir, out_dir)
+    cmd_map(wk_dir, out_dir)
+    try:
+        lines = ["# 修改记录", ""]
+        for ch in change_log.get("changes", []):
+            lines.append(f"- {ch.get('position', '')}：{ch.get('original', '')} → {ch.get('revised', '')}（{ch.get('reason', '')}）")
+        (out_dir / "change_log.md").write_text("\n".join(lines), encoding="utf-8")
+    except Exception:
+        pass
+
+    # 事实与来源映射：把 claim_map 逐条转成 evidence（source_number 可回来源）。
+    n_sources = len(sources)
+    evidence = []
+    for i, cl in enumerate(claim_map.get("claims", []), start=1):
+        nums = cl.get("source_numbers", [])
+        all_ok = all(1 <= n <= n_sources for n in nums) if nums else False
+        evidence.append({
+            "id": f"E{i}", "claim": cl.get("claim", ""),
+            "quote": cl.get("quote", ""),
+            "source_numbers": nums,
+            "locator": {"source_number": nums[0] if nums else None, "anchor": cl.get("anchor", "")},
+            "verified": bool(nums) and all_ok,
+        })
+    result["evidence"] = evidence
+
+    # 来源逐条记录已在 prep 写入 result.sources，这里不再覆盖为计数。
+    if not result.get("sources"):
+        result["sources"] = [{"number": s["number"], "title": s["title"]} for s in sources]
+
+    primary = {
+        "manuscript_path": str(out_dir / "manuscript.md"),
+        "sections": _section_positions(text),
+        "claims": claim_map.get("claims", []),
+        "task_spec": C.read_json(wk_dir / "task_spec.json", {}),
+    }
+    # 引用格式是否驱动正文渲染：author-year/APA 类任务下仍用 [N] 数值引用 → 提示
+    task_spec = primary["task_spec"] or {}
+    cite_fmt = str(task_spec.get("citation_format", "") or "").lower()
+    if cite_fmt and re.search(r"author|apa|harvard|著者|年份|authoryear", cite_fmt):
+        if re.search(r"\[\d", text):
+            result.setdefault("uncertainty", []).append(
+                f"任务要求引用格式为 {task_spec.get('citation_format')}（author-year 类），"
+                "但正文仍含数值引用 [N]；请按目标格式渲染后再交付。")
+    disc = C.discover_inputs(C.input_dir())
+    case = {}
+    if disc["case_json"]:
+        case = C.read_json(C.input_dir() / disc["case_json"][0], {}) or {}
+    result["case_id"] = C.find_case_id(case) if case else "unknown"
+    contract = C.find_output_contract(case)
+    result["output_contract"] = contract if contract is not None else result.get("output_contract", {})
+    result["status"] = status
+    result["missing_information"] = missing_information
+    result["summary"] = (
+        f"引言与相关工作：{verification.get('source_count', 0)} 来源，"
+        f"{verification.get('citation_count', 0)} 处引用，{verification.get('claim_count', 0)} 条论断，"
+        f"校验 fail {verification.get('fail_count', 0)}，必填字段缺失 {len(missing_information)}。"
+    )
+    artifacts = []
+    for rel in ("manuscript.md", "sources_used.md", "claim_source_map.md", "change_log.md"):
+        p = out_dir / rel
+        if p.exists():
+            artifacts.append({"path": str(p), "kind": "markdown"})
+    result["artifacts"] = artifacts
+    result["primary_result"] = primary
+    result["coverage"] = result.get("coverage", {})
+
+    if status == "partial":
+        reasons = "; ".join(m.get("reason", "") for m in missing_information[:5]) or "校验 fail 项"
+        result.setdefault("uncertainty", []).append(
+            f"部分完成：{reasons}；详见 verification.json 与 missing_information。")
+    if status == "failed":
+        result.setdefault("pending_human", []).append("无有效来源与成稿，需人工确认素材。")
+    C.write_result(result)
+    print(json.dumps({"status": status, "sources": verification.get("source_count", 0),
+                      "citations": verification.get("citation_count", 0),
+                      "fail_count": verification.get("fail_count", 0)}, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if not args or args[0] not in ("prep", "sources", "check", "selftest", "map", "finalize"):
+        print(__doc__)
+        return 2
+    cmd = args[0]
+    C.ensure_dirs()
+    in_dir, wk_dir, out_dir = C.input_dir(), C.work_dir(), C.output_dir()
+    result = C.load_result()
+    t0 = time.time()
+
+    if cmd == "selftest":
+        cmd_selftest(wk_dir, result)
+        return 0
+    if cmd == "prep":
+        result["status"] = "partial"
+        result["summary"] = "Discovering source materials."
+        C.write_result(result)
+        sources = cmd_prep(in_dir, wk_dir, result)
+        result["summary"] = f"Found {len(sources)} source records."
+        result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
+        C.write_result(result)
+        print(json.dumps({"status": result["status"], "sources": len(sources)}, ensure_ascii=False))
+        return 0
+    if cmd == "sources":
+        cmd_sources(wk_dir, out_dir)
+        return 0
+    if cmd == "check":
+        cmd_check(wk_dir, result)
+        return 0
+    if cmd == "map":
+        cmd_map(wk_dir, out_dir)
+        return 0
+    if cmd == "finalize":
+        cmd_finalize(wk_dir, out_dir, result)
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        try:
+            C.ensure_dirs()
+            r = C.load_result()
+            C.record_error(r, f"{type(exc).__name__}: {exc}", "intro.crash")
+            if r.get("status") in (None, "partial"):
+                r["status"] = "failed"
+            C.write_result(r)
+        except Exception:
+            pass
+        print(json.dumps({"status": "error", "error": f"{type(exc).__name__}: {exc}"}))
+        sys.exit(0)

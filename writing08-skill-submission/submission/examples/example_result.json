@@ -1,0 +1,38 @@
+{
+  "_note": "示意输出（最小示例，仅说明接口与字段，非任何正式案例结果）",
+  "case_id": "demo",
+  "status": "ok",
+  "summary": "引言与相关工作：3 来源，4 处引用，4 条论断，校验 fail 0。",
+  "artifacts": [
+    {"path": "/app/output/manuscript.md", "kind": "markdown"},
+    {"path": "/app/output/sources_used.md", "kind": "markdown"},
+    {"path": "/app/output/claim_source_map.md", "kind": "markdown"},
+    {"path": "/app/output/change_log.md", "kind": "markdown"}
+  ],
+  "primary_result": {
+    "manuscript_path": "/app/output/manuscript.md",
+    "sections": {"background": "## 研究背景…", "related_work": "## 相关工作…", "gap": "## 研究空白…", "contributions": "## 贡献…"},
+    "claims": [
+      {"claim": "张等人 [2] 表明该方法的准确率达到 95%。", "source_numbers": [2], "anchor": "相关工作第1段", "quote": "accuracy 95%"}
+    ],
+    "task_spec": {"language": "zh", "citation_format": "numeric"}
+  },
+  "evidence": [
+    {"id": "E1", "claim": "张等人 [2] 表明该方法的准确率达到 95%。", "quote": "accuracy 95%",
+     "source_numbers": [2], "locator": {"source_number": 2, "anchor": "相关工作第1段"}, "verified": true}
+  ],
+  "sources": [
+    {"number": 1, "key": "smith2020", "title": "Layout analysis", "authors": "A. Smith", "year": "2020", "venue": "J. Doc.", "doi": ""},
+    {"number": 2, "key": "zhang2021", "title": "Table extraction", "authors": "B. Zhang", "year": "2021", "venue": "Proc. Conf.", "doi": ""}
+  ],
+  "coverage": {"citations": 4, "sources": 3, "claims": 4, "fail_count": 0, "sections": ["background", "related_work", "gap", "contributions"]},
+  "missing_information": [],
+  "verification": {"checks": [], "fail_count": 0, "warn_count": 0},
+  "uncertainty": [],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [],
+  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {"intro": "1.1", "_common": "1.0"}},
+  "output_contract": {}
+}

@@ -1,0 +1,170 @@
+---
+name: intro-related-work-writing
+description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
+version: 1.2.0
+license: MIT
+---
+
+# 引言与相关工作写作 Skill
+
+> **先逐条读 `/input/case.json` 的 `output_contract`，抠出确切文件名 / 列名 / JSON key**；`result.json` 必须原样回填 output_contract 全部键，`case_id` 从输入递归定位，绝不写死。题面指定的体裁、受众、引用格式、目标期刊优先级高于本文件示例字段。
+
+基于给定素材写可直接进论文的引言与相关工作。四个硬约束（题面"立得住/分得清/说得实/对得上"）：
+
+- **立得住**：背景指向真实脉络与具体未解决问题，不是"近年来受到广泛关注"式空转铺垫。
+- **分得清**：相关工作按 问题/方法/数据 分组比较，不是按年份逐篇摘要。
+- **说得实**：空白由已引文献缺口/冲突/未覆盖场景推出；断言有证据或标 `【作者判断】`。
+- **对得上**：贡献与本文方法/图表/结果一一对应；引用元数据可逐条核对。
+
+## Workflow
+
+### 运行契约（Harbor）
+
+| 项 | 值 |
+|---|---|
+| 输入 | `/input`：素材（论文/摘要/文献库 `.bib/.ris/.json`）、`case.json`（可能带目标期刊、语言、引用格式、体裁、受众）、`task.md` |
+| 工作 | `/app/work`：`sources.json`、`task_spec.json`、`manuscript.json`、`claim_map.json`、`change_log.json`、`verification.json` |
+| 输出 | `/app/output`：`manuscript.md`、`sources_used.md`、`claim_source_map.md`、`change_log.md`、`result.json`（16 必填字段 + `missing_information` + `output_contract` 回填 + `case_id`） |
+| 状态 | `ok` / `partial` / `failed`（由字段值与校验结果算出） |
+| 预算 | 64 次模型请求 / 900 秒 / 单次 16384 token |
+
+### 编号步骤（脚本 + Agent 写作 + 机械核验）
+
+1. **建来源库**：`python3 <skill_root>/scripts/intro.py prep`。发现并解析素材，建立逐条来源记录（编号/标题/作者/年份/venue/DOI），同时从 `case.json` 提取目标期刊/语言/引用格式到 `work/task_spec.json`。
+2. **写四段稿**：按下面"逐段可执行模板"写 `work/manuscript.json`（`{"text":"…","source":"…"}`）。
+3. **写论断映射**：每条关于他人工作的论断写进 `work/claim_map.json`（见"论断映射 schema"）。
+4. **机械核验**：`python3 <skill_root>/scripts/intro.py check`。校验四段齐全且按序、每条 `[N]` 可回来源、相关工作有分组比较、空白段有引用、贡献有锚点、论断可映射、无空转铺垫。
+5. **只改 fail 项**：读 `work/verification.json` 的 `issues[]`，补引用/补分组/删空转/补锚点/补映射，重跑 check，直到 `fail_count=0` 且 `missing_information=[]`。
+6. **无条件收尾**：`python3 <skill_root>/scripts/intro.py finalize`。组装 `manuscript.md` + `sources_used.md` + `claim_source_map.md` + `change_log.md` + `result.json`（`evidence` 由 claim_map 自动生成，`missing_information` 列出空必填字段，`status` 由字段算）。
+
+### 逐段可执行模板（Agent 必须按此填，不允许泛化段落）
+
+**A. 研究背景（立得住）** — 从素材里找到具体脉络与约束，按"领域 → 具体问题 → 技术约束"三句推进，每句落到来源：
+
+```text
+## 研究背景
+{领域具体问题}[N] 受 {技术约束}[N] 限制，因此 {为什么现在值得做，指向真实缺口，不用"近年来广受关注"}。
+```
+
+**B. 相关工作（分得清）** — 按 问题设定 / 方法路线 / 数据与评价方式 分组，同一维度比较取舍：
+
+```text
+## 相关工作
+{方法路线 A}：[2,4] 采用 {设定}，优点是 {…}，但 {适用条件/局限}[2]。
+与 [3] 的 {B 设定} 不同，[5] 采用 {C 设定}；二者在 {标签依赖/可扩展性/数据规模} 上取舍不同。
+```
+
+**C. 研究空白（说得实）** — 空白必须由已引文献的 共同限制/未覆盖场景/相互冲突 推出，空白段至少出现一条引用：
+
+```text
+## 研究空白
+上述工作 [2,4,5] 均假设 {共同限制}，未覆盖 {场景}，这构成本文要解决的空白。
+```
+
+**D. 贡献（对得上）** — 每条贡献对应正文方法/图/表/实验结果锚点（图x/表x/第x节/实验/结果/数据），不夸大范围：
+
+```text
+## 贡献
+(1) 提出 {方法}（见第 3 节 / 图 1）；
+(2) 在 {数据集} 上达到 {结果数字}（见表 1）。
+```
+
+### 论断映射 schema（claim_map.json）
+
+```json
+{
+  "claims": [
+    {
+      "claim": "X 等人 [2] 表明在 Y 条件下达到 Z（转述，只来自素材）",
+      "source_numbers": [2],
+      "anchor": "相关工作第1段",
+      "quote": "素材原文逐字片段（可选，有则填）"
+    }
+  ]
+}
+```
+
+要求：每条关于他人工作的论断都要有一条 claim；`source_numbers` 可回 `sources_used`；`anchor` 定位到正文位置；`quote` 为空时不编造。
+
+## Validation
+
+以下检查由 `scripts/intro.py check` 真实执行（`_run_checks`，check 与 selftest 共用同一函数）：
+
+1. **四段齐全且按序**：正文必须含 研究背景 → 相关工作 → 研究空白 → 贡献 四个标题，且出现顺序正确（`missing_section=*` / `section_order_wrong`）。
+2. **引用可回来源**：每个 `[N]` 必须落在来源编号范围内（`citation_without_source`），正文引用与 claim_map 互相对应（`citation_without_claim`）。
+3. **无空转铺垫 / 无引用不断言**：禁用词表（`BANNED_PHRASES`）逐句拦截；他人工作论断无 `[N]` 且非作者判断 → `unsourced_claim`。
+4. **相关工作有分组比较**：相关工作段需同时命中比较词（`_GROUPING_HINTS`）和 ≥2 个不同路线/方法词（`_ROUTE_WORDS`），否则 `related_work_no_grouping`。
+5. **空白由引用推出**：研究空白段必须含至少一条 `[N]`（`gap_without_citation`）。
+6. **贡献有锚点**：贡献条目必须含 图/表/节/§/Fig/Table/Eq/实验/结果/数据 等锚点（`contributions_missing_anchor`）。
+7. **论断映射完整 + 逐字可核**：每条 claim 必须有 `source_numbers` 与 `anchor`；有全文语料时 `claim.quote` 做 NFKC 子串匹配（未命中记 warning，不误伤 paraphrase）。
+8. **必填字段自洽**：`finalize` 额外生成 `missing_information`（四段内容非空、每来源 title/authors/year 非空、claims 非空），`status=ok` 仅当 `fail_count=0` 且 `missing_information=[]`。
+
+### 提交前自检清单
+
+- [ ] 四段齐全且按 背景→相关工作→空白→贡献 顺序承接，且每段内容非空
+- [ ] 每条他人工作论断有 `[N]`；本文观点标 `【作者判断】`
+- [ ] 相关工作按 问题/方法/数据 分组比较（`related_work_no_grouping` 已消）
+- [ ] 空白段有引用（`gap_without_citation` 已消）
+- [ ] 每条贡献有锚点（`contributions_missing_anchor` 已消）
+- [ ] 正文编号与 sources_used 一致、连续、无挂空；每条引用在 claim_map 中有映射
+- [ ] 无空转铺垫/宣传化/绝对化
+- [ ] `result.json` 16 必填字段 + `missing_information` 齐全、`output_contract` 回填、`case_id` 已填、`status` 与字段值自洽
+- [ ] 无 `__pycache__`/`.pyc`
+
+## Failure modes
+
+| 症状 | 识别 | 动作 |
+|---|---|---|
+| 素材缺失 / 文献库空 | `prep` 未发现来源 | `status=failed`，写 `degradation` + `missing_information[field=sources]`，注明原因 |
+| 引用挂空 | `citation_without_source=N` | 把 `[N]` 改到有效来源编号或补对应文献，重跑 check |
+| 相关工作按年份罗列 | `related_work_no_grouping` | 补"相比之下/与 [x] 不同"等比较句 + 至少两条不同方法/技术路线 |
+| 空白无依据 | `gap_without_citation` | 在空白段补已引文献 `[N]`，从共同限制/未覆盖场景/冲突推出 |
+| 贡献无锚点 | `contributions_missing_anchor` | 每条贡献补 图/表/节/实验/结果/数据 锚点 |
+| 空转铺垫 | `banned_phrase_in=*` | 删除禁用词，改成具体问题 + 来源 |
+| 必填元数据缺失 | `missing_information` 非空 | `status=partial`；逐项补 title/authors/year，或如实标 `unknown` 并记入 `uncertainty` |
+| 引用查不到原文 | 元数据缺失 / quote 未命中 | 元数据标 `unknown`，`pending_human` 注明；quote 未命中记 warning |
+| 引用格式冲突 | task_spec 为 author-year 类而正文用 `[N]` | `uncertainty` 提示按目标格式重新渲染 |
+
+## 预算与断点
+
+- 预算：**64 次模型请求 / 900 秒 / 单次响应 16384 token（含推理）**。
+- `prep` 后立即写 partial `result.json`（`status=partial`）；`check`/`finalize` 各重写一次。
+- 接近 **780 秒** 或 **56 次请求** 时停止扩写，直接 `finalize` 收尾；已写内容不删。
+- 纯 Python 标准库，无第三方依赖；素材 PDF 无 PyMuPDF 时不抽全文，诚实留空语料（quote 匹配仅对可读文本素材）。
+
+## 写作规则（六条铁律）
+
+1. **只用素材**：文献、作者、年份、数字、结论只来自给定材料，不编造；缺失标 `unknown`。
+2. **编号一致**：正文 `[N]` 与 sources_used 编号一一对应、连续、无挂空。
+3. **无引用不断言**：关于他人工作的论断必有 `[N]`；本文观点标 `【作者判断】`。
+4. **空白要推出**：空白由已引文献的缺口/冲突/未覆盖场景推出，不凭空说"尚未研究"。
+5. **贡献可对照**：每条贡献对应正文方法/图表/实验结果锚点。
+6. **不确定就标注**：元数据缺失标 `unknown`，无法判断标 `pending_human`。
+
+## status 判定（脚本自动执行）
+
+- `ok`：有来源、`fail_count=0` 且 `missing_information=[]`（四段齐且按序且非空、引用可回、相关工作有分组、空白有引用、贡献有锚点、论断映射完整、来源元数据齐、无空转铺垫）。
+- `partial`：有来源但不满足 ok（`issues[]` 给出具体 fail 项，或 `missing_information` 列出空必填字段）。
+- `failed`：无有效来源。
+
+## 最小示例
+
+输入：素材（论文/摘要/文献库）+ `case.json`。调用：
+
+```bash
+python3 <skill_root>/scripts/intro.py prep
+# 写 manuscript.json + claim_map.json（见模板）
+python3 <skill_root>/scripts/intro.py check
+# 修正 verification.json issues[] 对应条目
+python3 <skill_root>/scripts/intro.py finalize
+python3 <skill_root>/scripts/intro.py selftest   # 校验器自检
+```
+
+## 文件清单
+
+- `scripts/intro.py` 单脚本多子命令（prep/sources/check/selftest/map/finalize）
+- `scripts/_common.py` 路径、16 必填字段 + missing_information 骨架、输入发现、quote 归一化等共享工具
+- `resources/prompts.md` 四段模板/分组矩阵/转述句式/禁用词表/六条铁律
+- `resources/checklist.md` 自检清单
+- `resources/result_schema.json` result.json 字段说明（本题域）
+- `examples/example_result.json` 最小示意输出（标注为示例）

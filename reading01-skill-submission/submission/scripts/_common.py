@@ -31,9 +31,9 @@ _ENV_OUTPUT = "WEEKLY_OUTPUT_DIR"
 
 _RESULT_FIELDS = [
     "case_id", "status", "summary", "artifacts", "primary_result",
-    "evidence", "sources", "coverage", "verification", "uncertainty",
-    "pending_human", "errors", "degradations", "changes", "runtime",
-    "output_contract",
+    "evidence", "sources", "coverage", "missing_information", "verification",
+    "uncertainty", "pending_human", "errors", "degradations", "changes",
+    "runtime", "output_contract",
 ]
 
 
@@ -88,7 +88,8 @@ def result_skeleton() -> dict:
         "primary_result": {},
         "evidence": [],
         "sources": [],
-        "coverage": {},
+        "coverage": {"required": 0, "done": 0, "rate": 0, "missing": [], "notes": ""},
+        "missing_information": [],
         "verification": {"checks": [], "fail_count": 0, "warn_count": 0},
         "uncertainty": [],
         "pending_human": [],
@@ -97,6 +98,10 @@ def result_skeleton() -> dict:
         "changes": [],
         "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {}},
         "output_contract": {},
+        # Parsing and task completion are independent axes.  The legacy
+        # top-level status remains the conservative combination of both.
+        "parse": {"status": "failed", "pages": 0, "blocks": 0},
+        "case_status": "incomplete",
     }
 
 
@@ -106,12 +111,10 @@ def load_result() -> dict:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         if isinstance(data, dict):
-            # Ensure all 16 keys exist, but preserve values already written by
-            # earlier pipeline steps (artifacts, evidence, ...).
+            # Ensure all 17 base keys exist, while preserving dual-status
+            # fields, contract-mirrored root values and Agent extensions.
             skeleton = result_skeleton()
-            for key in _RESULT_FIELDS:
-                if key in data:
-                    skeleton[key] = data[key]
+            skeleton.update(data)
             return skeleton
     except Exception:
         pass
@@ -124,9 +127,9 @@ def write_result(result: dict) -> Path:
     path = output_dir() / "result.json"
     skeleton = result_skeleton()
     if isinstance(result, dict):
-        for key in _RESULT_FIELDS:
-            if key in result:
-                skeleton[key] = result[key]
+        # Preserve the 17 base fields plus parse/case_status and any root
+        # fields explicitly mirrored from output_contract.required_keys.
+        skeleton.update(result)
     tmp = path.with_suffix(".json.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -289,22 +292,30 @@ def find_output_contract(case: dict):
 
 
 def find_case_id(case: dict) -> str:
-    """Best-effort case_id discovery from the input JSON."""
-    if isinstance(case, dict):
-        for key in ("case_id", "caseId", "id", "task_id", "taskId"):
-            v = case.get(key)
-            if isinstance(v, str) and v.strip():
-                return v.strip()
-        for value in case.values():
-            found = find_case_id(value)
-            if found:
-                return found
-    elif isinstance(case, list):
-        for item in case:
-            found = find_case_id(item)
-            if found:
-                return found
-    return "unknown"
+    """Find an explicit case/task id before considering a generic ``id``.
+
+    A recursive generic ``id`` can easily select an unrelated nested source or
+    artifact.  Search the whole tree in two priority passes instead.
+    """
+    def walk(node, keys):
+        if isinstance(node, dict):
+            for key in keys:
+                value = node.get(key)
+                if isinstance(value, (str, int)) and str(value).strip():
+                    return str(value).strip()
+            for value in node.values():
+                found = walk(value, keys)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = walk(value, keys)
+                if found:
+                    return found
+        return ""
+
+    return (walk(case, ("case_id", "caseId", "task_id", "taskId"))
+            or walk(case, ("id",)) or "unknown")
 
 
 def normalize_quote(text: str) -> str:
@@ -314,9 +325,10 @@ def normalize_quote(text: str) -> str:
     t = unicodedata.normalize("NFKC", text or "")
     t = t.replace("\u2018", "'").replace("\u2019", "'")
     t = t.replace("\u201c", '"').replace("\u201d", '"')
-    t = t.replace("\u2013", "-").replace("\u2014", "-")
-    # A hyphen followed by a line/word break often means a hyphenated word.
-    t = re.sub(r"-\s+", "", t)
+    t = t.replace("\u2013", "-").replace("\u2014", "-").replace("\u2212", "-")
+    # Restore only an actual line-break hyphen between word characters; do not
+    # delete ordinary minus signs or hyphens followed by a space.
+    t = re.sub(r"(?<=\w)-[ \t]*\r?\n[ \t]*(?=\w)", "", t)
     t = re.sub(r"\s+", " ", t)
     return t.strip()
 

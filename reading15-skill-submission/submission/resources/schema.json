@@ -1,0 +1,48 @@
+{
+  "schema_version": "kg/v1",
+  "description": "文献知识图谱：nodes / edges / alignments / queries，均带 source_id + paragraph_id + 逐字 quote。",
+  "node": {
+    "required_fields": ["id", "name", "type", "source_id", "paragraph_id", "quote"],
+    "fields": {
+      "id": "string 唯一（n-0001 起）",
+      "name": "string，论文中真实出现的表述（原文），非模型常识补全",
+      "type": "researcher|material|method|task|metric|conclusion（见 vocab.json）",
+      "source_id": "string，所属论文标识（来自 corpus-manifest.json 的 doi/标识）",
+      "paragraph_id": "string，JATS 段落 ID（组织方提供，非 PDF 页码）",
+      "quote": "string，原文逐字片段"
+    }
+  },
+  "edge": {
+    "required_fields": ["id", "source", "target", "relation", "source_id", "paragraph_id", "quote"],
+    "fields": {
+      "id": "string 唯一（e-0001 起）",
+      "source": "node id（关系起点）",
+      "target": "node id（关系终点）",
+      "relation": "uses|compares|outperforms|supports|contradicts|derives_from|applies_to",
+      "direction": "source -> target（方向必须与原文一致）",
+      "conditions": "string，适用条件/限定（可空）",
+      "source_id": "string，证据所在论文",
+      "paragraph_id": "string，证据所在 JATS 段落",
+      "quote": "string，支撑该边的原文逐字片段",
+      "evidence_strength": "direct|indirect（共现/综述转述/推测只能 indirect 且须标注）"
+    }
+  },
+  "alignment": {
+    "fields": {
+      "node_a": "node id",
+      "node_b": "node id",
+      "kind": "same_as|conflict|distinct",
+      "basis": "string，合并/不合并依据",
+      "evidence": "string，支持该判定的证据"
+    }
+  },
+  "query": {
+    "required_fields": ["id", "question", "results"],
+    "fields": {
+      "id": "string（q1 起）",
+      "question": "string，真实可执行的查询",
+      "results": "node/edge id 列表",
+      "evidence": "支撑结果的证据列表"
+    }
+  }
+}

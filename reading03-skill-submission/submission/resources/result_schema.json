@@ -1,15 +1,15 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "result.json contract (16 top-level fields)",
+  "title": "文献翻译 result.json 契约（17 个顶层字段）",
   "type": "object",
   "required": [
     "case_id", "status", "summary", "artifacts", "primary_result",
-    "evidence", "sources", "coverage", "verification", "uncertainty",
-    "pending_human", "errors", "degradations", "changes", "runtime",
-    "output_contract"
+    "evidence", "sources", "coverage", "verification", "missing_information",
+    "uncertainty", "pending_human", "errors", "degradations", "changes",
+    "runtime", "output_contract"
   ],
   "properties": {
-    "case_id": {"type": "string"},
+    "case_id": {"type": "string", "description": "来自输入 case.json；取不到时为 unknown"},
     "status": {"type": "string", "enum": ["ok", "partial", "failed"]},
     "summary": {"type": "string"},
     "artifacts": {
@@ -27,10 +27,39 @@
     "primary_result": {
       "type": "object",
       "properties": {
-        "document": {"type": "object"},
-        "extracted_text_path": {"type": "string"},
-        "deck_path": {"type": "string"},
-        "evidence_map_path": {"type": "string"}
+        "document": {
+          "type": "object",
+          "properties": {
+            "title": {"type": "string"},
+            "pages": {"type": "integer"}
+          }
+        },
+        "unit_index": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "page", "type", "src_chars"],
+            "properties": {
+              "id": {"type": "string"},
+              "page": {"type": "integer"},
+              "type": {"type": "string", "enum": ["heading", "text", "caption", "formula", "ref"]},
+              "src_chars": {"type": "integer"}
+            }
+          }
+        },
+        "glossary": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "src": {"type": "string"},
+              "tgt": {"type": "string"},
+              "status": {"type": "string", "enum": ["candidate", "locked"]}
+            }
+          }
+        },
+        "coverage": {"type": "object"},
+        "placeholder_semantics": {"type": "object"}
       }
     },
     "evidence": {
@@ -67,6 +96,10 @@
       "type": "object",
       "required": ["required", "done", "rate", "missing", "notes"],
       "properties": {
+        "units_total": {"type": "integer"},
+        "units_translated": {"type": "integer"},
+        "units_not_done": {"type": "integer"},
+        "coverage_rate": {"type": "number"},
         "required": {"type": "integer"},
         "done": {"type": "integer"},
         "rate": {"type": "number"},
@@ -76,9 +109,22 @@
     },
     "verification": {
       "type": "object",
-      "required": ["checks", "fail_count", "warn_count"],
+      "required": ["checks", "check_summary", "fail_count", "warn_count"],
       "properties": {
         "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "pass", "failures", "warnings"],
+            "properties": {
+              "id": {"type": "string"},
+              "pass": {"type": "boolean"},
+              "failures": {"type": "array", "items": {"type": "string"}},
+              "warnings": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
+        "check_summary": {
           "type": "array",
           "items": {
             "type": "object",
@@ -93,7 +139,22 @@
           }
         },
         "fail_count": {"type": "integer"},
-        "warn_count": {"type": "integer"}
+        "warn_count": {"type": "integer"},
+        "basis_missing": {"type": "array", "items": {"type": "string"}},
+        "glossary_consistency": {"type": "object"}
+      }
+    },
+    "missing_information": {
+      "type": "array",
+      "description": "必填字段缺口清单：列出哪些必填字段为空 + 原因 + 严重级（required/warning）",
+      "items": {
+        "type": "object",
+        "required": ["field", "reason", "severity"],
+        "properties": {
+          "field": {"type": "string"},
+          "reason": {"type": "string"},
+          "severity": {"type": "string", "enum": ["required", "warning"]}
+        }
       }
     },
     "uncertainty": {"type": "array"},
@@ -110,6 +171,6 @@
         "script_versions": {"type": "object"}
       }
     },
-    "output_contract": {"type": "object"}
+    "output_contract": {"type": "object", "description": "输入 output_contract 原样回填"}
   }
 }

@@ -281,7 +281,8 @@ def _minimal_slide_xml(title: str, body: str, notes: str, slide_id: int) -> str:
 def _build_pptx_minimal(parsed: dict, out_path: Path) -> None:
     slides = []
     meta = parsed.get("title_meta", {})
-    slides.append(("Title", meta.get("title") or "Untitled", meta.get("abstract") or ""))
+    slides.append((meta.get("title") or "Untitled paper",
+                   meta.get("authors") or "", meta.get("abstract") or ""))
     for sec in parsed.get("sections", []):
         points = _section_key_points(parsed.get("blocks", []), sec, None)
         body = "\n".join(f"- {p['text'][:180]}" for p in points[:4])
@@ -446,7 +447,9 @@ def main(argv=None):
     result["artifacts"] = artifacts
     for e in errors:
         C.record_error(result, e, "build_deck")
-    result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
+    previous = result.get("runtime", {}).get("elapsed_seconds", 0)
+    result["runtime"]["elapsed_seconds"] = round(float(previous) + time.time() - t0, 1)
+    result["runtime"]["build_seconds"] = round(time.time() - t0, 1)
     C.write_result(result)
     print(json.dumps({"status": result["status"], "deck": str(deck_path),
                       "pptx_backend": "python-pptx" if HAS_PPTX else "minimal-ooXML",

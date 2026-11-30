@@ -1,0 +1,112 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "result.json contract (16 required top-level fields + missing_information, intro-related-work-writing)",
+  "type": "object",
+  "required": [
+    "case_id", "status", "summary", "artifacts", "primary_result",
+    "evidence", "sources", "coverage", "verification", "uncertainty",
+    "pending_human", "errors", "degradations", "changes", "runtime",
+    "output_contract"
+  ],
+  "properties": {
+    "case_id": {"type": "string"},
+    "status": {"type": "string", "enum": ["ok", "partial", "failed"]},
+    "summary": {"type": "string"},
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind"],
+        "properties": {"path": {"type": "string"}, "kind": {"type": "string"}}
+      }
+    },
+    "primary_result": {
+      "type": "object",
+      "properties": {
+        "manuscript_path": {"type": "string"},
+        "sections": {"type": "object"},
+        "claims": {"type": "array"},
+        "task_spec": {"type": "object"}
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "claim", "source_numbers", "locator", "verified"],
+        "properties": {
+          "id": {"type": "string"},
+          "claim": {"type": "string"},
+          "quote": {"type": "string"},
+          "source_numbers": {"type": "array", "items": {"type": "integer"}},
+          "locator": {"type": "object"},
+          "verified": {"type": "boolean"}
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "key", "title", "authors", "year", "venue", "doi"],
+        "properties": {
+          "number": {"type": "integer"},
+          "key": {"type": "string"},
+          "title": {"type": "string"},
+          "authors": {"type": "string"},
+          "year": {"type": "string"},
+          "venue": {"type": "string"},
+          "doi": {"type": "string"}
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "sources": {"type": "integer"},
+        "citations": {"type": "integer"},
+        "claims": {"type": "integer"},
+        "fail_count": {"type": "integer"},
+        "sections": {"type": "array"}
+      }
+    },
+    "missing_information": {
+      "type": "array",
+      "description": "Empty required answer fields with reasons; always emitted ([] when complete). status=ok requires this to be empty.",
+      "items": {
+        "type": "object",
+        "required": ["field", "required", "reason"],
+        "properties": {
+          "field": {"type": "string"},
+          "required": {"type": "boolean"},
+          "value": {"type": "null"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["checks", "fail_count", "warn_count"],
+      "properties": {
+        "checks": {"type": "array"},
+        "fail_count": {"type": "integer"},
+        "warn_count": {"type": "integer"}
+      }
+    },
+    "uncertainty": {"type": "array"},
+    "pending_human": {"type": "array"},
+    "errors": {"type": "array"},
+    "degradations": {"type": "array"},
+    "changes": {"type": "array"},
+    "runtime": {
+      "type": "object",
+      "required": ["requests", "elapsed_seconds", "script_versions"],
+      "properties": {
+        "requests": {"type": "integer"},
+        "elapsed_seconds": {"type": "number"},
+        "script_versions": {"type": "object"}
+      }
+    },
+    "output_contract": {"type": "object"}
+  }
+}

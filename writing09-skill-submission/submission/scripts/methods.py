@@ -1,0 +1,2245 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""methods.py — 方法与实验章节写作 (v2)：抽取 → 写稿 → 回映射校验 → 交付。
+
+把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖）自动抽取成带 file:line 的事实库，
+Agent 写自然正文（无需 [S#] 标记），build 自动把正文每个数字/版本/命令/模型名回映射到
+事实库，抓无来源数字/版本(N01/V01)、串条件值(X01/T02)、捏造命令(P02)、捏造 GPU(N02)、
+占位符(M01)、冲突值(【待作者确认】)。finalize 组装 methods.md + docx + PDF 预览 +
+参数表 + fact_map + 问题清单 + result.json。
+
+子命令：
+  extract   自动抽取事实 → work/facts.json + facts.md + 冲突/缺口 + 早期 result
+  build     回映射校验 → work/review.md + fact_map.json + check_report.json
+  finalize  组装 methods.md/.docx/.pdf + param_table + questions.md + result.json
+  selftest  负例自检
+
+用法：python3 methods.py extract|build|finalize|selftest
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import math
+import re
+import sys
+import time
+from pathlib import Path
+
+import _common as C
+
+# ---------------------------------------------------------------------------
+# 常量
+# ---------------------------------------------------------------------------
+
+SIX_ELEMENTS = ["steps", "setup", "parameters", "dataset", "baseline", "reproducibility"]
+# 六要素 → 事实类别映射（用于缺口检测）
+ELEMENT_CATEGORIES = {
+    "steps": ("command", "step", "procedure"),
+    "setup": ("hardware", "software", "environment", "seed", "repetition"),
+    "parameters": ("parameter", "hyperparameter"),
+    "dataset": ("dataset", "data", "split"),
+    "baseline": ("baseline", "metric"),
+    "reproducibility": ("reproducibility", "command", "environment", "software", "seed"),
+}
+# 取值优先级（冲突时决定首选值，但冲突本身保留待作者确认）
+VALUE_PRECEDENCE = ["log", "cli", "env", "config", "code", "requirements", "data", "notes", "doc", "other"]
+
+NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+|\.\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?(?:[x×]10\^?\{?[-+]?\d+\}?)?%?")
+VERSION_RE = re.compile(r"\bv\d+\.\d+(?:\.\d+)?[a-z0-9.\-]*\b|\b\d+\.\d+\.\d+[a-z0-9.\-]*\b", re.I)
+CLI_RE = re.compile(r"--([A-Za-z0-9_\-]+)(?:[=\s]+)(\"[^\"]*\"|'[^']*'|\S+)")
+PLACEHOLDER_RE = re.compile(r"(?:XX|TBD|TODO|N/A|NA|unknown|待定|待补|未知|未报告|placeholder|not\s+reported)", re.I)
+GPU_RE = re.compile(r"\b(?:NVIDIA\s+)?(?:A100(?:-SXM4-\d+GB)?|A800|V100|H100|RTX\s*\d+|GTX\s*\d+|T4|A40|3090|4090|L40)\b", re.I)
+
+# 单位后缀（数值后紧跟的单位词）
+UNIT_AFTER = re.compile(r"^(?:[ \t]*)(%|ms|s|h|min|GB|MB|KB|GiB|MiB|GHz|MHz|W|°C|K|mm|cm|m|nm|µm|um|mL|L|µL|uL|g|mg|kg|mol|M|mM|µM|uM|eps|it|iterations?|epochs?|steps?|tokens?|samples?|images?|examples?|params?|layers?)\b")
+
+
+# ---------------------------------------------------------------------------
+# 数值解析 / 比较
+# ---------------------------------------------------------------------------
+
+def parse_num_full(tok):
+    """返回 (数值, 是否百分数)。'80%' -> (80.0, True)，'1e-3' -> (0.001, False)。"""
+    t = tok.strip().replace("−", "-").replace("–", "-").replace(" ", "").replace(",", "")
+    pct = t.endswith("%")
+    t = t.rstrip("%")
+    mult = 1.0
+    if t and t[-1] in "kKMB":
+        mult = {"k": 1e3, "K": 1e3, "M": 1e6, "B": 1e9}[t[-1]]
+        t = t[:-1]
+    m = re.match(r"^([-+]?\d*\.?\d+)(?:[x×]10\^?\{?([-+]?\d+)\}?)$", t)
+    try:
+        if m:
+            val = float(m.group(1)) * 10 ** int(m.group(2))
+        else:
+            val = float(t)
+    except ValueError:
+        return None
+    return val * mult, pct
+
+
+def parse_num(tok):
+    v = parse_num_full(tok)
+    return None if v is None else v[0]
+
+
+def num_token_spans(text):
+    """[(token, value, is_percent, start_col)] 提取正文中的数值（排除版本号）。"""
+    masked = list(text)
+    for m in VERSION_RE.finditer(text):
+        for i in range(m.start(), m.end()):
+            masked[i] = " "
+    masked = "".join(masked)
+    out = []
+    for m in NUM_RE.finditer(masked):
+        # 跳过标识符内的数字（f1、A100、bert-2、十六进制 commit 等），
+        # 但保留 16GB/32samples 这类合法数值+单位。
+        if m.start() > 0 and (text[m.start() - 1].isalpha() or text[m.start() - 1] == "_"):
+            continue
+        if m.end() < len(text) and (text[m.end()].isalpha() or text[m.end()] == "_"):
+            if not UNIT_AFTER.match(text[m.end():]):
+                continue
+        tok = m.group(0)
+        v = parse_num_full(tok)
+        if v is None:
+            continue
+        out.append((tok.strip(), v[0], v[1], m.start()))
+    return out
+
+
+def num_tokens(text):
+    """[(token, value, is_percent)] 提取正文中的数值（排除版本号）。"""
+    return [(t, v, p) for t, v, p, _ in num_token_spans(text)]
+
+
+def nums_close(a, b, rel=1e-6):
+    if a == b:
+        return True
+    if a == 0 or b == 0:
+        return abs(a - b) < 1e-12
+    return abs(a - b) <= rel * max(abs(a), abs(b))
+
+
+def rounds_to(text_val, fact_val):
+    """text_val 是 fact_val 按正文精度四舍五入后的写法（如 0.912 来自 0.91234）。"""
+    if fact_val == 0 or text_val == 0:
+        return False
+    s = repr(text_val)
+    dec = len(s.split(".")[1]) if "." in s and "e" not in s else 0
+    try:
+        return round(fact_val, dec) == round(text_val, dec) and abs(fact_val - text_val) / abs(fact_val) < 0.01
+    except (OverflowError, ValueError):
+        return False
+
+
+def value_nums(raw):
+    """事实原始值里的所有数值（保留旧接口）。"""
+    if isinstance(raw, bool):
+        return []
+    if isinstance(raw, (int, float)):
+        return [] if (isinstance(raw, float) and math.isnan(raw)) else [float(raw)]
+    if isinstance(raw, (list, tuple)):
+        out = []
+        for x in raw:
+            out.extend(value_nums(x))
+        return out
+    return [v for _, v, _ in num_tokens(str(raw))]
+
+
+def fact_numbers(f):
+    """事实值规范化后的数值（百分数换算成 0-1 量纲）用于冲突比较。
+
+    '80%' 与 '0.8' 都得到 [0.8]，不会被误判为冲突；'80' 仍是 [80.0]。
+    """
+    raw = f["value"]
+    if isinstance(raw, bool):
+        return []
+    if isinstance(raw, (int, float)):
+        return [] if (isinstance(raw, float) and math.isnan(raw)) else [float(raw)]
+    if isinstance(raw, (list, tuple)):
+        out = []
+        for x in raw:
+            out.extend(fact_numbers({"value": x}))
+        return out
+    out = []
+    for _, v, pct in num_tokens(str(raw)):
+        out.append(round(v / 100.0 if pct else v, 9))
+    return out
+
+
+def fact_num_candidates(f):
+    """正文数值回映射的候选集合：含原数字与百分数换算，避免 80% vs 0.8 漏配。"""
+    raw = f["value"]
+    if isinstance(raw, bool):
+        return set()
+    if isinstance(raw, (int, float)):
+        return set() if (isinstance(raw, float) and math.isnan(raw)) else {float(raw)}
+    if isinstance(raw, (list, tuple)):
+        s = set()
+        for x in raw:
+            s |= fact_num_candidates({"value": x})
+        return s
+    s = set()
+    for _, v, pct in num_tokens(str(raw)):
+        s.add(round(v, 9))
+        if pct:
+            s.add(round(v / 100.0, 9))
+    return s
+
+
+# ---------------------------------------------------------------------------
+# 事实库
+# ---------------------------------------------------------------------------
+
+class Facts:
+    def __init__(self):
+        self.items = []
+        self._n = 0
+
+    def add(self, file, line, kind, key, value, quote="", path="", scope=""):
+        self._n += 1
+        # scope 推断：文件路径 / 配置节 / 键名里的 train/val/test/baseline
+        if not scope:
+            scope = _scope_hint(file, path, key)
+        self.items.append({
+            "id": f"F{self._n}", "file": file, "line": line, "kind": kind,
+            "key": key, "value": value, "quote": (quote or "").strip()[:200],
+            "path": path, "scope": scope,
+        })
+
+    def to_dict(self):
+        return self.items
+
+
+def _scope_hint(file, path, key):
+    """Infer a semantic scope without letting a filename such as train.yaml
+    relabel validation/test/baseline fields.  More specific path/key evidence
+    wins over the filename; a data split seed is not a training seed scope.
+    """
+    key_l = str(key or "").lower()
+    if ("split" in key_l and "seed" in key_l) or key_l in (
+            "repeat", "repeats", "repetition", "repetitions", "num_repeats", "n_repeats",
+            "num_runs", "n_runs", "trials", "num_trials"):
+        return "general"
+    tags = ("testing", "test", "validation", "valid", "val", "evaluation", "eval", "dev",
+            "training", "train", "baseline", "base", "tfidf")
+    path_l = str(path or "").lower()
+    for source in (path_l, key_l):
+        tokens = set(re.split(r"[^a-z]+", source))
+        for tag in tags:
+            if tag in tokens:
+                return canon_scope(tag)
+    # Dataset/baseline containers without an explicit stage are general (or
+    # baseline), not train merely because the file is named train.yaml.
+    path_parts = [p for p in re.split(r"[^A-Za-z]+", path_l) if p]
+    if path_parts and path_parts[0] in ("baseline", "base"):
+        return "baseline"
+    if path_parts and path_parts[0] in ("data", "dataset", "datasets", "corpus"):
+        return "general"
+    file_tokens = set(re.split(r"[^a-z]+", str(file or "").lower()))
+    for tag in tags:
+        if tag in file_tokens:
+            return canon_scope(tag)
+    return "general"
+
+
+def _flatten(obj, prefix=""):
+    """把嵌套 dict/list 拍平成 (path, leaf_value) 列表。"""
+    out = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            p = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, (dict, list)):
+                out.extend(_flatten(v, p))
+            else:
+                out.append((p, v))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            p = f"{prefix}[{i}]"
+            if isinstance(v, (dict, list)):
+                out.extend(_flatten(v, p))
+            else:
+                out.append((p, v))
+    return out
+
+
+def _scalar(v):
+    """把字符串标量转成 int/float/bool/str。"""
+    if v is None:
+        return None
+    if isinstance(v, (int, float, bool)):
+        return v
+    s = str(v).strip().strip('"').strip("'")
+    if not s:
+        return None
+    if s.lower() in ("true", "false"):
+        return s.lower() == "true"
+    try:
+        return int(s)
+    except ValueError:
+        pass
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    return s
+
+
+# ---------------------------------------------------------------------------
+# 各类材料抽取
+# ---------------------------------------------------------------------------
+
+def parse_yaml_lines(text):
+    """解析 YAML（缩进 key: value 形式，不含复杂结构）。返回 [(line, path, value)]。"""
+    out = []
+    stack = []  # (indent, key)
+    for ln, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        m = re.match(r"^([A-Za-z_][\w.\-]*)\s*:\s*(.*)$", raw.strip())
+        if not m:
+            continue
+        key, rest = m.group(1), m.group(2).strip()
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        path_parts = [k for _, k in stack] + [key]
+        path = ".".join(path_parts)
+        if rest == "":
+            stack.append((indent, key))
+            continue
+        # 去掉行内注释
+        rest = re.split(r"\s+#", rest, 1)[0].strip()
+        v = _scalar(rest)
+        out.append((ln, path, v))
+    return out
+
+
+def _line_finder(text):
+    """返回一个函数，按 (key, value) 在文本里定位行号。"""
+    lines = text.splitlines()
+
+    def find(leaf, v):
+        for i, ln in enumerate(lines):
+            if str(leaf) in ln and (v is None or _scalar(v) is not None):
+                return i + 1
+        return 0
+    return find, lines
+
+
+def extract_config(rel, text, F):
+    ext = Path(rel).suffix.lower()
+    name = Path(rel).name.lower()
+    hint = rel.lower()
+    lines = text.splitlines()
+    if ext == ".json":
+        try:
+            obj = json.loads(text)
+            for path, v in _flatten(obj):
+                leaf = path.split(".")[-1]
+                ln = _locate_key(lines, leaf)
+                F.add(rel, ln, "config", leaf, v, quote=_line_at(lines, ln), path=path)
+            return
+        except ValueError:
+            pass
+    if ext == ".toml":
+        try:
+            import tomllib
+            obj = tomllib.loads(text)
+            for path, v in _flatten(obj):
+                leaf = path.split(".")[-1]
+                ln = _locate_key(lines, leaf)
+                F.add(rel, ln, "config", leaf, v, quote=_line_at(lines, ln), path=path)
+            return
+        except Exception:
+            pass
+    if ext in (".yaml", ".yml"):
+        for ln, path, v in parse_yaml_lines(text):
+            if v is None:
+                continue
+            F.add(rel, ln, "config", path.split(".")[-1], v, quote=_line_at(lines, ln), path=path)
+        return
+    # INI / 通用 key = value
+    section = ""
+    for ln, raw in enumerate(lines, 1):
+        line = re.split(r"\s[#;!]|^[#;!]", raw, 1)[0].strip()
+        if not line:
+            continue
+        m = re.match(r"^\[([^\]]+)\]$", line)
+        if m:
+            section = m.group(1).strip()
+            continue
+        m = re.match(r"^(?:export\s+)?([A-Za-z_][\w.\-]*)\s*[=:]\s*(.+)$", line)
+        if m:
+            key, val = m.group(1), _scalar(m.group(2))
+            path = f"{section}.{key}" if section else key
+            F.add(rel, ln, "config", key, val, quote=raw, path=path)
+            continue
+
+
+def _locate_key(lines, leaf):
+    for i, ln in enumerate(lines):
+        if str(leaf) in ln and re.search(r"[=:]\s", ln):
+            return i + 1
+    return 0
+
+
+def _line_at(lines, ln):
+    return lines[ln - 1].strip() if 0 < ln <= len(lines) else ""
+
+
+def _metric_scope(key, raw):
+    """从指标名/所在行推断阶段，并保留 baseline 对照作用域。"""
+    kl = str(key).lower()
+    pairs = (("baseline", "baseline"), ("val", "val"), ("valid", "val"),
+             ("eval", "val"), ("dev", "val"), ("test", "test"), ("train", "train"))
+    for tag, canon in pairs:
+        if kl.startswith(tag):
+            return canon
+    for tag, canon in pairs:
+        if re.search(rf"\b{tag}_", raw, re.I):
+            return canon
+    return "general"
+
+
+def extract_log(rel, text, F):
+    lines = text.splitlines()
+    for ln, raw in enumerate(lines, 1):
+        # 命令行 / git commit / torch 版本
+        # Keep the complete command, including every CLI argument.  The old
+        # alternation stopped after `python train.py`, silently losing the
+        # executed learning rate/seed/config evidence.
+        m = re.search(r"\$\s*(python(?:3)?\s+.+|\S+\.py\s+.*)", raw)
+        if not m:
+            m = re.search(r"\b(?:command|cmd)\s*[:=]\s*(python(?:3)?\s+.+|\S+\.py\s+.*)", raw, re.I)
+        if m:
+            cmd = m.group(1).strip()
+            F.add(rel, ln, "command", "command", cmd, quote=raw, path="command")
+            F.add(rel, ln, "step", f"step_l{ln}", cmd, quote=raw, path="command")
+            for cli in CLI_RE.finditer(cmd):
+                k, v = cli.group(1), _scalar(cli.group(2).strip('"').strip("'"))
+                F.add(rel, ln, "cli", k, v, quote=raw, path=k)
+        if "git commit" in raw.lower():
+            mm = re.search(r"git\s+commit[:\s]+([0-9a-f]+)", raw, re.I)
+            if mm:
+                F.add(rel, ln, "reproducibility", "git_commit", mm.group(1), quote=raw)
+        if re.search(r"torch\s+(\S+)|cuda\s+(\S+)|cudnn\s+(\S+)", raw, re.I):
+            for key in ("torch", "cuda", "cudnn"):
+                mm = re.search(rf"{key}\s+(\S+)", raw, re.I)
+                if mm:
+                    F.add(rel, ln, "software", key, mm.group(1), quote=raw)
+        # GPU / 硬件
+        if re.search(r"device|NVIDIA|GPU", raw, re.I):
+            for g in GPU_RE.finditer(raw):
+                F.add(rel, ln, "hardware", "gpu", g.group(0), quote=raw)
+            mm = re.search(r"GPU[^x]*?x\s*(\d+)|(\d+)\s*GPU", raw, re.I)
+        # seed：保留 split seed 的独立语义，不能把数据划分种子混入训练种子冲突。
+        for mm in re.finditer(r"(?:seed|random_state)[=\s:]+(\d+)", raw, re.I):
+            prefix = raw[:mm.start()].rstrip()
+            is_split = bool(re.search(r"(?:data[\s_-]*)?split[\s_-]*$|(?:数据)?(?:划分|分割)[\s_-]*$", prefix, re.I))
+            key = "split_seed" if is_split else "seed"
+            F.add(rel, ln, "seed", key, int(mm.group(1)), quote=raw, path=key)
+        # 指标（loss / f1 / accuracy / ...）
+        for key in ("train_loss", "val_loss", "test_loss", "loss",
+                    "macro_f1", "micro_f1", "f1", "accuracy", "acc", "auc", "bleu", "rouge"):
+            for mm in re.finditer(rf"(?<![A-Za-z0-9]){key}[=\s:]+([-+]?\d*\.?\d+(?:e[-+]?\d+)?)", raw, re.I):
+                if key == "f1" and raw[max(0, mm.start() - 6):mm.start()].lower() in ("macro_", "micro_"):
+                    continue
+                v = _scalar(mm.group(1))
+                F.add(rel, ln, "metric", key.lower(), v, quote=raw, scope=_metric_scope(key, raw))
+        # Namespace(...) 参数行
+        if "Namespace(" in raw:
+            for mm in re.finditer(r"([A-Za-z_][\w]*)=([^,)]+)", raw):
+                F.add(rel, ln, "cli", mm.group(1), _scalar(mm.group(2).strip()), quote=raw)
+
+
+def extract_code(rel, text, F):
+    lines = text.splitlines()
+    for ln, raw in enumerate(lines, 1):
+        line = raw.strip()
+        # argparse add_argument('--x', default=...)
+        m = re.search(r"add_argument\([^)]*?['\"]--?([A-Za-z_][\w\-]*)['\"][^)]*?(?:default\s*=\s*([^,)\s]+))?", line)
+        if m and m.group(2):
+            F.add(rel, ln, "code", m.group(1), _scalar(m.group(2)), quote=raw, path=m.group(1))
+        # seed = 42 / split_seed = 7 / batch_size = 32 / lr = 1e-3。
+        # 左侧边界防止从 split_seed 内部再抽一条训练 seed。
+        for m2 in re.finditer(r"(?<![A-Za-z0-9_])(split_seed|data_split_seed|seed|random_state|batch_size|lr|learning_rate|epochs|num_epochs|dropout|weight_decay|warmup_ratio|max_length|num_classes)\s*=\s*([^,\s)]+)", line):
+            F.add(rel, ln, "code", m2.group(1), _scalar(m2.group(2)), quote=raw, path=m2.group(1))
+        # 大写常量：MIN_CHARS = 20 / MAX_CHARS = 2000 等
+        m2b = re.match(r"^([A-Z][A-Z0-9_]{2,})\s*=\s*([^#\s,)]+)", line)
+        if m2b:
+            F.add(rel, ln, "code", m2b.group(1).lower(), _scalar(m2b.group(2)), quote=raw, path=m2b.group(1))
+        # random split / train_test_split(..., test_size=0.2)
+        m3 = re.search(r"train_test_split\([^)]*\)", line)
+        if m3:
+            # 同一文件里的多次 split 用行号区分作用域，避免把「train/rest 划分」与「val/test 划分」误判为冲突
+            for mm in re.finditer(r"(test_size|train_size|random_state)\s*=\s*([^,)\s]+)", m3.group(0)):
+                F.add(rel, ln, "split", mm.group(1), _scalar(mm.group(2)), quote=raw,
+                      path=mm.group(1), scope=f"split_l{ln}")
+
+
+def extract_env(rel, text, F):
+    """requirements.txt / environment 文件：包版本。"""
+    if rel.lower().endswith("requirements.txt") or "requirement" in rel.lower() or "environment" in rel.lower():
+        for ln, raw in enumerate(text.splitlines(), 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = re.match(r"^([A-Za-z0-9_\-\.]+)(?:[=<>!~]+([^\s;]+))?", line)
+            if m:
+                F.add(rel, ln, "environment", m.group(1), m.group(2) or "present", quote=raw)
+        return
+    for ln, raw in enumerate(text.splitlines(), 1):
+        m = re.match(r"^(?:export\s+)?([A-Za-z_][\w]*)\s*=\s*(.+)$", raw.strip())
+        if m:
+            F.add(rel, ln, "environment", m.group(1), _scalar(m.group(2).strip('"').strip("'")), quote=raw)
+
+
+def extract_table(rel, text, F):
+    """CSV/TSV：每行数值 + 表头作为键。"""
+    try:
+        rows = list(csv.reader(io.StringIO(text)))
+    except Exception:
+        return
+    if not rows:
+        return
+    header = [h.strip() for h in rows[0]]
+    for ri, row in enumerate(rows[1:], 2):
+        for ci, cell in enumerate(row):
+            cell = cell.strip()
+            key = header[ci] if ci < len(header) and header[ci] else f"col{ci}"
+            v = _scalar(cell)
+            if v is not None and cell:
+                F.add(rel, ri, "data", key, v, quote=cell, path=key)
+
+
+def extract_doc(rel, text, F):
+    """数据说明/笔记/旧稿：数字、数据集名、版本。"""
+    lines = text.splitlines()
+    for ln, raw in enumerate(lines, 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        # 有序/无序列表项 = 可执行步骤（写入 steps 要素，不打断后续数据抽取）
+        if re.match(r"^\s*(?:\d+[.)、]|[-*+])\s+\S", raw):
+            F.add(rel, ln, "step", f"step_l{ln}", raw.strip(), quote=raw)
+        # 数据集名 / 版本。ASCII 标签必须有词边界：PDFCorpus splits 描述的是
+        # 加载步骤，不能把 Corpus 后缀后的 splits 当成语料名；HoldoutCorpus 2.3.4
+        # 中的版本号同理不能借 Corpus 后缀生成 corpus=2.3.4。
+        for mm in re.finditer(r"(\bdataset\b|\bcorpus\b|\bbenchmark\b|数据(?:集)?)[：:\s]+([A-Za-z0-9_\-\./]+)", raw, re.I):
+            F.add(rel, ln, "dataset", mm.group(1).lower(), mm.group(2), quote=raw)
+        for mm in re.finditer(r"(version|版本|v\d+\.\d+)[：:\s]+([A-Za-z0-9_\-\.]+)", raw, re.I):
+            F.add(rel, ln, "dataset", "version", mm.group(2), quote=raw)
+        # 规模 / 划分
+        for mm in re.finditer(r"(samples?|examples?|training|train|validation|valid|val|testing|test|dev|split|训练|验证|测试)[：:\s]*(\d+|\d+\.\d+)", raw, re.I):
+            F.add(rel, ln, "data", mm.group(1).lower(), _scalar(mm.group(2)), quote=raw)
+        # 通用：数字 + 单位/计数（100 ps / 1 ns / 1 fs / 500 ps / 4096 个）。
+        # 「重复 3 次」「训练 5 轮」是 setup 计数，不能把量词本身当参数名。
+        for mm in re.finditer(r"(\d+(?:\.\d+)?)\s*(ps|ns|fs|ms|µ?s|us|s|min|h|steps?|步|个|分子|原子|样本|条|次|轮)\b", raw, re.I):
+            unit = mm.group(2)
+            key = unit
+            if unit in ("次", "轮") and re.search(r"重复|repetition|repeats?|runs?|trials?", raw, re.I):
+                key = "repeats"
+            elif unit == "轮":
+                key = "epochs"
+            F.add(rel, ln, "setup" if key in ("repeats", "epochs") else "data",
+                  key, _scalar(mm.group(1)), quote=raw)
+        # 散文参数（无标准配置格式时依然可抽取）：「学习率为 2e-5」「batch size 取 32」
+        # 「训练 5 个 epoch」「learning rate of 2e-5」「batch size 32」→ 归入 parameters 类。
+        for pm in _prose_param_matches(raw):
+            F.add(rel, ln, "parameter", pm["key"], pm["value"], quote=raw,
+                  scope=_scope_from_context(raw, pm["pos"]) or "")
+
+
+def extract_lammps(rel, text, F):
+    """LAMMPS 输入文件（in.* / .lmp）：空间分隔的命令 → 事实。"""
+    for ln, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        toks = line.split()
+        head = toks[0].lower()
+        F.add(rel, ln, "step", f"lammps_l{ln}", line, quote=raw, path="lammps")
+        if head == "units":
+            F.add(rel, ln, "config", "units", toks[1] if len(toks) > 1 else "", quote=raw, path="units")
+        elif head == "atom_style":
+            F.add(rel, ln, "config", "atom_style", toks[1] if len(toks) > 1 else "", quote=raw)
+        elif head == "read_data":
+            F.add(rel, ln, "data", "read_data", toks[1] if len(toks) > 1 else "", quote=raw)
+        elif head == "pair_style":
+            F.add(rel, ln, "config", "pair_style", " ".join(toks[1:]), quote=raw, path="pair_style")
+        elif head == "kspace_style":
+            F.add(rel, ln, "config", "kspace_style", " ".join(toks[1:]), quote=raw)
+        elif head == "timestep":
+            F.add(rel, ln, "config", "timestep", _scalar(toks[1]) if len(toks) > 1 else "", quote=raw)
+        elif head == "run":
+            F.add(rel, ln, "config", "nsteps", _scalar(toks[1]) if len(toks) > 1 else "", quote=raw, path="run")
+        elif head == "velocity" and len(toks) >= 5 and toks[2].lower() == "create":
+            F.add(rel, ln, "config", "temperature", _scalar(toks[3]), quote=raw, path="velocity.temp")
+            F.add(rel, ln, "seed", "seed", _scalar(toks[4]), quote=raw, path="velocity.seed")
+        elif head == "fix" and len(toks) > 3 and toks[3].lower() in ("nvt", "npt", "nve", "langevin"):
+            F.add(rel, ln, "config", "ensemble", toks[3], quote=raw, path="fix.ensemble")
+            lt = [t.lower() for t in toks]
+            if "temp" in lt:
+                i = lt.index("temp")
+                F.add(rel, ln, "config", "temp", " ".join(toks[i + 1:i + 4]), quote=raw, path="fix.temp")
+            if "iso" in lt or "aniso" in lt:
+                i = lt.index("iso") if "iso" in lt else lt.index("aniso")
+                F.add(rel, ln, "config", "press", " ".join(toks[i + 1:i + 4]), quote=raw, path="fix.press")
+        elif head == "thermo":
+            F.add(rel, ln, "config", "thermo", _scalar(toks[1]) if len(toks) > 1 else "", quote=raw)
+        elif head in ("pair_coeff", "read_data", "dump", "region", "create_atoms", "neighbor"):
+            F.add(rel, ln, "config", head, " ".join(toks[1:]), quote=raw)
+
+
+def extract_slurm(rel, text, F):
+    """SLURM 作业脚本：#SBATCH --key=value + srun/module 命令。"""
+    for ln, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if line.startswith("#SBATCH"):
+            m = re.match(r"#SBATCH\s+--([A-Za-z_\-]+)=?(.*)", line)
+            if m:
+                F.add(rel, ln, "config", m.group(1), _scalar(m.group(2).strip() or "true"), quote=raw,
+                      path="sbatch." + m.group(1))
+        elif re.search(r"\b(module\s+load|srun|mpirun|mpiexec|lmp\b|gromacs|vasp)\b", line, re.I):
+            F.add(rel, ln, "command", "command", line, quote=raw)
+            F.add(rel, ln, "step", f"step_l{ln}", line, quote=raw, path="command")
+
+
+def extract_lammps_log(rel, text, F):
+    """LAMMPS 日志：原子数/分子数/MPI/CPU/步数/温压密度表。"""
+    for ln, raw in enumerate(text.splitlines(), 1):
+        for key, pat in (
+            ("atoms", r"(\d+)\s+atoms\b"),
+            ("molecules", r"(\d+)\s+molecules\b"),
+            ("ntasks", r"Running on (\d+) MPI tasks"),
+            ("steps", r"for (\d+) steps"),
+        ):
+            m = re.search(pat, raw, re.I)
+            if m:
+                F.add(rel, ln, "config", key, _scalar(m.group(1)), quote=raw)
+        m = re.search(r"Intel\(R\).*?(?:Xeon|Core)[^,]*\b(?:CPU|Processor)?\b[^@]*@?\s*([\d.]+)\s*GHz", raw, re.I)
+        if m or re.search(r"Intel|AMD|Xeon|EPYC", raw, re.I):
+            F.add(rel, ln, "hardware", "cpu", raw.strip()[:80], quote=raw)
+        # 表格行（Step Temp Press Density）
+        if re.match(r"^\s*\d+\s+[-+]?\d+\.?\d*\s+[-+]?\d+\.?\d*\s+[-+]?\d+\.?\d*\s*$", raw):
+            vals = raw.split()
+            F.add(rel, ln, "metric", "step", _scalar(vals[0]), quote=raw)
+            F.add(rel, ln, "metric", "temp", _scalar(vals[1]), quote=raw)
+            F.add(rel, ln, "metric", "press", _scalar(vals[2]), quote=raw)
+            F.add(rel, ln, "metric", "density", _scalar(vals[3]), quote=raw)
+
+
+def extract_any(rel, text, F):
+    ext = Path(rel).suffix.lower()
+    name = Path(rel).name.lower()
+    if name.startswith("in.") or ext == ".lmp":
+        extract_lammps(rel, text, F)
+    elif name.startswith("log.") or ext == ".lammps":
+        extract_lammps_log(rel, text, F)
+    elif ext in (".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf", ".params", ".hparams"):
+        extract_config(rel, text, F)
+    elif ext in (".log", ".out", ".err"):
+        extract_log(rel, text, F)
+    elif ext in (".py", ".ipynb"):
+        extract_code(rel, text, F)
+    elif ext in (".slurm", ".sh", ".sbatch", ".qsub", ".pbs"):
+        extract_slurm(rel, text, F)
+    elif ext in (".csv", ".tsv"):
+        extract_table(rel, text, F)
+    elif ext in (".txt",) and ("require" in rel.lower() or "environment" in rel.lower()):
+        extract_env(rel, text, F)
+    elif ext in (".md", ".txt", ".rst", ".tex"):
+        extract_doc(rel, text, F)
+
+
+# ---------------------------------------------------------------------------
+# 冲突 / 缺口 / 语言
+# ---------------------------------------------------------------------------
+
+# 参数别名：同一物理量在配置/代码/日志里的不同写法统一成一个键，
+# 否则 lr 与 learning_rate、seed 与 random_state 会被误判为两个不同参数。
+_PARAM_ALIASES = {
+    "lr": "learning_rate", "lrate": "learning_rate", "lr_rate": "learning_rate",
+    "learningrate": "learning_rate",
+    "batch": "batch_size", "batchsize": "batch_size", "bs": "batch_size",
+    "epoch": "epochs", "num_epochs": "epochs", "n_epochs": "epochs", "nepochs": "epochs",
+    "maxlen": "max_length", "max_len": "max_length", "max_seq_len": "max_length",
+    "seq_len": "max_length", "maxseqlen": "max_length",
+    "randomstate": "seed", "random_seed": "seed", "seed_value": "seed",
+    "testratio": "test_size", "test_split": "test_size", "test_ratio": "test_size",
+    "weightdecay": "weight_decay", "l2": "weight_decay", "l2_weight": "weight_decay",
+    "droprate": "dropout", "drop_rate": "dropout",
+    "trainsize": "train_size", "train_ratio": "train_size",
+}
+
+
+def _canon_key(key):
+    s = str(key).strip().strip("-").strip()
+    s = re.sub(r"[\s\-./]+", "_", s.lower())
+    s = s.strip("_")
+    return _PARAM_ALIASES.get(s, s)
+
+
+# ---------------------------------------------------------------------------
+# 散文参数抽取（md/txt/rst/tex 自由文本笔记，无标准配置格式）
+# ---------------------------------------------------------------------------
+# 「参数名 → 规范键」。规范键与 _PARAM_ALIASES 的落点一致，使笔记里的
+# 「学习率 2e-5」与配置里的「lr: 0.001」能按 learning_rate 归并/检测冲突。
+_PROSE_PARAM_NAMES = {
+    # 学习率
+    "learning rate": "learning_rate", "learning_rate": "learning_rate",
+    "initial learning rate": "learning_rate", "peak learning rate": "learning_rate",
+    "learning speed": "learning_rate", "lr": "learning_rate", "lrate": "learning_rate",
+    "学习率": "learning_rate", "学习速率": "learning_rate",
+    "初始学习率": "learning_rate", "峰值学习率": "learning_rate",
+    # 批大小
+    "batch size": "batch_size", "batch_size": "batch_size", "batchsize": "batch_size",
+    "batch": "batch_size", "bs": "batch_size",
+    "批大小": "batch_size", "批量大小": "batch_size", "批尺寸": "batch_size",
+    "批次大小": "batch_size", "批次": "batch_size",
+    # 训练轮数
+    "epochs": "epochs", "epoch": "epochs", "num_epochs": "epochs", "n_epochs": "epochs",
+    "number of epochs": "epochs",
+    "轮数": "epochs", "训练轮数": "epochs", "迭代轮数": "epochs", "epoch 数": "epochs",
+    # 随机种子。split/data split seed 是数据划分设置，不得归入训练 seed；
+    # 长名称优先匹配，避免其中的 seed 再被通用规则抽成训练种子。
+    "data split seed": "split_seed", "split random seed": "split_seed",
+    "split seed": "split_seed", "split_seed": "split_seed", "data_split_seed": "split_seed",
+    "数据划分种子": "split_seed", "数据分割种子": "split_seed", "划分种子": "split_seed",
+    "seed": "seed", "random seed": "seed", "random_state": "seed", "random state": "seed",
+    "训练随机种子": "seed", "训练种子": "seed", "随机种子": "seed", "种子": "seed",
+    # 正则化 / 预热 / 长度 / 类别 / 划分
+    "dropout": "dropout", "dropout rate": "dropout", "drop rate": "dropout",
+    "丢弃率": "dropout",
+    "weight decay": "weight_decay", "weight_decay": "weight_decay", "l2": "weight_decay",
+    "权重衰减": "weight_decay", "权重衰减系数": "weight_decay",
+    "warmup": "warmup_ratio", "warmup ratio": "warmup_ratio", "warmup_ratio": "warmup_ratio",
+    "warmup steps": "warmup_steps", "预热": "warmup_ratio", "预热步数": "warmup_steps",
+    "max length": "max_length", "max_length": "max_length", "max_len": "max_length",
+    "sequence length": "max_length", "seq_len": "max_length",
+    "最大长度": "max_length", "最大序列长度": "max_length", "序列长度": "max_length",
+    "num classes": "num_classes", "num_classes": "num_classes", "number of classes": "num_classes",
+    "类别数": "num_classes",
+    "train size": "train_size", "train_size": "train_size", "训练集比例": "train_size",
+    "test size": "test_size", "test_size": "test_size", "测试集比例": "test_size",
+    "temperature": "temperature", "温度": "temperature",
+}
+
+# 只允许「数值在前、名称在后」的计数型写法（如「训练 5 个 epoch」「5 epochs」）。
+_PROSE_PARAM_POST_NAMES = {
+    "epochs": "epochs", "epoch": "epochs",
+    "轮数": "epochs", "训练轮数": "epochs", "迭代轮数": "epochs",
+}
+
+
+def _prose_alt(names):
+    """把名称字典转成「长名优先」的 alternation；纯 ASCII 词加 \\b 边界避免误命中。"""
+    parts = []
+    for name in sorted(names, key=len, reverse=True):
+        pat = re.escape(name)
+        if re.fullmatch(r"[A-Za-z0-9_.\-]+", name):
+            pat = r"\b" + pat + r"\b"
+        parts.append(pat)
+    return "|".join(parts)
+
+
+_PROSE_NUM = NUM_RE.pattern
+_PROSE_CONN = (r"[ \t]*(?:为|设为|设置为|取|取为|取值|设|设置|是|等于|＝|：|:|=|"
+               r"\bof\b|\bto\b|\bat\b|\bis\b|\bwas\b|\bwas\s+set\s+to\b|\bwere\s+set\s+to\b|"
+               r"\bset\s+to\b|\btook\b|\bused\b|\bequal\s+to\b|\bequals\b|"
+               r"\babout\b|\bapprox(?:imately)?\b)?[ \t]*")
+
+# 名称在数值前：学习率为 2e-5 / batch size 取 32 / learning rate of 2e-5 / lr=1e-3
+_PROSE_PARAM_PRE_RE = re.compile(
+    r"(?P<name>" + _prose_alt(_PROSE_PARAM_NAMES) + r")" + _PROSE_CONN +
+    r"(?P<val>" + _PROSE_NUM + r")", re.I)
+# 名称在数值后（计数型）：训练 5 个 epoch / 5 epochs
+_PROSE_PARAM_POST_RE = re.compile(
+    r"(?P<val>" + _PROSE_NUM + r")[ \t]*(?:个|次|轮)?[ \t]*(?P<name>" +
+    _prose_alt(_PROSE_PARAM_POST_NAMES) + r")", re.I)
+
+
+def _prose_param_matches(line):
+    """从一行自由文本里抽取「参数名 ↔ 数值」；返回 [{key, value, pos}]。
+
+    value 保留原始数值 token（含 %），使 80%↔0.8 的量纲兼容在 fact_num_candidates
+    里继续成立；key 已经过 _canon_key 归并（lr→learning_rate、batch→batch_size）。
+    """
+    out = []
+    seen = set()
+    for rx in (_PROSE_PARAM_PRE_RE, _PROSE_PARAM_POST_RE):
+        for m in rx.finditer(line):
+            name = m.group("name")
+            lookup = name.lower()
+            canon = _PROSE_PARAM_NAMES.get(lookup, _PROSE_PARAM_POST_NAMES.get(lookup))
+            if not canon:
+                continue
+            tok = m.group("val")
+            # NUM_RE 的 `\.?\d*` 会吞掉句末标点（"42." / "1,000,"），这里剥掉避免参数表出现脏值。
+            while tok.endswith((".", ",")):
+                tok = tok[:-1]
+            if parse_num_full(tok) is None:
+                continue
+            canon = _canon_key(canon)
+            pos = m.start("val")
+            sig = (canon, tok, pos)
+            if sig in seen:
+                continue
+            seen.add(sig)
+            out.append({"key": canon, "value": tok, "pos": pos})
+    return out
+
+
+def canon_scope(tag):
+    """把 scope 归一成 {train, val, test, baseline, general}，避免 valid/eval/dev 各立一组。"""
+    t = (tag or "").strip().lower()
+    if t in ("test", "testing"):
+        return "test"
+    if t in ("val", "valid", "validation", "eval", "evaluation", "dev", "development"):
+        return "val"
+    if t in ("train", "training"):
+        return "train"
+    if t in ("baseline", "base", "tfidf"):
+        return "baseline"
+    return "general"
+
+
+def _fact_category(fact):
+    """Semantic category using both the source kind and nested config path.
+
+    A YAML file is a container, not a declaration that every leaf is a model
+    parameter.  In particular data.*, baseline.*, seeds and repeat counts must
+    feed their own coverage/conflict categories.
+    """
+    kind = fact["kind"]
+    key = _canon_key(fact.get("key", ""))
+    path = str(fact.get("path") or "").lower()
+    parts = [p for p in re.split(r"[.\[\]]+", path) if p]
+    root = parts[0] if parts else ""
+    if kind in ("command", "reproducibility"):
+        return "reproducibility"
+    if kind in ("step", "procedure"):
+        return "steps"
+    if kind in ("hardware", "software", "environment", "seed", "repetition"):
+        return "setup"
+    if "seed" in key or key in ("random_state", "randomseed"):
+        return "setup"
+    if kind in ("baseline", "metric") or root in ("baseline", "baselines", "control"):
+        return "baseline"
+    if kind in ("dataset", "data", "split") or root in ("data", "dataset", "datasets", "corpus"):
+        return "dataset"
+    if key in ("repeat", "repeats", "repetition", "repetitions", "num_repeats", "n_repeats",
+               "num_runs", "n_runs", "trials", "num_trials"):
+        return "setup"
+    if key in ("train_samples", "val_samples", "validation_samples", "test_samples",
+               "train_size", "val_size", "test_size", "split", "split_ratio"):
+        return "dataset"
+    if kind in ("parameter", "hyperparameter", "config", "cli", "code"):
+        return "parameters"
+    return "parameters"
+
+
+def fact_categories(fact):
+    """一条事实可覆盖的六类要素（command 既是复现来源，也是可执行步骤）。"""
+    kind = fact["kind"]
+    cats = {_fact_category(fact)}
+    if kind == "command":
+        cats.add("steps")
+    return cats
+
+
+def find_conflicts(facts):
+    """Compare like quantities while preserving distinct experimental scopes.
+
+    General/unscoped log and note values are compared with each explicit scope,
+    because an executed CLI value should override—and conflict with—a training
+    config default.  Train and test values are never merged with one another.
+    """
+    by_quantity = {}
+    for f in facts:
+        # Distinct procedure lines and multiple executable commands are ordered
+        # steps, not alternative values of one scalar parameter.
+        if f.get("kind") in ("step", "procedure", "command"):
+            continue
+        quantity = (_fact_category(f), _canon_key(f["key"]))
+        by_quantity.setdefault(quantity, []).append(f)
+    groups = {}
+    for (cat, key), items in by_quantity.items():
+        general = [f for f in items if canon_scope(f.get("scope")) == "general"]
+        scopes = sorted({canon_scope(f.get("scope")) for f in items} - {"general"})
+        if scopes:
+            for scope in scopes:
+                groups[(cat, key, scope)] = [f for f in items
+                                             if canon_scope(f.get("scope")) == scope] + general
+        else:
+            groups[(cat, key, "general")] = general
+    conflicts = []
+    n = 0
+    for (cat, key, scope), fs in groups.items():
+        # Deduplicate facts included through the general-scope compatibility rule.
+        fs = list({f.get("id"): f for f in fs}.values())
+        if len(fs) < 2 or all(f["kind"] == "metric" for f in fs):
+            continue
+        sigs = set()
+        for f in fs:
+            nums = fact_numbers(f)
+            sigs.add(tuple(nums) if nums else str(f["value"]))
+        if len(sigs) >= 2:
+            n += 1
+            preferred = _prefer(fs)
+            conflicts.append({
+                "id": f"C{n}", "category": cat, "key": key, "scope": scope,
+                "fact_ids": [f.get("id") for f in fs],
+                "values": [{"value": f["value"], "file": f["file"], "line": f["line"]} for f in fs],
+                "preferred": preferred.get("value") if preferred else None,
+                "preferred_file": preferred.get("file") if preferred else None,
+                "reason": "同一类别、键、兼容作用域下出现多个不同取值，需作者确认实际运行值。",
+            })
+    return conflicts
+
+
+def _prefer(facts):
+    """按取值优先级选一个首选事实（log > cli > env > config > code > data > notes）。"""
+    order = {k: i for i, k in enumerate(VALUE_PRECEDENCE)}
+    return sorted(facts, key=lambda f: order.get(f.get("kind", "other"), 99))[0]
+
+
+def find_gaps(facts):
+    """六类要素缺失检测（按事实可覆盖的全部类别判定）。"""
+    covered = set()
+    for f in facts:
+        covered |= fact_categories(f)
+    gaps = []
+    n = 0
+    for el in SIX_ELEMENTS:
+        if el not in covered:
+            n += 1
+            gaps.append({"id": f"G{n}", "element": el,
+                         "description": f"材料中未抽取到 {el} 相关要素。",
+                         "impact": "章节相应部分需标注待作者确认。", "action": "向作者索取或标注〔待补〕。"})
+    return gaps
+
+
+def _add_declared_repetition_gaps(gaps, materials):
+    """把材料中明确声明的 repetition 缺失加入结构化 gaps。
+
+    这类句子不是数值事实，不能为了覆盖 setup 而伪造 repeats 值；但它也不是
+    六要素完全缺失，必须由显式声明检测补充。返回原 gaps 列表便于调用方串联。
+    """
+    if any(_canon_key(g.get("key", g.get("element", ""))) in
+           ("repetition", "repetitions", "repeats", "repeat", "num_repeats", "n_repeats")
+           for g in gaps):
+        return gaps
+    patterns = (
+        re.compile(r"\bno\b[^.\n]{0,100}\brepetition(?:\s+count)?\b\s+"
+                   r"(?:is|are|was|were)\s+(?:not\s+)?(?:available|reported|provided)\b", re.I),
+        re.compile(r"\brepetition(?:\s+count)?\b[^.\n]{0,60}\b"
+                   r"(?:unavailable|missing|unknown|not\s+(?:available|reported|provided))\b", re.I),
+        re.compile(r"(?:重复|复现)(?:实验)?(?:次数|数)?[^。\n]{0,30}(?:未提供|未报告|未知|缺失|不可用)|"
+                   r"(?:无|没有|缺少)[^。\n]{0,30}(?:重复|复现)(?:实验)?(?:次数|数)"),
+    )
+    for rel, text in materials:
+        for ln, raw in enumerate(text.splitlines(), 1):
+            if not any(p.search(raw) for p in patterns):
+                continue
+            n = len(gaps) + 1
+            gaps.append({
+                "id": f"G{n}", "element": "setup", "key": "repetition",
+                "description": "材料明确说明 repetition count（重复实验次数）缺失或不可用。",
+                "impact": "无法据此评估重复性与统计稳定性，需保留为未决信息。",
+                "action": "向作者确认实际重复实验次数；不得由正文中的缺失声明推造数值。",
+                "source": f"{rel}:{ln}", "quote": raw.strip(),
+            })
+            return gaps
+    return gaps
+
+
+def _coverage_result(state):
+    """Keep six-element coverage and satisfy the shared result.json schema."""
+    six = dict(state.get("coverage", {}))
+    done = sum(1 for el in SIX_ELEMENTS if six.get(el))
+    missing = [el for el in SIX_ELEMENTS if not six.get(el)]
+    six.update({"required": len(SIX_ELEMENTS), "done": done,
+                "rate": done / len(SIX_ELEMENTS), "missing": missing,
+                "notes": "六类要素按实际抽取事实计算；0 表示材料缺口，不代表已补写。"})
+    return six
+
+
+def detect_language(task_text):
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", task_text or ""))
+    return "zh" if cjk > 5 else "en"
+
+
+# ---------------------------------------------------------------------------
+# extract 子命令
+# ---------------------------------------------------------------------------
+
+
+def _pdf_text(path):
+    """Read the actual PDF text layer with the pinned system tool.
+
+    Returns (text, pages, error).  No filename-based facts are invented when a
+    PDF is unreadable or image-only; the caller records that degradation.
+    """
+    rc, out, err = C.run_cmd(["pdftotext", "-layout", str(path), "-"], timeout=45)
+    if rc != 0:
+        return "", 0, f"pdftotext failed ({rc}): {err.strip()[:300]}"
+    text = out.replace("\x00", "")
+    pages = text.count("\f") or (1 if text.strip() else 0)
+    # pdfinfo gives an independent page count when available.
+    irc, info, _ = C.run_cmd(["pdfinfo", str(path)], timeout=20)
+    if irc == 0:
+        m = re.search(r"^Pages:\s+(\d+)", info, re.M)
+        if m:
+            pages = int(m.group(1))
+    if not text.strip():
+        return "", pages, "PDF has no extractable text layer; OCR/manual reading is required."
+    return text, pages, ""
+
+
+def _source_kind(rel):
+    ext = Path(rel).suffix.lower()
+    if ext == ".pdf":
+        return "pdf"
+    if ext in (".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf"):
+        return "config"
+    if ext in (".py", ".ipynb", ".sh", ".slurm", ".sbatch"):
+        return "code"
+    if ext in (".csv", ".tsv"):
+        return "table"
+    if ext in (".log", ".out", ".err"):
+        return "log"
+    return "document"
+
+
+def _writing_brief(state, case):
+    """Render an actionable six-section brief for the writing Agent.
+
+    This is a checklist and fact digest, not a prewritten answer: it never
+    invents values, and it explicitly tells the Agent to state absent items.
+    """
+    lang = state.get("language", "zh")
+    zh = lang != "en"
+    facts = state.get("facts", [])
+    conflicts = state.get("conflicts", [])
+    gaps = state.get("gaps", [])
+    coverage = state.get("coverage", {})
+    contract = C.find_output_contract(case) if case else {}
+    fields = _contract_field_names(contract)
+
+    lines = []
+    lines.append("# Methods / Experiments writing brief")
+    lines.append("")
+    lines.append("This file is generated from the materials. Write `work/draft.md`; "
+                 "do not copy this checklist as the manuscript.")
+    lines.append("")
+    if zh:
+        lines += [
+            "## 任务约束",
+            "- 用中文写完整的方法与实验章节；保留材料中的英文标识符、文件名、模型名、命令和数值原拼写。",
+            "- 每个数值、版本、命令、硬件名都必须来自材料；材料没有的写成“未报告”，不要补造。",
+            "- 冲突值不能静默二选一：正文写【待作者确认】并在 questions 中保留全部来源。",
+            "- 契约字段：" + (", ".join(fields) if fields else "以 case.json 的 output_contract 为准") + "。",
+            "",
+            "## 必须覆盖的六段（按此顺序组织，不要只写摘要）",
+            "1. **数据与划分**：数据集名称、版本、预处理、train/val/test 规模、划分比例与划分种子。",
+            "2. **方法与步骤**：按执行顺序写输入、操作、输出和判断条件；不要压成一句。",
+            "3. **实验设置与参数**：训练/验证/测试条件分开；学习率、batch size、epochs、优化器、硬件、软件版本、随机种子、重复次数。",
+            "4. **对照与评价**：基线名称/版本、是否同数据同预算、指标定义与统计方式；不可比就明确写不可比。",
+            "5. **复现清单**：代码版本、环境、数据获取、完整命令（逐字来自日志/脚本）。",
+            "6. **限制与待确认**：把限制落到具体失效场景（单种子/单数据集/单硬件/未调基线等），并列出缺口。",
+            "",
+        ]
+    else:
+        lines += [
+            "## Task constraints",
+            "- Write a complete Methods and Experiments section in English; preserve identifiers, filenames, model names, commands and numeric spellings from the materials.",
+            "- Every number, version, command and hardware name must come from the materials; write 'not reported' rather than inventing a value.",
+            "- Do not silently choose between conflicting values: mark the manuscript 【author confirmation needed】 and keep every source in questions.",
+            "- Contract fields: " + (", ".join(fields) if fields else "use case.json output_contract") + ".",
+            "",
+            "## Required six-part structure",
+            "1. **Data and splits**: dataset name/version, preprocessing, train/val/test sizes, split ratio and split seed.",
+            "2. **Method and procedure**: ordered inputs, operations, outputs and decision rules; do not compress multiple steps into one sentence.",
+            "3. **Setup and parameters**: separate train/val/test conditions; learning rate, batch size, epochs, optimizer, hardware, software versions, seeds and repetitions.",
+            "4. **Baselines and evaluation**: baseline name/version, same data/budget or not, metric definition and statistics; state non-comparability explicitly.",
+            "5. **Reproduction**: code version, environment, data access and the complete command copied verbatim from a log or script.",
+            "6. **Limitations and unresolved items**: concrete failure scenarios (single seed/dataset/hardware, untuned baseline) and every material gap.",
+            "",
+        ]
+
+    lines.append("## Coverage snapshot")
+    for el in SIX_ELEMENTS:
+        lines.append(f"- {el}: {'present' if coverage.get(el) else 'MISSING - state it explicitly'}")
+    lines.append("")
+    lines.append("## Facts to use")
+    for f in facts:
+        if f.get("kind") in ("step", "procedure", "command", "parameter", "config",
+                             "environment", "hardware", "dataset", "baseline",
+                             "seed", "repetition", "metric", "software", "data"):
+            value = str(f.get("value", ""))
+            lines.append(f"- [{f['id']}] {f['key']} = {value} "
+                         f"({f['file']}:{f['line']}, scope={f.get('scope', 'general')})")
+    lines.append("")
+    lines.append("## Conflicts (retain all values, do not silently choose)")
+    if conflicts:
+        for c in conflicts:
+            vals = "; ".join(f"{v['value']} ({v['file']}:{v['line']})" for v in c["values"])
+            lines.append(f"- {c['id']} {c['key']} [{c['scope']}]: {vals}; preferred={c.get('preferred')}")
+    else:
+        lines.append("- none detected")
+    lines.append("")
+    lines.append("## Gaps (state as not reported / author confirmation)")
+    if gaps:
+        for g in gaps:
+            lines.append(f"- {g['id']} {g.get('key', g.get('element'))}: {g.get('description')}")
+    else:
+        lines.append("- none detected")
+    lines.append("")
+    lines.append("After writing, run `python3 scripts/methods.py build`; fix only N01/V01/X01/P02/N02, "
+                 "then run `finalize`.")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_extract(in_dir, wk_dir, result):
+    disc = C.discover_inputs(in_dir)
+    F = Facts()
+    task_text = ""
+    case = C.read_json(in_dir / "case.json", {})
+    task_path = in_dir / "task.md"
+    if task_path.exists():
+        task_text = C.read_text(task_path)
+    elif disc.get("task_md"):
+        tp = Path(disc["task_md"][0])
+        task_text = C.read_text(tp if tp.is_absolute() else in_dir / tp)
+    if not task_text and isinstance(case, dict):
+        task_text = case.get("task") or ""
+    lang = detect_language(task_text)
+
+    material_files = [f for f in disc["files"] if Path(f).name not in ("task.md", "case.json")
+                      and not Path(f).name.startswith("case.")]
+    source_records = []
+    extraction_issues = []
+    material_texts = []
+    for rel in material_files:
+        p = Path(rel)
+        if not p.is_absolute():
+            p = in_dir / p
+        is_pdf = rel in disc.get("pdfs", [])
+        source = {"id": f"S{len(source_records) + 1}", "file": rel,
+                  "kind": _source_kind(rel), "pages": 0, "readable": False,
+                  "text_layer": False}
+        try:
+            if is_pdf:
+                text, pages, error = _pdf_text(p)
+                source["pages"] = pages
+                source["readable"] = bool(text.strip())
+                source["text_layer"] = bool(text.strip())
+                if error:
+                    extraction_issues.append({"file": rel, "reason": error})
+                if text:
+                    pdf_text_dir = wk_dir / "pdf_text"
+                    pdf_text_dir.mkdir(parents=True, exist_ok=True)
+                    (pdf_text_dir / (Path(rel).name + ".txt")).write_text(text, encoding="utf-8")
+            else:
+                text = C.read_text(p)
+                source["readable"] = bool(text) or p.stat().st_size == 0
+                source["text_layer"] = source["readable"]
+            if text:
+                material_texts.append((rel, text))
+                if is_pdf:
+                    extract_doc(rel, text, F)
+                else:
+                    extract_any(rel, text, F)
+        except Exception as exc:
+            extraction_issues.append({"file": rel, "reason": f"{type(exc).__name__}: {exc}"})
+        source_records.append(source)
+
+    facts = F.to_dict()
+    conflicts = find_conflicts(facts)
+    gaps = _add_declared_repetition_gaps(find_gaps(facts), material_texts)
+    covered = set()
+    for f in facts:
+        covered |= fact_categories(f)
+    state = {
+        "case_id": C.find_case_id(case) if case else "unknown",
+        "language": lang, "facts": facts, "conflicts": conflicts, "gaps": gaps,
+        "material_files": material_files, "sources": source_records,
+        "extraction_issues": extraction_issues, "extract_started_at": time.time(),
+        "fact_count": len(facts), "conflict_count": len(conflicts), "gap_count": len(gaps),
+        "coverage": {el: (1 if el in covered else 0) for el in SIX_ELEMENTS},
+    }
+    wk_dir.mkdir(parents=True, exist_ok=True)
+    C.write_json(wk_dir / "facts.json", state)
+    C.write_json(wk_dir / "state.json", state)
+
+    # facts.md（Agent 阅读用）
+    md = ["# 抽取事实", "", f"- 语言：{lang}；事实 {len(facts)} 条，冲突 {len(conflicts)}，缺口 {len(gaps)}", ""]
+    md.append("## 材料文件")
+    for rel in material_files:
+        md.append(f"- `{rel}`")
+    if extraction_issues:
+        md.extend(["", "## 解析缺口"])
+        for issue in extraction_issues:
+            md.append(f"- `{issue['file']}`：{issue['reason']}")
+    md.append("")
+    md.append("## 事实（按文件）")
+    cur = None
+    for f in facts:
+        if f["file"] != cur:
+            cur = f["file"]
+            md.append(f"\n### {cur}")
+        md.append(f"- {f['id']} [{f['kind']}] {f['key']} = {f['value']} (line {f['line']}, scope={f['scope']})")
+    md.append("\n## 步骤序列（按材料出现顺序）")
+    step_facts = [f for f in facts if f["kind"] in ("step", "procedure", "command")]
+    if step_facts:
+        for f in step_facts:
+            md.append(f"- [{f['id']}] {f['value']}  ← `{f['file']}:{f['line']}`")
+    else:
+        md.append("- 未抽取到显式步骤；请按代码/配置推演步骤并在正文标注来源或标〔待补〕。")
+    md.append("\n## 冲突")
+    for c in conflicts:
+        vals = ", ".join(f"{v['value']}({v['file']}:{v['line']})" for v in c["values"])
+        md.append(f"- **{c['id']}** [{c['category']}/{c['key']}/{c['scope']}]：{vals} → 首选 {c['preferred']}")
+    md.append("\n## 缺口")
+    for g in gaps:
+        md.append(f"- **{g['id']}** {g['element']}：{g['description']}")
+    (wk_dir / "facts.md").write_text("\n".join(md), encoding="utf-8")
+    (wk_dir / "brief.md").write_text(_writing_brief(state, case), encoding="utf-8")
+
+    result["status"] = "partial"
+    result["summary"] = f"抽取 {len(facts)} 事实 / {len(conflicts)} 冲突 / {len(gaps)} 缺口。"
+    result["case_id"] = state["case_id"]
+    result["coverage"] = _coverage_result(state)
+    result["sources"] = source_records
+    result["evidence"] = [
+        {"id": f["id"], "claim": f"{f['key']}={f['value']}", "quote": f["quote"],
+         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": True}
+        for f in facts
+    ]
+    result["extracted"] = {"facts": len(facts), "conflicts": len(conflicts), "gaps": len(gaps)}
+    for issue in extraction_issues:
+        C.record_degradation(result, f"{issue['file']}: {issue['reason']}", "extract")
+    C.write_result(result)
+    print(json.dumps({"case_id": state["case_id"], "lang": lang, "facts": len(facts),
+                      "conflicts": len(conflicts), "gaps": len(gaps),
+                      "coverage": state["coverage"]}, ensure_ascii=False))
+    return state
+
+
+# ---------------------------------------------------------------------------
+# build 子命令（回映射校验）
+# ---------------------------------------------------------------------------
+
+def _extract_prose_numbers(text):
+    out = []
+    in_code = False
+    for ln, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or not s or s.startswith("#"):
+            continue
+        for tok, val, pct, start in num_token_spans(line):
+            out.append({"line": ln, "token": tok, "value": val, "is_percent": pct, "col": start})
+    return out
+
+
+def _extract_prose_versions(text):
+    """Versions need provenance too; masking them from N01 must not mean
+    silently accepting any dataset/software version in the manuscript."""
+    out = []
+    in_code = False
+    for ln, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        for m in VERSION_RE.finditer(line):
+            out.append({"line": ln, "token": m.group(0), "col": m.start()})
+    return out
+
+
+def _extract_prose_commands(text):
+    cmds = []
+    in_code = False
+    for ln, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or re.search(r"\b(python|bash|sh|pip|conda|git|docker)\b", line):
+            cmds.append({"line": ln, "command": line.strip()})
+    return cmds
+
+
+def _map_number(val, is_percent, facts):
+    """把正文数值映射到事实。返回 [事实] 或 []（无来源）。
+
+    同时识别百分数量纲：正文 80% 可命中材料 0.8，正文 0.8 可命中材料 80%。
+    """
+    prose_cands = {round(val, 9)}
+    if is_percent:
+        prose_cands.add(round(val / 100.0, 9))
+    hits = []
+    for f in facts:
+        cands = fact_num_candidates(f)
+        if any(nums_close(p, c) or rounds_to(p, c) for p in prose_cands for c in cands):
+            hits.append(f)
+    return hits
+
+
+def _scope_from_context(line, col):
+    """Bind a value to its own condition, including pre/postposed enumerations.
+
+    Taking the last scope word on the whole left side incorrectly labels every
+    value in `train/val/test ... 800/100/100` as test.  We first align such an
+    enumeration by position, then use the closest scope on either side (needed
+    for `600 training, 150 validation, and 150 test examples`).
+    """
+    # A split seed is a dataset-level quantity, not a test-set quantity even
+    # when the same sentence also mentions the test split.  Keep it in the
+    # general scope so it cannot be reported as a cross-condition value.
+    token_window = line[max(0, col - 18): col]
+    if (re.search(r"(?:split|data\s+split|划分|数据)\s*(?:seed|种子)|(?:seed|种子)\s*(?:for|of|用于)?\s*(?:split|划分)",
+                  token_window, re.I)):
+        return "general"
+
+    pattern = re.compile(
+        r"测试|\btest(?:ing|ed)?\b|验证|校验|\bval(?:id(?:ation)?)?\b|\beval\b|\bdev\b|"
+        r"训练|\btrain(?:ing)?\b|基线|对照|\bbaseline\b|\bbase\b", re.I)
+    mentions = []
+    for m in pattern.finditer(line):
+        tok = m.group(0).lower()
+        if re.match(r"^(test|测试|testing)", tok):
+            scope = "test"
+        elif re.match(r"^(val|valid|validation|eval|dev|验证|校验)", tok):
+            scope = "val"
+        elif re.match(r"^(train|training|训练)", tok):
+            scope = "train"
+        else:
+            scope = "baseline"
+        mentions.append((m.start(), m.end(), scope))
+    nums = num_token_spans(line)
+    index = next((i for i, n in enumerate(nums) if n[3] == col), None)
+    if mentions and nums and index is not None:
+        first_num = nums[0][3]
+        leading = [m for m in mentions if m[1] <= first_num]
+        if len(leading) >= 2 and index < len(leading):
+            return leading[index][2]
+    if not mentions:
+        return None
+    before = [(col - end, scope) for start, end, scope in mentions if end <= col]
+    token_end = col + len(nums[index][0]) if index is not None else col
+    after = [(start - token_end, scope) for start, end, scope in mentions
+             if start >= token_end and not re.search(r"[，。；;]", line[token_end:start])]
+    nearest_before = min(before, default=None)
+    nearest_after = min(after, default=None)
+    if nearest_after is not None and nearest_after[0] <= 40 and (
+            nearest_before is None or nearest_after[0] < nearest_before[0]):
+        return nearest_after[1]
+    if nearest_before is not None:
+        return nearest_before[1]
+    return nearest_after[1] if nearest_after is not None else None
+
+
+def analyze_draft(draft, facts, conflicts, gaps):
+    """回映射校验核心（build 与 selftest 共用）。
+
+    返回 (issues, fact_map, stats)。X01=串条件(数值出现在错误阶段)，T02=条件歧义(同数值多作用域)。
+    """
+    issues = []
+    fact_map = []
+    lines = draft.splitlines()
+    prose_nums = _extract_prose_numbers(draft)
+    for pn in prose_nums:
+        hits = _map_number(pn["value"], pn["is_percent"], facts)
+        line = lines[pn["line"] - 1] if 0 < pn["line"] <= len(lines) else ""
+        # 数值相同不等于语义相同。正文明确命名参数时，只有同一规范参数键
+        # 才能提供来源；split_seed 与 seed 也因规范键不同而保持隔离。
+        claimed_params = [pm for pm in _prose_param_matches(line)
+                          if pm.get("pos") == pn.get("col", 0)]
+        if claimed_params:
+            claimed_keys = {_canon_key(pm["key"]) for pm in claimed_params}
+            semantic_hits = []
+            for f in hits:
+                fkey = _canon_key(f.get("key", ""))
+                if fkey == "random_state" and f.get("kind") != "split":
+                    fkey = "seed"
+                if fkey in claimed_keys:
+                    semantic_hits.append(f)
+            hits = semantic_hits
+        if not hits:
+            detail = ("、".join(sorted({_canon_key(pm["key"]) for pm in claimed_params}))
+                      if claimed_params else "")
+            message = (f"正文数值 {pn['token']} 的参数语义 {detail} 无对应材料来源。"
+                       if detail else f"正文数值 {pn['token']} 无材料来源。")
+            issues.append({"code": "N01", "line": pn["line"], "token": pn["token"],
+                           "message": message})
+            fact_map.append({"line": pn["line"], "token": pn["token"],
+                             "type": "number", "fact": None})
+            continue
+        pscope = _scope_from_context(line, pn.get("col", 0))
+        # Prefer facts in the claimed condition, while allowing an unscoped
+        # executed log/CLI value to support that condition.  This prevents an
+        # unrelated same-valued parameter in another split from causing X01.
+        if pscope:
+            compatible = [f for f in hits if canon_scope(f.get("scope")) in (pscope, "general")]
+            if compatible:
+                hits = compatible
+        hit_ids = {h.get("id") for h in hits}
+        conflict_hit = next((c for c in conflicts if hit_ids & set(c.get("fact_ids", []))), None)
+        # Backward compatibility for externally supplied conflicts without IDs.
+        if conflict_hit is None:
+            conflict_hit = next((c for c in conflicts if any(
+                _canon_key(c["key"]) == _canon_key(h["key"]) and _fact_category(h) == c["category"]
+                and canon_scope(c.get("scope")) in (canon_scope(h.get("scope")), "general")
+                for h in hits)), None)
+        fscopes = sorted({canon_scope(f.get("scope")) for f in hits
+                          if canon_scope(f.get("scope")) in ("train", "val", "test", "baseline")})
+        fact_map.append({"line": pn["line"], "token": pn["token"], "type": "number",
+                         "fact": hits[0]["id"],
+                         "conflict": conflict_hit["id"] if conflict_hit else None,
+                         "scope_claimed": pscope, "fact_scopes": fscopes})
+        if conflict_hit:
+            issues.append({"code": "C1", "line": pn["line"], "token": pn["token"],
+                           "message": f"数值 {pn['token']} 命中冲突 {conflict_hit['id']}，需【待作者确认】。"})
+        if pscope and fscopes and pscope not in fscopes:
+            issues.append({"code": "X01", "line": pn["line"], "token": pn["token"],
+                           "message": (f"数值 {pn['token']} 在材料中仅见于作用域 {fscopes}，"
+                                       f"与正文声称的 {pscope} 不一致（串条件）。")})
+        elif not pscope and len(fscopes) >= 2:
+            issues.append({"code": "T02", "line": pn["line"], "token": pn["token"],
+                           "message": (f"数值 {pn['token']} 同时命中作用域 {fscopes}，"
+                                       "正文未指明 train/val/test/baseline 条件。")})
+
+    # 版本号独立回映射（VERSION_RE 在数值扫描中被排除）。
+    for pv in _extract_prose_versions(draft):
+        token_l = pv["token"].lower()
+        hits = [f for f in facts if str(f.get("value", "")).strip().lower() == token_l]
+        if not hits:
+            issues.append({"code": "V01", "line": pv["line"], "token": pv["token"],
+                           "message": f"正文版本 {pv['token']} 无材料中的精确来源。"})
+            fact_map.append({"line": pv["line"], "token": pv["token"], "type": "version", "fact": None})
+        else:
+            fact_map.append({"line": pv["line"], "token": pv["token"], "type": "version",
+                             "fact": hits[0]["id"], "fact_ids": [h["id"] for h in hits]})
+
+    # 占位符
+    for ln, line in enumerate(lines, 1):
+        for m in PLACEHOLDER_RE.finditer(line):
+            issues.append({"code": "M01", "line": ln, "token": m.group(0),
+                           "message": f"占位符/未报告值 {m.group(0)}。"})
+
+    # 命令：比较完整规范化命令，不能用共享的 `python` 或脚本名冒充精确来源。
+    cmd_facts = [f for f in facts if f["kind"] == "command"]
+
+    def norm_cmd(value):
+        return re.sub(r"\s+", " ", re.sub(r"^\$\s*", "", str(value).strip())).strip()
+
+    known_commands = {norm_cmd(f["value"]) for f in cmd_facts if norm_cmd(f["value"])}
+    command_total = command_mapped = command_unsourced = 0
+    for c in _extract_prose_commands(draft):
+        candidate_cmd = norm_cmd(c["command"])
+        if candidate_cmd.startswith(("python", "python3", "bash", "sh", "pip", "conda", "git", "docker")):
+            command_total += 1
+            if candidate_cmd not in known_commands:
+                command_unsourced += 1
+                issues.append({"code": "P02", "line": c["line"], "token": c["command"][:100],
+                               "message": "完整命令未在材料中逐字（空白规范化后）找到来源。"})
+            else:
+                command_mapped += 1
+                source = next(f for f in cmd_facts if norm_cmd(f["value"]) == candidate_cmd)
+                fact_map.append({"line": c["line"], "token": candidate_cmd, "type": "command",
+                                 "fact": source["id"]})
+
+    # 模型名 / GPU
+    for ln, line in enumerate(lines, 1):
+        for g in GPU_RE.finditer(line):
+            gpu = g.group(0)
+            matched = any(gpu.lower() in str(f["value"]).lower() or str(f["value"]).lower() in gpu.lower()
+                          for f in facts if f["kind"] == "hardware")
+            if not matched:
+                issues.append({"code": "N02", "line": ln, "token": gpu,
+                               "message": f"GPU/硬件 {gpu} 未在材料中记录。"})
+
+    stats = {
+        "prose_numbers": len(prose_nums),
+        "prose_versions": len(_extract_prose_versions(draft)),
+        "mapped": sum(1 for fm in fact_map if fm.get("fact") and fm.get("type") == "number"),
+        "unsourced": sum(1 for fm in fact_map if not fm.get("fact") and fm.get("type") == "number"),
+        "unsourced_versions": sum(1 for fm in fact_map if not fm.get("fact") and fm.get("type") == "version"),
+        "prose_commands": command_total,
+        "mapped_commands": command_mapped,
+        "unsourced_commands": command_unsourced,
+    }
+    return issues, fact_map, stats
+
+
+def _verification_checks(review, state, facts, param_rows, draft="", out_dir=None,
+                         contract_missing=None, artifacts=None, questions=None,
+                         status=None):
+    """Build the machine-readable verification ledger shown to the reviewer.
+
+    The previous implementation only wrote fail/warn counters and left
+    ``verification.checks`` empty.  A human reviewer could not tell which
+    claims had actually been checked.  These checks are derived from the same
+    facts and artifacts as the output, not from a hard-coded success list.
+    """
+    checks = []
+
+    def add(cid, name, checked, passed, failed=None):
+        checked = int(checked)
+        passed = max(0, min(int(passed), checked))
+        failed = checked - passed if failed is None else max(0, int(failed))
+        checks.append({"id": cid, "name": name, "checked": checked,
+                       "passed": passed, "failed": failed})
+
+    prose_numbers = int(review.get("prose_numbers", 0))
+    mapped = int(review.get("mapped", 0))
+    add("V-SRC-NUM", "正文数值可回溯到材料", prose_numbers, mapped,
+        max(0, prose_numbers - mapped))
+
+    versions = int(review.get("prose_versions", 0))
+    unsourced_versions = int(review.get("unsourced_versions", 0))
+    add("V-SRC-VER", "正文版本号可精确回溯", versions, versions - unsourced_versions,
+        unsourced_versions)
+
+    commands = int(review.get("prose_commands", 0))
+    mapped_commands = int(review.get("mapped_commands", 0))
+    add("V-SRC-CMD", "复现命令逐字可回溯", commands, mapped_commands,
+        max(0, commands - mapped_commands))
+
+    coverage = state.get("coverage", {}) or {}
+    covered = sum(1 for el in SIX_ELEMENTS if coverage.get(el))
+    add("V-COVERAGE", "六类要素覆盖", len(SIX_ELEMENTS), covered,
+        len(SIX_ELEMENTS) - covered)
+
+    valid_params = 0
+    for row in param_rows or []:
+        if all(str(row.get(k, "")).strip() for k in ("name", "value", "source")):
+            valid_params += 1
+    add("V-PARAM", "参数表行含名称/取值/来源", len(param_rows or []), valid_params,
+        len(param_rows or []) - valid_params)
+
+    if contract_missing is not None:
+        missing = len(contract_missing or [])
+        # Count all contract fields represented by the missing list plus the
+        # ones that were filled; callers pass the complete required count via
+        # the state/or result when available.
+        required = int(state.get("contract_required_count", 0) or 0)
+        if required:
+            add("V-CONTRACT", "output_contract 必填字段非空", required,
+                max(0, required - missing), missing)
+
+    if out_dir is not None:
+        expected = ["methods.md", "param_table.csv", "fact_map.json",
+                    "questions.md", "review.md", "check_report.json"]
+        present = sum(1 for rel in expected if (Path(out_dir) / rel).is_file())
+        add("V-ARTIFACT", "核心交付文件存在", len(expected), present,
+            len(expected) - present)
+
+    if draft:
+        add("V-DOCUMENT", "正文非空且已落盘", 1, 1 if str(draft).strip() else 0,
+            0 if str(draft).strip() else 1)
+
+    if questions is not None or state.get("conflicts") or state.get("gaps"):
+        unresolved = list(state.get("conflicts", [])) + list(state.get("gaps", []))
+        qtext = " ".join(str(x) for x in (questions or []))
+        retained = sum(1 for item in unresolved if str(item.get("id", "")) in qtext)
+        add("V-UNRESOLVED", "冲突与缺口进入待确认清单", len(unresolved), retained,
+            len(unresolved) - retained)
+
+    if status is not None:
+        false_ok = (status == "ok" and (
+            review.get("fail_count", 0) or state.get("conflicts") or state.get("gaps")
+            or (contract_missing or [])))
+        add("V-STATUS", "状态未在存在未决项时声称 ok", 1, 0 if false_ok else 1,
+            1 if false_ok else 0)
+
+    return checks
+
+
+def cmd_build(wk_dir, result):
+    state = C.read_json(wk_dir / "facts.json", {})
+    facts = state.get("facts", [])
+    conflicts = state.get("conflicts", [])
+    gaps = state.get("gaps", [])
+    draft_path = wk_dir / "draft.md"
+    draft = C.read_text(draft_path) or ""
+    if not draft:
+        print(json.dumps({"status": "failed", "reason": "no draft.md"}, ensure_ascii=False))
+        return
+
+    issues, fact_map, stats = analyze_draft(draft, facts, conflicts, gaps)
+    review = {
+        "draft_has_text": bool(draft.strip()),
+        "prose_numbers": stats["prose_numbers"],
+        "prose_versions": stats["prose_versions"],
+        "prose_commands": stats["prose_commands"],
+        "mapped": stats["mapped"],
+        "mapped_commands": stats["mapped_commands"],
+        "unsourced": stats["unsourced"],
+        "unsourced_versions": stats["unsourced_versions"],
+        "unsourced_commands": stats["unsourced_commands"],
+        "conflicts": len(conflicts), "gaps": len(gaps),
+        "issues": issues, "fail_count": len([i for i in issues if i["code"] not in ("C1", "M01", "T02")]),
+        "warn_count": len([i for i in issues if i["code"] in ("C1", "M01", "T02")]),
+    }
+    C.write_json(wk_dir / "fact_map.json", {"fact_map": fact_map, "facts": facts})
+    C.write_json(wk_dir / "check_report.json", review)
+    C.write_json(wk_dir / "verification.json", review)
+
+    # review.md（Agent 阅读用）
+    md = ["# 校验报告", "", f"- 正文数值 {review['prose_numbers']} 个，映射 {review['mapped']} 个，无来源 {review['unsourced']} 个。",
+          f"- 正文版本 {review['prose_versions']} 个，无来源版本 {review['unsourced_versions']} 个。",
+          f"- 冲突 {len(conflicts)}，缺口 {len(gaps)}，fail {review['fail_count']}，warn {review['warn_count']}。", "", "## 问题"]
+    for i in issues:
+        md.append(f"- [{i['code']}] L{i['line']} `{i['token']}` — {i['message']}")
+    (wk_dir / "review.md").write_text("\n".join(md), encoding="utf-8")
+
+    result["verification"] = {
+        "checks": _verification_checks(review, state, facts, [], draft=draft),
+        "fail_count": review["fail_count"], "warn_count": review["warn_count"],
+    }
+    result["coverage"] = _coverage_result(state)
+    C.write_result(result)
+    print(json.dumps({"prose_numbers": review["prose_numbers"], "mapped": review["mapped"],
+                      "unsourced": review["unsourced"], "conflicts": len(conflicts),
+                      "fail": review["fail_count"], "warn": review["warn_count"]}, ensure_ascii=False))
+    return review
+
+
+# ---------------------------------------------------------------------------
+# finalize 子命令
+# ---------------------------------------------------------------------------
+
+def _decide_status(review, state, draft="", missing_required=None):
+    """规范状态：ok / partial / failed（与 result_schema.json 及 Harbor 契约一致）。
+
+    status 由实际字段值决定，不由乐观决定：
+      * 只有「有事实 + 有正文 + fail==0 + 无未决冲突/缺口/warn + 必填字段全部非空」才 ok；
+      * 未决项或部分必填字段为空 → partial（空字段不静默丢弃，记入 missing_information）；
+      * 关键失败（无正文且无事实，即没解析/没答案）→ failed。
+    """
+    fail = review.get("fail_count", 0)
+    facts = state.get("fact_count", 0)
+    has_draft = bool((draft or "").strip())
+    missing = missing_required or []
+    unresolved = bool(state.get("conflicts") or state.get("gaps") or review.get("warn_count", 0))
+    if facts and has_draft and fail == 0 and not missing and not unresolved:
+        return "ok"
+    if has_draft or facts:
+        return "partial"
+    return "failed"
+
+
+_STATUS_FIELDS = {"status", "run_status"}
+# 这些字段「为空」是正常完成态（没有问题/无未决事项），不据此降级。
+_QUESTION_FIELDS = {
+    "open_questions", "questions", "needs_confirmation", "uncertainty",
+    "pending", "pending_human", "remaining_issues",
+}
+
+
+def _contract_field_names(contract):
+    if isinstance(contract, dict):
+        if isinstance(contract.get("fields"), list):
+            return [str(x) for x in contract["fields"] if str(x).strip()]
+        return [str(k) for k in contract.keys() if k != "fields"]
+    if isinstance(contract, list):
+        return [str(x) for x in contract if str(x).strip()]
+    return []
+
+
+def _required_contract_fields(contract):
+    """契约中必须非空的字段（status 自身与开放问题类字段除外）。"""
+    out = []
+    for k in _contract_field_names(contract):
+        ck = _canon_key(k)
+        if ck in _STATUS_FIELDS or ck in _QUESTION_FIELDS:
+            continue
+        out.append(k)
+    return out
+
+
+def _non_empty(v):
+    if v is None:
+        return False
+    if isinstance(v, str):
+        return bool(v.strip())
+    if isinstance(v, (list, dict)):
+        return len(v) > 0
+    return True
+
+
+def _missing_reason(k, draft, param_rows, fact_map_data):
+    ck = _canon_key(k)
+    if ck in ("methods_section", "methods", "chapter", "manuscript", "section", "document", "content"):
+        return "正文未生成：draft.md 为空或不存在（Agent 未写稿）。"
+    if ck in ("parameter_table", "params", "parameters", "param_table"):
+        return "参数表为空：材料中未抽取到参数/设置/数据集/对照事实（材料缺失或解析失败）。"
+    if ck in ("source_map", "fact_map", "evidence", "sources", "source_mapping", "provenance"):
+        return "来源映射为空：build 未运行或 fact_map.json 缺失，正文数值未回映射到材料。"
+    return "脚本无法回填该契约字段，值为空，需 Agent 在 finalize 前补填。"
+
+
+def _fill_contract_values(contract, draft, param_rows, fact_map_data, questions, contract_status=None,
+                          existing=None):
+    """把 output_contract 的字段名映射为实际值（status/run_status 先占位，最后再填）。
+
+    Unknown fields are not silently overwritten: an Agent may have explicitly
+    filled them in result.json before finalize.  Empty unknowns remain None and
+    are honestly reported as missing.
+    """
+    out = {}
+    existing = existing or {}
+    for n in _contract_field_names(contract):
+        k = str(n)
+        if k in ("status", "run_status"):
+            out[k] = contract_status
+        elif k in ("methods_section", "methods", "chapter", "manuscript", "section", "document", "content"):
+            out[k] = draft or ""
+        elif k in ("parameter_table", "params", "parameters", "param_table"):
+            out[k] = param_rows
+        elif k in ("source_map", "fact_map", "evidence", "sources", "source_mapping", "provenance"):
+            out[k] = fact_map_data
+        elif k in ("open_questions", "questions", "needs_confirmation", "uncertainty", "pending"):
+            out[k] = questions
+        elif k == "fields":
+            continue
+        else:
+            out[k] = existing.get(k) if _non_empty(existing.get(k)) else None
+    return out
+
+
+# 规范状态 → 常见同义状态的映射（仅当契约显式声明了不同状态词表时使用）。
+_STATUS_ALIASES = {
+    "ok": ["ok", "success", "passed", "complete", "completed"],
+    "partial": ["partial", "incomplete", "degraded"],
+    "failed": ["failed", "error", "failure", "fail"],
+}
+
+
+def _resolve_status_vocab(contract):
+    """从 output_contract 读取允许的状态词表；未声明则回退默认 ok/partial/failed。
+
+    兼容两种声明形态：
+    - {"status": {"enum": ["success", "error"]}}（JSON Schema 风格）
+    - {"status": "success|error"} 或 "ok,partial,failed"
+    """
+    if isinstance(contract, dict):
+        for key in ("status", "run_status"):
+            val = contract.get(key)
+            if isinstance(val, dict):
+                enum = val.get("enum")
+                if isinstance(enum, list) and enum:
+                    return [str(x) for x in enum if str(x).strip()]
+            if isinstance(val, str) and val.strip():
+                return [x.strip() for x in re.split(r"[|,/]", val) if x.strip()]
+    return ["ok", "partial", "failed"]
+
+
+def _map_status(canonical, vocab):
+    """把规范状态映射到契约允许的状态词表；契约未声明同义词时保持规范值。"""
+    vocab = vocab or ["ok", "partial", "failed"]
+    if canonical in vocab:
+        return canonical
+    for alias in _STATUS_ALIASES.get(canonical, []):
+        if alias in vocab:
+            return alias
+    return canonical
+
+
+def _write_docx(text, path):
+    try:
+        import docx
+        doc = docx.Document()
+        for para in text.splitlines():
+            if para.strip():
+                doc.add_paragraph(para)
+        doc.save(path)
+        # Re-open the actual artifact; a successful save call alone is not proof.
+        import zipfile
+        with zipfile.ZipFile(path) as zf:
+            if zf.testzip() is not None or "word/document.xml" not in zf.namelist():
+                return False
+        docx.Document(path)
+        return path.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def _valid_pdf(path):
+    try:
+        data = Path(path).read_bytes()
+        return len(data) > 100 and data.startswith(b"%PDF-") and b"%%EOF" in data[-2048:]
+    except Exception:
+        return False
+
+
+def _docx_to_pdf(docx_path, pdf_path):
+    """libreoffice 把 docx 转 PDF（中文友好）；失败返回 False。"""
+    try:
+        C.run_cmd(["soffice", "--headless", "--convert-to", "pdf", "--outdir",
+                   str(docx_path.parent), str(docx_path)], timeout=180)
+        produced = docx_path.with_suffix(".pdf")
+        if produced.exists() and produced.stat().st_size > 0:
+            if produced != pdf_path:
+                try:
+                    produced.replace(pdf_path)
+                except Exception:
+                    pass
+            return _valid_pdf(pdf_path)
+    except Exception:
+        pass
+    return False
+
+
+def _write_pdf(md_text, path, docx_path=None):
+    """生成 PDF 预览：优先 libreoffice(docx→pdf)，退回 pandoc。"""
+    if docx_path and docx_path.exists() and _docx_to_pdf(docx_path, path):
+        return True
+    import os
+    import tempfile
+    try:
+        tmp = None
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
+            fh.write(md_text)
+            tmp = fh.name
+        C.run_cmd(["pandoc", "-f", "markdown", "-t", "pdf", "-o", str(path), tmp], timeout=180)
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+        return _valid_pdf(path)
+    except Exception:
+        return False
+
+
+def _write_csv(out_dir, rel, fieldnames, rows):
+    try:
+        with open(out_dir / rel, "w", encoding="utf-8", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=fieldnames)
+            w.writeheader()
+            for r in rows:
+                w.writerow({k: r.get(k, "") for k in fieldnames})
+    except Exception:
+        pass
+
+
+def _unit_of(value):
+    """从事实值里提取单位（80% → %，16GB → GB，1e-3 → 空）。"""
+    s = str(value)
+    for m in NUM_RE.finditer(s):
+        if m.group(0).endswith("%"):
+            return "%"
+        rest = s[m.end():]
+        u = UNIT_AFTER.match(rest)
+        if u:
+            return u.group(1)
+    return ""
+
+
+def _object_of(f):
+    """参数作用对象：优先 path 的父级；无 path 时按事实类别给出可核验对象。"""
+    path = str(f.get("path") or "").strip()
+    parts = [p for p in re.split(r"[.\[]", path) if p and not p.isdigit()]
+    if parts:
+        key = _canon_key(f["key"])
+        if _canon_key(parts[-1]) == key and len(parts) >= 2:
+            return parts[-2]
+        if _canon_key(parts[-1]) != key:
+            return parts[-1]
+    kind = str(f.get("kind") or "").lower()
+    key = _canon_key(f.get("key", ""))
+    if kind in ("environment", "software", "hardware"):
+        return "environment" if kind != "hardware" else "hardware"
+    if kind in ("dataset", "data", "split") or key in (
+            "name", "version", "train_samples", "val_samples", "validation_samples",
+            "test_samples", "split_seed"):
+        return "data" if kind != "baseline" else "baseline"
+    if kind == "baseline":
+        return "baseline"
+    if kind in ("seed", "repetition") or key in ("seed", "split_seed", "repeats"):
+        return "training" if key != "split_seed" else "data"
+    if kind == "metric":
+        return "evaluation"
+    return ""
+
+
+def _parameter_rows(facts, conflicts):
+    """Curate a reviewer-facing parameter table.
+
+    The table is not a dump of every extracted scalar: step lines, commands,
+    metric results and duplicate log echoes are excluded.  Conflicting values
+    of the same parameter are retained as separate rows with status
+    ``conflicting`` so the reviewer can see the full disagreement.
+    """
+    excluded_kinds = {"step", "procedure", "command", "reproducibility", "metric"}
+    excluded_keys = {"config", "script", "file", "path", "entrypoint", "executable"}
+    conflict_ids = {str(fid) for c in conflicts for fid in c.get("fact_ids", [])}
+    chosen = {}
+    for f in facts:
+        if str(f.get("kind", "")) in excluded_kinds:
+            continue
+        key = _canon_key(f.get("key", ""))
+        if not key or key in excluded_keys:
+            continue
+        obj = _object_of(f)
+        scope = canon_scope(f.get("scope"))
+        # Dataset/baseline/model names and versions legitimately share a key;
+        # keep their object in the identity.  Other parameters are identified
+        # by key+value so a log echo cannot duplicate the config row.
+        if key in ("name", "version", "dataset", "corpus", "benchmark"):
+            sig = (key, str(f.get("value", "")), scope, obj)
+        else:
+            sig = (key, str(f.get("value", "")))
+        quality = (1 if obj else 0, 1 if f.get("path") else 0,
+                   1 if f.get("kind") in ("config", "parameter", "hyperparameter") else 0,
+                   1 if str(f.get("file", "")).endswith((".yaml", ".yml", ".json", ".toml", ".ini")) else 0)
+        if sig not in chosen or quality > chosen[sig][0]:
+            chosen[sig] = (quality, f)
+    rows = []
+    for _sig, (_quality, f) in chosen.items():
+        rows.append({
+            "name": _canon_key(f["key"]), "value": f["value"], "unit": _unit_of(f["value"]),
+            "object": _object_of(f), "scope": canon_scope(f.get("scope")),
+            "source": f"{f['file']}:{f['line']}",
+            "status": "conflicting" if f.get("id") in conflict_ids else "ok",
+        })
+    order = {"data": 0, "training": 1, "evaluation": 2, "environment": 3,
+             "hardware": 4, "baseline": 5}
+    rows.sort(key=lambda r: (order.get(r["object"], 9), r["name"], str(r["value"])))
+    return rows
+
+
+def _validate_contract(result_path, contract):
+    """重读 result.json，校验契约字段已存在且非空。"""
+    data = C.read_json(result_path, {})
+    names = []
+    if isinstance(contract, dict):
+        names = contract.get("fields") if isinstance(contract.get("fields"), list) else list(contract.keys())
+    elif isinstance(contract, list):
+        names = contract
+    missing, null = [], []
+    for n in names:
+        k = str(n)
+        if k == "fields":
+            continue
+        if k not in data:
+            missing.append(k)
+        elif data[k] is None or (isinstance(data[k], str) and not data[k].strip()):
+            null.append(k)
+    return {"contract_fields": list(names), "missing": missing, "null": null,
+            "ok": not (missing or null)}
+
+
+def cmd_finalize(wk_dir, out_dir, result):
+    state = C.read_json(wk_dir / "facts.json", {})
+    review = C.read_json(wk_dir / "check_report.json", {})
+    facts = state.get("facts", [])
+    conflicts = state.get("conflicts", [])
+    gaps = state.get("gaps", [])
+    draft = C.read_text(wk_dir / "draft.md") or ""
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # 正文 + 附件
+    docx_ok = False
+    pdf_ok = False
+    if draft:
+        (out_dir / "methods.md").write_text(draft, encoding="utf-8")
+        docx_ok = _write_docx(draft, out_dir / "methods.docx")
+        pdf_ok = _write_pdf(draft, out_dir / "methods_preview.pdf",
+                            docx_path=out_dir / "methods.docx" if docx_ok else None)
+        if not docx_ok:
+            C.record_degradation(result, "methods.docx 未生成或重开校验失败；methods.md 仍可编辑。", "finalize.docx")
+        if not pdf_ok:
+            C.record_degradation(result, "methods_preview.pdf 未生成或 %PDF/EOF 校验失败；不影响正文内容。", "finalize.pdf")
+
+    # 参数表（名称/取值/单位/作用对象/作用域/来源/状态）
+    param_rows = _parameter_rows(facts, conflicts)
+    _write_csv(out_dir, "param_table.csv",
+               ["name", "value", "unit", "object", "scope", "source", "status"], param_rows)
+    if param_rows:
+        md = ["| name | value | unit | object | scope | source | status |",
+              "|---|---|---|---|---|---|---|"]
+        for r in param_rows:
+            md.append(f"| {r['name']} | {r['value']} | {r['unit']} | {r['object']} | "
+                      f"{r['scope']} | {r['source']} | {r['status']} |")
+        (out_dir / "param_table.md").write_text("\n".join(md), encoding="utf-8")
+
+    # fact_map
+    C.write_json(out_dir / "fact_map.json", {"facts": facts, "map": C.read_json(wk_dir / "fact_map.json", {})})
+
+    # questions.md
+    qmd = ["# 待作者确认问题", ""]
+    for c in conflicts:
+        vals = "; ".join(f"{v['value']} ({v['file']}:{v['line']})" for v in c["values"])
+        qmd.append(f"- **{c['id']}** {c['category']}/{c['key']}/{c['scope']}：{vals}。{c['reason']} 首选={c['preferred']}")
+    for g in gaps:
+        qmd.append(f"- **{g['id']}** {g['element']}：{g['description']}（{g['action']}）")
+    (out_dir / "questions.md").write_text("\n".join(qmd), encoding="utf-8")
+
+    # review
+    C.write_json(out_dir / "check_report.json", review)
+    if review:
+        (out_dir / "review.md").write_text(C.read_text(wk_dir / "review.md") or "", encoding="utf-8")
+
+    case = C.read_json(C.input_dir() / "case.json", {})
+    result["case_id"] = C.find_case_id(case) if case else "unknown"
+    result["sources"] = state.get("sources", result.get("sources", []))
+    result["evidence"] = [
+        {"id": f["id"], "claim": f"{f['key']}={f['value']}", "quote": f["quote"],
+         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": True}
+        for f in facts
+    ]
+    result["coverage"] = _coverage_result(state)
+    contract = C.find_output_contract(case)
+    result["output_contract"] = contract if contract else result.get("output_contract", {})
+
+    # 必填字段判定：status 由「必填字段是否非空 + 证据校验」共同决定，不由乐观决定。
+    fact_map_data = C.read_json(wk_dir / "fact_map.json", {})
+    questions_list = [q for q in qmd if q.startswith("- ")]
+    contract_vals = _fill_contract_values(contract, draft, param_rows, fact_map_data, questions_list,
+                                          existing=result)
+    contract_missing_info = [
+        {"field": k, "reason": _missing_reason(k, draft, param_rows, fact_map_data)}
+        for k in _required_contract_fields(contract)
+        if not _non_empty(contract_vals.get(k))
+    ]
+    # missing_information 不只描述空契约字段，也必须与材料 gaps 一致；否则
+    # repetition 虽出现在 questions/pending_human，顶层缺失清单仍会错误地为空。
+    material_missing_info = []
+    for g in gaps:
+        field = str(g.get("key") or g.get("element") or "material")
+        source = f" 来源：{g['source']}。" if g.get("source") else ""
+        material_missing_info.append({
+            "field": field,
+            "reason": f"{g.get('description', '材料信息缺失')}{source}{g.get('action', '')}",
+        })
+    missing_info = contract_missing_info + material_missing_info
+    canonical_status = _decide_status(review, state, draft, contract_missing_info)
+
+    # 顶层 status 始终遵循 result_schema.json 规范词表 ok/partial/failed。
+    # 若 output_contract 显式声明 status/run_status 枚举（如 ["success","error"]），
+    # 则生成同义档位映射值：run_status 会写入顶层 result["run_status"]；
+    # status 与 result_schema 共用同一顶层键，保持规范值以保证 schema 合法。
+    contract_status = _map_status(canonical_status, _resolve_status_vocab(contract))
+    if "status" in contract_vals:
+        contract_vals["status"] = contract_status
+    if "run_status" in contract_vals:
+        contract_vals["run_status"] = contract_status
+    for k, v in contract_vals.items():
+        if k == "run_status":
+            result[k] = v
+        elif k == "status":
+            # 顶层 status 已用规范值（result_schema 权威），契约同名字段不重复写入
+            continue
+        else:
+            result[k] = v
+
+    result["status"] = canonical_status
+    result["missing_information"] = missing_info
+    result["summary"] = (f"方法与实验章节：{state.get('fact_count', 0)} 事实，{len(conflicts)} 冲突，"
+                         f"{len(gaps)} 缺口，正文数值 {review.get('prose_numbers', 0)} 个，"
+                         f"无来源 {review.get('unsourced', 0)} 个，fail {review.get('fail_count', 0)}。")
+    artifacts = []
+    for rel in ("methods.md", "methods.docx", "methods_preview.pdf", "param_table.csv",
+                "param_table.md", "fact_map.json", "questions.md", "review.md", "check_report.json"):
+        if rel == "methods.docx" and not docx_ok:
+            continue
+        if rel == "methods_preview.pdf" and not pdf_ok:
+            continue
+        if (out_dir / rel).exists():
+            artifacts.append({"path": f"outputs/{rel}", "kind": "output"})
+    result["artifacts"] = artifacts
+    result["primary_result"] = {
+        "facts": facts, "parameters": param_rows, "conflicts": conflicts, "gaps": gaps,
+        "coverage": state.get("coverage", {}), "fact_map": C.read_json(wk_dir / "fact_map.json", {}),
+    }
+    pending = [f"{c['id']} {c['category']}/{c['key']}/{c['scope']}：{c['reason']}" for c in conflicts]
+    pending.extend(f"{g['id']} {g.get('key', g['element'])}：{g['action']}" for g in gaps)
+    pending.extend(f"必填字段 {m['field']}：{m['reason']}" for m in contract_missing_info)
+    if review.get("fail_count", 0):
+        pending.append("正文仍有证据校验 fail；逐项见 review.md，不得视为已完成复现。")
+    if canonical_status == "failed":
+        pending.append("无有效正文或事实，需人工确认材料。")
+    result["pending_human"] = pending
+    state["contract_required_count"] = len(_required_contract_fields(contract))
+    result["verification"] = {
+        "checks": _verification_checks(
+            review, state, facts, param_rows, draft=draft, out_dir=out_dir,
+            contract_missing=contract_missing_info, questions=questions_list,
+            status=canonical_status,
+        ),
+        "fail_count": review.get("fail_count", 0),
+        "warn_count": review.get("warn_count", 0),
+    }
+    # Human-readable copy of the same verification ledger; the JSON remains
+    # authoritative, but reviewers should not have to parse result.json.
+    rv_path = out_dir / "review.md"
+    try:
+        if rv_path.is_file():
+            rv = rv_path.read_text(encoding="utf-8").rstrip()
+            rv += "\n\n## 机器核验台账\n\n| ID | 检查项 | checked | passed | failed |\n|---|---|---:|---:|---:|\n"
+            for c in result["verification"]["checks"]:
+                rv += f"| {c['id']} | {c['name']} | {c['checked']} | {c['passed']} | {c['failed']} |\n"
+            rv_path.write_text(rv, encoding="utf-8")
+    except OSError:
+        pass
+    uncertainties = [f"未决冲突 {c['id']}（{c['key']}），全部取值与来源见 questions.md。" for c in conflicts]
+    uncertainties.extend(f"材料缺口 {g['id']}（{g.get('key', g['element'])}），未补造内容。" for g in gaps)
+    uncertainties.extend(f"材料解析缺口：{i['file']}：{i['reason']}" for i in state.get("extraction_issues", []))
+    if contract_missing_info:
+        uncertainties.append("存在空必填契约字段，详见 missing_information。")
+    result["uncertainty"] = uncertainties
+    result["changes"] = [{"action": "generated", "artifact": "methods.md", "source": "work/draft.md"}] if draft else []
+    started = state.get("extract_started_at")
+    result["runtime"] = {
+        "requests": 0,
+        "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
+        "script_versions": {"methods.py": "2.3.0"},
+    }
+    # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
+    C.write_result(result)
+    validation = _validate_contract(out_dir / "result.json", contract)
+    result["contract_validation"] = validation
+    C.write_result(result)
+    print(json.dumps({"status": canonical_status, "contract_status": contract_status,
+                      "facts": state.get("fact_count", 0),
+                      "conflicts": len(conflicts), "gaps": len(gaps),
+                      "unsourced": review.get("unsourced", 0),
+                      "missing_information": missing_info,
+                      "contract_validation": validation}, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# selftest
+# ---------------------------------------------------------------------------
+
+def cmd_selftest(wk_dir, result):
+    cases = [
+        ("unsourced_number", "学习率为 0.999。", [{"id": "F1", "kind": "config", "key": "lr", "value": 0.001,
+                                                   "file": "c.yaml", "line": 3, "scope": "train"}], "N01"),
+        ("placeholder", "参数待定。", [], "M01"),
+        ("conflict_value", "学习率为 0.001。", [
+            {"id": "F1", "kind": "config", "key": "lr", "value": 0.001, "file": "c.yaml", "line": 3, "scope": "train"},
+            {"id": "F2", "kind": "log", "key": "lr", "value": 0.0002, "file": "r.log", "line": 1, "scope": "train"}], "C1"),
+        ("percent_equiv_ok", "准确率为 80%。", [{"id": "F1", "kind": "metric", "key": "acc", "value": 0.8,
+                                                "file": "r.log", "line": 1, "scope": "test"}], "NONE"),
+        ("cross_condition", "测试集准确率为 95.1。", [{"id": "F1", "kind": "metric", "key": "acc", "value": 95.1,
+                                                      "file": "r.log", "line": 1, "scope": "train"}], "X01"),
+        ("ambiguous_scope", "准确率为 95.1。", [
+            {"id": "F1", "kind": "metric", "key": "acc", "value": 95.1, "file": "r.log", "line": 1, "scope": "train"},
+            {"id": "F2", "kind": "metric", "key": "acc", "value": 95.1, "file": "r.log", "line": 2, "scope": "test"}], "T02"),
+        ("alias_conflict", "学习率为 0.001。", [
+            {"id": "F1", "kind": "config", "key": "lr", "value": 0.001, "file": "c.yaml", "line": 3, "scope": "train"},
+            {"id": "F2", "kind": "code", "key": "learning_rate", "value": 0.0002, "file": "t.py", "line": 4, "scope": "train"}], "C1"),
+        ("prose_param_mapped", "学习率设为 2e-5，batch size 取 32。", [
+            {"id": "F1", "kind": "parameter", "key": "learning_rate", "value": "2e-5", "file": "notes.md", "line": 1, "scope": "general"},
+            {"id": "F2", "kind": "parameter", "key": "batch_size", "value": "32", "file": "notes.md", "line": 1, "scope": "general"}], "NONE"),
+        ("prose_param_percent", "dropout 设为 80%。", [
+            {"id": "F1", "kind": "parameter", "key": "dropout", "value": "80%", "file": "notes.md", "line": 1, "scope": "general"}], "NONE"),
+        ("unsourced_version", "Dataset version 9.9.9 was used.", [
+            {"id": "F1", "kind": "dataset", "key": "version", "value": "3.4.5", "file": "paper.pdf", "line": 3, "scope": "general"}], "V01"),
+        ("sourced_version", "Dataset version 3.4.5 was used.", [
+            {"id": "F1", "kind": "dataset", "key": "version", "value": "3.4.5", "file": "paper.pdf", "line": 3, "scope": "general"}], "NONE"),
+        ("exact_command", "```bash\npython train.py --lr 0.0002 --seed 42\n```", [
+            {"id": "F1", "kind": "command", "key": "command", "value": "python train.py --lr 0.0002 --seed 42", "file": "run.log", "line": 1, "scope": "general"}], "NONE"),
+        ("changed_command", "```bash\npython train.py --lr 0.001 --seed 42\n```", [
+            {"id": "F1", "kind": "command", "key": "command", "value": "python train.py --lr 0.0002 --seed 42", "file": "run.log", "line": 1, "scope": "general"}], "P02"),
+        ("scope_enumeration", "训练、验证和测试子集分别包含 800、100 和 100 个样本。", [
+            {"id": "F1", "kind": "data", "key": "train_samples", "value": 800, "file": "d.yaml", "line": 1, "scope": "train"},
+            {"id": "F2", "kind": "data", "key": "val_samples", "value": 100, "file": "d.yaml", "line": 2, "scope": "val"},
+            {"id": "F3", "kind": "data", "key": "test_samples", "value": 100, "file": "d.yaml", "line": 3, "scope": "test"}], "NONE"),
+        ("general_cli_conflict", "训练学习率为 0.0002。", [
+            {"id": "F1", "kind": "config", "key": "learning_rate", "value": 0.001, "file": "c.yaml", "line": 1, "scope": "train"},
+            {"id": "F2", "kind": "cli", "key": "lr", "value": 0.0002, "file": "r.log", "line": 1, "scope": "general"}], "C1"),
+        ("distinct_scopes_not_conflict", "训练学习率为 0.001，测试学习率为 0.01。", [
+            {"id": "F1", "kind": "config", "key": "learning_rate", "value": 0.001, "file": "c.yaml", "line": 1, "scope": "train"},
+            {"id": "F2", "kind": "config", "key": "learning_rate", "value": 0.01, "file": "c.yaml", "line": 2, "scope": "test"}], "NONE"),
+        ("trailing_comma", "Batch size was 32, and training used 5 epochs.", [
+            {"id": "F1", "kind": "parameter", "key": "batch_size", "value": "32", "file": "n.md", "line": 1, "scope": "general"},
+            {"id": "F2", "kind": "parameter", "key": "epochs", "value": "5", "file": "n.md", "line": 2, "scope": "train"}], "NONE"),
+        ("hex_commit_not_number", "代码版本为 git commit 123abc456def。", [
+            {"id": "F1", "kind": "reproducibility", "key": "git_commit", "value": "123abc456def", "file": "r.log", "line": 1, "scope": "general"}], "NONE"),
+        ("steps_not_conflicting_values", "训练种子为 11。", [
+            {"id": "F1", "kind": "step", "key": "step_l1", "value": "- Load data", "file": "n.md", "line": 1, "scope": "general"},
+            {"id": "F2", "kind": "step", "key": "step_l1", "value": "python train.py --seed 11", "file": "r.log", "line": 1, "scope": "general"},
+            {"id": "F3", "kind": "seed", "key": "seed", "value": 11, "file": "r.log", "line": 1, "scope": "general"}], "NONE"),
+        ("batch_size_cannot_source_training_seed", "训练随机种子为 16。", [
+            {"id": "F1", "kind": "config", "key": "batch_size", "value": 16,
+             "file": "c.yaml", "line": 2, "scope": "train"}], "N01"),
+        ("split_seed_cannot_source_training_seed", "训练随机种子为 7。", [
+            {"id": "F1", "kind": "parameter", "key": "split_seed", "value": 7,
+             "file": "n.md", "line": 1, "scope": "general"}], "N01"),
+        ("matching_training_seed_semantics", "训练随机种子为 16。", [
+            {"id": "F1", "kind": "config", "key": "batch_size", "value": 16,
+             "file": "c.yaml", "line": 2, "scope": "train"},
+            {"id": "F2", "kind": "config", "key": "seed", "value": 16,
+             "file": "c.yaml", "line": 3, "scope": "train"}], "NONE"),
+    ]
+    caught, missed = [], []
+    for name, text, facts, expect in cases:
+        issues, _fm, _st = analyze_draft(text, facts, find_conflicts(facts), [])
+        codes = [i["code"] for i in issues]
+        ok = (not codes) if expect == "NONE" else (expect in codes)
+        (caught if ok else missed).append(name)
+    print(json.dumps({"cases": len(cases), "caught": caught, "missed": missed,
+                      "caught_count": len(caught)}, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if not args or args[0] not in ("extract", "build", "finalize", "selftest"):
+        print(__doc__)
+        return 2
+    cmd = args[0]
+    C.ensure_dirs()
+    in_dir, wk_dir, out_dir = C.input_dir(), C.work_dir(), C.output_dir()
+    result = C.load_result()
+    t0 = time.time()
+
+    if cmd == "selftest":
+        cmd_selftest(wk_dir, result)
+        return 0
+    if cmd == "extract":
+        result["status"] = "partial"
+        result["summary"] = "Extracting facts from experiment materials."
+        C.write_result(result)
+        cmd_extract(in_dir, wk_dir, result)
+        result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
+        C.write_result(result)
+        return 0
+    if cmd == "build":
+        cmd_build(wk_dir, result)
+        return 0
+    if cmd == "finalize":
+        cmd_finalize(wk_dir, out_dir, result)
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        try:
+            C.ensure_dirs()
+            r = C.load_result()
+            C.record_error(r, f"{type(exc).__name__}: {exc}", "methods.crash")
+            if r.get("status") in (None, "partial"):
+                r["status"] = "failed"
+            C.write_result(r)
+        except Exception:
+            pass
+        print(json.dumps({"status": "error", "error": f"{type(exc).__name__}: {exc}"}))
+        sys.exit(0)

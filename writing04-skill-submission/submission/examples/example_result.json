@@ -1,0 +1,63 @@
+{
+  "_note": "示意输出（最小示例，仅说明接口与字段，非任何正式案例结果）",
+  "case_id": "demo",
+  "status": "ok",
+  "summary": "引用管理：2 条文献，2 处引用，重复合并 1 组，论断级重定位 2 处、needs_review 0 处，校验 fail 0、warn 0。",
+  "artifacts": [
+    {"path": "/app/output/manuscript.md", "kind": "output", "description": "可继续编辑的稿件（编号已同步）"},
+    {"path": "/app/output/bibliography.csv", "kind": "output", "description": "同步文献表"},
+    {"path": "/app/output/ledger.csv", "kind": "output", "description": "原编号→新编号→改动台账"},
+    {"path": "/app/output/dedup_report.md", "kind": "output", "description": "去重报告"},
+    {"path": "/app/output/citation_placement.json", "kind": "output", "description": "引用→论断句重定位映射（可回溯依据）"}
+  ],
+  "primary_result": {
+    "document": {"source": "/input/draft.md", "entries": 2},
+    "citations": [
+      {"marker": "[1]", "ref_id": "chen2019", "title": "Improving accuracy of deep models", "position": 30, "quote": "Our method improves accuracy substantially[1].", "action": "relocated", "basis": "keyword_overlap", "needs_review": false},
+      {"marker": "[2]", "ref_id": "alice2020", "title": "Improving recall for retrieval", "position": 77, "quote": "The proposed approach improves recall[2].", "action": "relocated", "basis": "keyword_overlap", "needs_review": false}
+    ],
+    "citation_placement": {
+      "format": "numeric",
+      "placements": [
+        {"citation_number": 1, "old_number": 1, "marker": "[1]", "ref_key": "chen2019", "ref_title": "Improving accuracy of deep models", "action": "relocated", "basis": "keyword_overlap", "position": 30, "quote": "Our method improves accuracy substantially[1].", "needs_review": false, "reason": "文献条目内容词与论断句重叠 1 个（关键词最近邻）"},
+        {"citation_number": 2, "old_number": 2, "marker": "[2]", "ref_key": "alice2020", "ref_title": "Improving recall for retrieval", "action": "relocated", "basis": "keyword_overlap", "position": 77, "quote": "The proposed approach improves recall[2].", "needs_review": false, "reason": "文献条目内容词与论断句重叠 1 个（关键词最近邻）"}
+      ],
+      "relocations": [
+        {"old_number": 1, "action": "relocated", "basis": "keyword_overlap", "reason": "文献条目内容词与论断句重叠 1 个（关键词最近邻）", "target_quote_before": "Our method improves accuracy substantially.", "needs_review": false},
+        {"old_number": 2, "action": "relocated", "basis": "keyword_overlap", "reason": "文献条目内容词与论断句重叠 1 个（关键词最近邻）", "target_quote_before": "The proposed approach improves recall.", "needs_review": false}
+      ],
+      "needs_review": [],
+      "summary": {"total": 2, "relocated": 2, "same_sentence": 0, "kept_in_place": 0, "needs_review": 0}
+    },
+    "bibliography": [
+      {"number": 1, "key": "chen2019", "title": "Improving accuracy of deep models", "doi": "10.1000/xyz", "source": ["bob2021"], "formatted": "Chen, A. Improving accuracy of deep models[J]. J. Test, 2019."},
+      {"number": 2, "key": "alice2020", "title": "Improving recall for retrieval", "doi": "10.1000/abc", "source": [], "formatted": "Alice, B. Improving recall for retrieval[J]. J. Test, 2020."}
+    ],
+    "dedup_decisions": [
+      {"kept_key": "chen2019", "merged_keys": ["bob2021"], "basis": "doi", "evidence": [{"key": "chen2019", "title": "Improving accuracy of deep models", "doi": "10.1000/xyz"}, {"key": "bob2021", "title": "Improving accuracy of deep models", "doi": "10.1000/xyz"}]}
+    ],
+    "ledger": [
+      {"original_key": "bob2021", "old_number": 3, "new_number": 1, "action": "merge", "note": "与 chen2019 合并（basis=doi）"},
+      {"original_key": "chen2019", "old_number": 1, "new_number": 1, "action": "relocate", "note": "文献条目内容词与论断句重叠 1 个（关键词最近邻）"},
+      {"original_key": "alice2020", "old_number": 2, "new_number": 2, "action": "relocate", "note": "文献条目内容词与论断句重叠 1 个（关键词最近邻）"}
+    ],
+    "coverage": {"citations": 2, "entries": 2, "uncited": 0, "duplicates": 0, "fail_count": 0, "warnings": 0, "relocations": 2, "placement_needs_review": 0}
+  },
+  "evidence": [
+    {"id": "E1-1", "claim": "正文引用 [1] 对应条目 chen2019（relocated，keyword_overlap）", "quote": "Our method improves accuracy substantially[1].", "source": "manuscript", "locator": {"marker": "[1]", "entry_key": "chen2019", "position": 30}, "kind": "direct", "verified": true},
+    {"id": "E2-2", "claim": "正文引用 [2] 对应条目 alice2020（relocated，keyword_overlap）", "quote": "The proposed approach improves recall[2].", "source": "manuscript", "locator": {"marker": "[2]", "entry_key": "alice2020", "position": 77}, "kind": "direct", "verified": true}
+  ],
+  "sources": [
+    {"id": "S1", "file": "/input/draft.md", "kind": "file", "citations": 2, "bibliography_entries": 2, "format": "numeric"}
+  ],
+  "coverage": {"citations": 2, "entries": 2, "uncited": 0, "duplicates": 0, "fail_count": 0, "warnings": 0, "relocations": 2, "placement_needs_review": 0},
+  "verification": {"checks": [], "fail_count": 0, "warn_count": 0, "citation_placement": {"total": 2, "relocated": 2, "same_sentence": 0, "kept_in_place": 0, "needs_review": 0}},
+  "uncertainty": [],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [],
+  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {}},
+  "output_contract": {},
+  "missing_information": []
+}

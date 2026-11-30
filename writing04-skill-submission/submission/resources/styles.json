@@ -1,0 +1,17 @@
+{
+  "_note": "目标规范格式模板：format_entry 按此生成文末条目。缺失字段用 unknown 占位，不编造。",
+  "gb_t_7714": {
+    "journal": "{authors}. {title}[J]. {venue}, {year}, {volume}({issue}): {pages}.",
+    "conference": "{authors}. {title}[C]//{venue}. {year}: {pages}.",
+    "book": "{authors}. {title}[M]. {publisher}, {year}.",
+    "preprint": "{authors}. {title}[Z]. {year}.",
+    "misc": "{authors}. {title}[Z]. {year}."
+  },
+  "apa": {
+    "journal": "{authors} ({year}). {title}. {venue}, {volume}({issue}), {pages}. https://doi.org/{doi}",
+    "conference": "{authors} ({year}). {title}. In {venue} (pp. {pages}).",
+    "book": "{authors} ({year}). {title}. {publisher}.",
+    "preprint": "{authors} ({year}). {title}. {venue}.",
+    "misc": "{authors} ({year}). {title}."
+  }
+}

@@ -1,0 +1,821 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""nanopub.py — Nanopublication：单脚本多子命令。
+
+把论文关键结论拆成可独立判断真假的断言（subject/predicate/object/conditions），
+绑定最小充分证据（quote + locator），记录来源元数据，输出三段式可机器读取结构。
+
+三段式：assertions.json（断言+证据）/ provenance.json（来源元数据）/ publication.json（标识符版本）。
+
+子命令：
+  extract   解析 PDF、切段（page+para+section）、抽元数据 → segments.json + publication.json + provenance.json
+  schema    打印 schema 与受控谓词词表（供 agent 参考）
+  check     校验 assertions.json（合并 part_*.json）：必填字段、id 唯一、谓词受控、quote 逐字、
+            locator 页/段有效、confidence 与 basis 自洽；产出 detail verification.json
+  selftest  跑负例夹具，确认 check 能捕获结构错误
+  finalize  无条件组装三段式 + result.json（16 字段，含契约 compliant 的 verification/evidence/coverage）
+
+用法：python3 nanopub.py extract|schema|check|selftest|finalize
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+import _common as C
+
+
+def _try_import_fitz():
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            import pymupdf
+            return pymupdf
+        except Exception:
+            pass
+        try:
+            import fitz
+            return fitz
+        except Exception:
+            return None
+
+
+def _page_count(pdf_path: Path) -> int:
+    rc, out, _ = C.run_cmd(["pdfinfo", str(pdf_path)], timeout=60)
+    if rc == 0:
+        m = re.search(r"^Pages:\s+(\d+)", out, re.M)
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def _text_layer_present(pdf_path: Path, pages: int = 3) -> bool:
+    rc, out, _ = C.run_cmd(["pdftotext", "-f", "1", "-l", str(pages), str(pdf_path), "-"], timeout=120)
+    return rc == 0 and len(re.sub(r"\s+", "", out)) >= 40
+
+
+def _blocks_from_fitz(pdf_path: Path, fitz) -> list:
+    blocks = []
+    try:
+        doc = fitz.open(str(pdf_path))
+        for pno, page in enumerate(doc, start=1):
+            for bi, b in enumerate(page.get_text("blocks")):
+                if len(b) < 7 or b[6] != 0:
+                    continue
+                text = (b[4] or "").strip()
+                if text:
+                    blocks.append({"id": f"U{pno:04d}{bi:03d}", "page": pno,
+                                   "x0": round(float(b[0]), 1), "y0": round(float(b[1]), 1),
+                                   "x1": round(float(b[2]), 1), "y1": round(float(b[3]), 1),
+                                   "text": text, "type": "text"})
+        doc.close()
+    except Exception:
+        pass
+    return blocks
+
+
+def _blocks_from_pdftotext_layout(pdf_path: Path) -> list:
+    blocks = []
+    try:
+        rc, out, _ = C.run_cmd(["pdftotext", "-layout", str(pdf_path), "-"], timeout=300)
+        if rc != 0:
+            return blocks
+        for pno, page in enumerate(out.split("\f"), start=1):
+            y = 0
+            for line in page.splitlines():
+                if line.strip():
+                    blocks.append({"id": f"U{pno:04d}{y:03d}", "page": pno,
+                                   "x0": 0, "y0": y, "x1": 0, "y1": y + 12,
+                                   "text": line.strip(), "type": "text"})
+                y += 12
+    except Exception:
+        pass
+    return blocks
+
+
+_HEADING_RE = re.compile(
+    r"^\d+(\.\d+)*[\.\)]?\s+\S|"
+    r"^(?:Abstract|Introduction|Background|Methods?|Materials?|Results?|"
+    r"Discussion|Conclusion|Conclusions|References?|Acknowledgments?|"
+    r"Appendix|Supplementary|Related Works?|"
+    r"摘要|引言|方法|结果|讨论|结论|参考文献|致谢|附录)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_heading(text: str) -> bool:
+    t = text.strip()
+    return bool(_HEADING_RE.match(t)) and len(t) <= 80
+
+
+def build_segments(blocks: list) -> list:
+    """Segments with stable id + page + paragraph index + section."""
+    segments = []
+    cur_section = "Front matter"
+    para_counter = 1  # global paragraph index (stable)
+    for b in blocks:
+        if _is_heading(b["text"]):
+            cur_section = b["text"].strip()
+            continue
+        segments.append({
+            "id": f"seg-{para_counter:04d}", "page": b["page"], "para": para_counter,
+            "section": cur_section, "text": b["text"],
+        })
+        para_counter += 1
+    return segments
+
+
+def _extract_meta(blocks: list, case: dict) -> dict:
+    """Best-effort publication metadata; unknown -> null, never fabricate."""
+    meta = {"title": None, "authors": [], "year": None, "venue": None, "doi": None, "url": None}
+    page1 = [b for b in blocks if b["page"] == 1 and b["text"].strip()]
+    page1.sort(key=lambda b: (b["y0"], b["x0"]))
+    # title: first block with >= 3 words
+    for b in page1:
+        t = b["text"].strip()
+        if len(t.split()) >= 3 and len(t) < 300:
+            meta["title"] = t
+            break
+    # year: first 4-digit year on page 1
+    for b in page1:
+        m = re.search(r"\b(19|20)\d{2}\b", b["text"])
+        if m:
+            meta["year"] = int(m.group(0))
+            break
+    # merge metadata provided in case.json (authoritative when present)
+    if isinstance(case, dict):
+        for k, v in (("title", "title"), ("doi", "doi"), ("url", "url"), ("year", "year"), ("venue", "venue")):
+            if isinstance(case.get(k), (str, int)) and case.get(k) not in (None, ""):
+                meta[v] = case.get(k)
+        if isinstance(case.get("authors"), list):
+            meta["authors"] = case["authors"]
+    return meta
+
+
+def _find_material(in_dir: Path):
+    disc = C.discover_inputs(in_dir)
+    if disc["pdfs"]:
+        return "pdf", in_dir / disc["pdfs"][0], ""
+    for rel in disc["files"]:
+        p = in_dir / rel
+        low = p.name.lower()
+        if low.endswith((".txt", ".md", ".markdown")):
+            return "text", p, C.read_text(p)
+        if low.endswith((".html", ".htm")):
+            return "text", p, re.sub(r"<[^>]+>", " ", C.read_text(p))
+    for rel in disc["case_json"]:
+        case = C.read_json(in_dir / rel, {})
+        body = _find_embedded(case)
+        if body:
+            return "embedded", in_dir / rel, body
+    return "none", None, ""
+
+
+def _find_embedded(node, depth=0):
+    if depth > 6:
+        return ""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, dict):
+        for k in ("text", "body", "content", "fulltext", "full_text", "abstract"):
+            v = node.get(k)
+            if isinstance(v, str) and len(v) > 80:
+                return v
+        for v in node.values():
+            r = _find_embedded(v, depth + 1)
+            if r:
+                return r
+    elif isinstance(node, list):
+        for it in node:
+            r = _find_embedded(it, depth + 1)
+            if r:
+                return r
+    return ""
+
+
+def _segments_from_text(text: str) -> list:
+    """Split text/markdown/embedded body into segments, tracking markdown/heading sections.
+
+    Unlike the old version this also skips heading-only lines and records the current
+    section, so locator.section stays meaningful for non-PDF inputs too.
+    """
+    paras = re.split(r"\n\s*\n", text)
+    segments = []
+    cur_section = "Front matter"
+    para_counter = 1
+    for p in paras:
+        p = p.strip()
+        if not p:
+            continue
+        if _is_heading(p):
+            cur_section = p
+            continue
+        segments.append({"id": f"seg-{para_counter:04d}", "page": 1, "para": para_counter,
+                         "section": cur_section, "text": p[:2000]})
+        para_counter += 1
+    return segments
+
+
+def _read_case(in_dir: Path) -> dict:
+    """Read case.json wherever it lives under the input dir."""
+    direct = in_dir / "case.json"
+    if direct.exists():
+        return C.read_json(direct, {})
+    disc = C.discover_inputs(in_dir)
+    for rel in disc["case_json"]:
+        return C.read_json(in_dir / rel, {})
+    return {}
+
+
+# ---------------------------------------------------------------------------
+# extract / schema
+# ---------------------------------------------------------------------------
+
+def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
+    started = time.time()
+    kind, path, text = _find_material(in_dir)
+    meta = {"kind": kind, "file": str(path) if path else "", "pages": 0, "text_layer": None}
+    blocks, segments = [], []
+    if kind == "pdf":
+        meta["pages"] = _page_count(path)
+        meta["text_layer"] = _text_layer_present(path)
+        fitz = _try_import_fitz()
+        blocks = _blocks_from_fitz(path, fitz) if fitz else _blocks_from_pdftotext_layout(path)
+        if not blocks:
+            blocks = _blocks_from_pdftotext_layout(path)
+        segments = build_segments(blocks)
+    elif kind in ("text", "embedded"):
+        meta["text_layer"] = True
+        segments = _segments_from_text(text)
+        meta["pages"] = max((s["page"] for s in segments), default=1)
+    else:
+        C.record_error(result, "no readable material (no PDF/TXT/DOCX/HTML or embedded body)", "extract.material")
+        result["status"] = "failed"
+        result["summary"] = "No readable input material discovered."
+        C.write_result(result)
+        return {"meta": meta, "segments": [], "full_text": ""}
+
+    case = _read_case(in_dir)
+    pub = _extract_meta(blocks, case)
+    pub["pages"] = meta["pages"]
+
+    wk_dir.mkdir(parents=True, exist_ok=True)
+    C.write_json(wk_dir / "segments.json", {"meta": meta, "segments": segments})
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # publication.json: identifiers/version only; paper metadata lives in provenance.json
+    C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
+                                                "version": "1.0.0",
+                                                "license": "MIT", "generated_at": C._now(),
+                                                "schema_version": "nanopub/v1"})
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.0.0",
+                                         "date": C._now(), "source_file": meta["file"]}}
+    C.write_json(out_dir / "provenance.json", prov)
+    full_text = "\n".join(s["text"] for s in segments)
+    try:
+        (out_dir / "extracted_text.md").write_text(full_text, encoding="utf-8")
+    except Exception:
+        pass
+
+    result.setdefault("sources", []).append({
+        "id": f"S{len(result['sources']) + 1}", "file": meta["file"], "kind": kind,
+        "pages": meta["pages"], "readable": bool(segments), "text_layer": meta["text_layer"],
+    })
+    result["runtime"]["elapsed_seconds"] = round(time.time() - started, 1)
+    if not segments:
+        C.record_error(result, "material discovered but no segments built", "extract.segment")
+    if kind == "pdf" and meta["text_layer"] is False:
+        C.record_degradation(result, "PDF has no text layer; OCR required", "extract")
+    return {"meta": meta, "segments": segments, "full_text": full_text}
+
+
+def cmd_schema(skill_root: Path) -> None:
+    schema = C.read_json(skill_root / "resources" / "schema.json", {})
+    predicates = C.read_json(skill_root / "resources" / "predicates.json", {})
+    print(json.dumps({"schema": schema, "predicates": list(predicates.get("predicates", {}).keys())},
+                     ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# check
+# ---------------------------------------------------------------------------
+
+def _load_assertions(wk_dir: Path) -> dict:
+    data = C.read_json(wk_dir / "assertions.json", {})
+    if isinstance(data, dict) and data.get("assertions"):
+        return data
+    merged = {"assertions": [], "evidence": []}
+    for p in sorted(wk_dir.glob("part_*.json")):
+        d = C.read_json(p, {})
+        if not isinstance(d, dict):
+            continue
+        if isinstance(d.get("assertions"), list):
+            merged["assertions"].extend(d["assertions"])
+        if isinstance(d.get("evidence"), list):
+            merged["evidence"].extend(d["evidence"])
+    return merged
+
+
+def _dedup_check(assertions: list) -> dict:
+    """Report duplicate subject+predicate+object (normalised)."""
+    seen = {}
+    dups = []
+    for a in assertions:
+        key = C.normalize_quote(f"{a.get('subject','')}|{a.get('predicate','')}|{a.get('object','')}")
+        if key and key in seen:
+            dups.append([seen[key], a.get("id")])
+        elif key:
+            seen[key] = a.get("id")
+    return {"duplicate_groups": dups, "duplicate_count": len(dups)}
+
+
+# Warnings are non-fatal quality signals (e.g. quote not minimal/sufficient).
+_QUOTE_STOP = {
+    "the", "a", "an", "of", "and", "or", "is", "are", "was", "were", "be", "been",
+    "for", "with", "on", "in", "to", "by", "using", "uses", "used", "use", "as",
+    "that", "this", "these", "those", "it", "its", "we", "they", "our", "their",
+    "method", "model", "proposed", "based", "from", "at", "into", "between",
+}
+
+
+def _key_tokens(text: str) -> list:
+    s = C.normalize_quote(text or "")
+    toks = re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", s)
+    out = []
+    for t in toks:
+        if len(t) <= 1 or t.lower() in _QUOTE_STOP:
+            continue
+        out.append(t.lower())
+    return out
+
+
+def _quote_support_missing(assertion: dict, qn: str) -> bool:
+    """启发式判断 quote 是否缺少支撑断言的关键 token（仅作 warning，不判 fail）。
+
+    规则保守：只有「subject 与 object 的关键 token 一个都没出现在 quote 中」，
+    或「只有 subject 关键 token 且一个都没出现」时才提示，避免误伤 paraphrase。
+    """
+    s_toks = _key_tokens(assertion.get("subject", ""))
+    o_toks = _key_tokens(assertion.get("object", ""))
+    ql = (qn or "").lower()
+    s_hit = any(t in ql for t in s_toks)
+    o_hit = any(t in ql for t in o_toks)
+    if s_toks and o_toks and not s_hit and not o_hit:
+        return True
+    if s_toks and not o_toks and not s_hit:
+        return True
+    return False
+
+
+def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set, max_page: int):
+    """Return (checks, warnings). Each check: {id, kind, pass, problems}."""
+    ev_ids = {e.get("id") for e in evidence if isinstance(e, dict)}
+    ev_quote_ok = {}
+    ev_quote_norm = {}
+    for e in evidence:
+        if not isinstance(e, dict):
+            continue
+        q = C.normalize_quote(e.get("quote", ""))
+        ev_quote_ok[e.get("id")] = bool(q) and q in full_text
+        ev_quote_norm[e.get("id")] = q
+    checks = []
+    warnings = []
+    seen = set()
+    warned_support = set()
+
+    for a in assertions:
+        if not isinstance(a, dict):
+            continue
+        aid = a.get("id")
+        problems = []
+        for f in ("id", "subject", "predicate", "object", "evidence_ids", "locator"):
+            if not a.get(f):
+                problems.append(f"missing_{f}")
+        if aid is not None:
+            if aid in seen:
+                problems.append("duplicate_id")
+            seen.add(aid)
+        pred = a.get("predicate", "")
+        if pred and pred not in vocab:
+            problems.append(f"unmapped_predicate={pred}")
+        conf = a.get("confidence")
+        if conf and conf not in ("high", "medium", "low"):
+            problems.append(f"bad_confidence={conf}")
+        basis = a.get("confidence_basis")
+        if basis and basis not in ("direct_evidence", "indirect_inference"):
+            problems.append(f"bad_confidence_basis={basis}")
+        # confidence/basis consistency (rubric: indirect_inference cannot be high)
+        if conf == "high" and basis == "indirect_inference":
+            problems.append("confidence_basis_inconsistent")
+        if basis == "indirect_inference" and conf not in ("low", None):
+            problems.append("confidence_basis_inconsistent")
+        eids = a.get("evidence_ids") or []
+        if not isinstance(eids, list) or not eids:
+            problems.append("no_evidence")
+        else:
+            for eid in eids:
+                if eid not in ev_ids:
+                    problems.append(f"unresolved_evidence={eid}")
+                elif not ev_quote_ok.get(eid):
+                    problems.append(f"bad_quote={eid}")
+                # quote 充分性启发式：关键 token 覆盖不足 → 非致命 warning
+                if eid not in warned_support and _quote_support_missing(a, ev_quote_norm.get(eid, "")):
+                    warnings.append({
+                        "id": eid, "problem": "quote_may_not_support",
+                        "hint": "quote 未覆盖 subject/object 关键 token，请确认该片段能独立支撑断言",
+                    })
+                    warned_support.add(eid)
+        loc = a.get("locator") or {}
+        pg = loc.get("page")
+        if isinstance(pg, int) and (pg < 1 or pg > max_page):
+            problems.append(f"wrong_page={pg}")
+        if not loc.get("paragraph"):
+            problems.append("missing_paragraph")
+        checks.append({"id": aid, "kind": "assertion", "pass": not problems, "problems": problems})
+
+    for e in evidence:
+        if not isinstance(e, dict):
+            continue
+        eid = e.get("id")
+        problems = []
+        for f in ("id", "quote", "locator"):
+            if not e.get(f):
+                problems.append(f"missing_{f}")
+        if eid and not ev_quote_ok.get(eid):
+            problems.append(f"bad_quote={eid}")
+        qn = C.normalize_quote(e.get("quote", ""))
+        if qn:
+            if len(qn) < 8:
+                warnings.append({"id": eid, "problem": "quote_too_short", "hint": "可能不足以支撑该断言，请用能独立支撑断言的最小原文片段"})
+            elif len(qn) > 400:
+                warnings.append({"id": eid, "problem": "quote_too_long", "hint": "疑似非最小充分片段，请收缩到支撑该断言的最小原文范围"})
+        loc = e.get("locator") or {}
+        pg = loc.get("page")
+        if isinstance(pg, int) and (pg < 1 or pg > max_page):
+            problems.append(f"wrong_page={pg}")
+        if not loc.get("paragraph"):
+            problems.append("missing_paragraph")
+        checks.append({"id": eid, "kind": "evidence", "pass": not problems, "problems": problems})
+
+    return checks, warnings
+
+
+def _contract_checks(checks: list) -> list:
+    """Transform internal {id,kind,pass,problems} into result_schema-compliant check items."""
+    out = []
+    for c in checks:
+        out.append({
+            "id": c.get("id"),
+            "name": c.get("kind", "assertion"),
+            "checked": 1,
+            "passed": 1 if c["pass"] else 0,
+            "failed": 0 if c["pass"] else 1,
+            "problems": c.get("problems", []),
+        })
+    return out
+
+
+def _coverage_of(assertions: list, evidence: list, checks: list, provenance: dict, publication: dict) -> dict:
+    n_fail = sum(1 for c in checks if not c["pass"])
+    required = [
+        ("assertions_present", len(assertions) >= 1),
+        ("fields_subject_predicate_object", all(a.get("subject") and a.get("predicate") and a.get("object")
+                                                for a in assertions if isinstance(a, dict))),
+        ("every_assertion_has_evidence", all(a.get("evidence_ids") for a in assertions if isinstance(a, dict))),
+        ("quotes_verbatim", all(c["pass"] for c in checks if c.get("kind") == "evidence")),
+        ("provenance_present", bool(provenance)),
+        ("publication_present", bool(publication)),
+    ]
+    done = sum(1 for _, ok in required if ok)
+    missing = [name for name, ok in required if not ok]
+    return {
+        "required": len(required),
+        "done": done,
+        "rate": round(done / len(required), 3) if required else 0.0,
+        "missing": missing,
+        "notes": f"{len(assertions)} 断言 / {len(evidence)} 证据；结构校验 fail {n_fail}。",
+    }
+
+
+def _run_check(wk_dir: Path, skill_root: Path) -> dict:
+    """Shared check logic (used by check/finalize/demo). Returns verification dict."""
+    segments_data = C.read_json(wk_dir / "segments.json", {})
+    segments = segments_data.get("segments", [])
+    full_text = C.normalize_quote("\n".join(s["text"] for s in segments))
+    max_page = max((s["page"] for s in segments), default=1)
+
+    predicates = C.read_json(skill_root / "resources" / "predicates.json", {})
+    vocab = set(predicates.get("predicates", {}).keys())
+
+    data = _load_assertions(wk_dir)
+    assertions = data.get("assertions", [])
+    evidence = data.get("evidence", [])
+    checks, warnings = _validate_objects(assertions, evidence, full_text, vocab, max_page)
+    fail_count = sum(1 for c in checks if not c["pass"])
+    dedup = _dedup_check(assertions)
+    verification = {
+        "checks": checks,
+        "warnings": warnings,
+        "assertion_count": len(assertions),
+        "evidence_count": len(evidence),
+        "fail_count": fail_count,
+        "warn_count": len(warnings),
+        "issues": [p for c in checks for p in c.get("problems", [])][:40],
+        "dedup_check": dedup,
+    }
+    C.write_json(wk_dir / "verification.json", verification)
+    return verification
+
+
+def cmd_check(wk_dir: Path, skill_root: Path, result: dict) -> dict:
+    verification = _run_check(wk_dir, skill_root)
+    checks = verification["checks"]
+    result["verification"] = {
+        "checks": _contract_checks(checks),
+        "fail_count": verification["fail_count"],
+        "warn_count": verification["warn_count"],
+        "warnings": verification["warnings"],
+    }
+    result["coverage"] = _coverage_of(
+        _load_assertions(wk_dir).get("assertions", []),
+        _load_assertions(wk_dir).get("evidence", []),
+        checks,
+        C.read_json(C.output_dir() / "provenance.json", {}),
+        C.read_json(C.output_dir() / "publication.json", {}),
+    )
+    C.write_result(result)
+    print(json.dumps({"assertions": verification["assertion_count"],
+                      "evidence": verification["evidence_count"],
+                      "fail_count": verification["fail_count"],
+                      "warn_count": verification["warn_count"],
+                      "issues": verification["issues"][:20]}, ensure_ascii=False))
+    return verification
+
+
+# ---------------------------------------------------------------------------
+# selftest / demo
+# ---------------------------------------------------------------------------
+
+def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
+    full_text = C.normalize_quote("some text in the paper")
+    vocab = set(C.read_json(skill_root / "resources" / "predicates.json", {}).get("predicates", {}).keys())
+    max_page = 1
+    cases = [
+        ("duplicate_id", [{"id": "np-0001", "subject": "M", "predicate": "proposes", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}},
+                          {"id": "np-0001", "subject": "M", "predicate": "proposes", "object": "y", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}],
+         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 1}}], "duplicate_id"),
+        ("missing_field", [{"id": "np-0002", "subject": "M", "predicate": "proposes", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}],
+         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 1}}], "missing_object"),
+        ("unmapped_predicate", [{"id": "np-0003", "subject": "M", "predicate": "invented_verb", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}],
+         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 1}}], "unmapped_predicate"),
+        ("bad_quote", [{"id": "np-0004", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}],
+         [{"id": "ev-0001", "quote": "this sentence is not in the paper", "locator": {"page": 1}}], "bad_quote"),
+        ("missing_locator", [{"id": "np-0005", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-0001"]}],
+         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 1}}], "missing_locator"),
+        ("wrong_page", [{"id": "np-0006", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 9999}}],
+         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 9999}}], "wrong_page"),
+        ("unresolved_evidence", [{"id": "np-0007", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-9999"], "locator": {"page": 1}}],
+         [], "unresolved_evidence"),
+    ]
+    caught, missed = [], []
+    for name, assertions, evidence, _expect in cases:
+        checks, _w = _validate_objects(assertions, evidence, full_text, vocab, max_page)
+        failing = [c for c in checks if not c["pass"]]
+        (caught if failing else missed).append(name)
+
+    print(json.dumps({
+        "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
+    }, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# finalize
+# ---------------------------------------------------------------------------
+
+_ASSERTION_FIELD_REASONS = {
+    "missing_id": ("assertion.id", "断言 id 缺失"),
+    "missing_subject": ("assertion.subject", "断言主体缺失"),
+    "missing_predicate": ("assertion.predicate", "断言关系缺失"),
+    "missing_object": ("assertion.object", "断言对象缺失"),
+    "missing_evidence_ids": ("assertion.evidence_ids", "断言未绑定证据"),
+    "missing_locator": ("assertion.locator", "断言位置缺失"),
+    "missing_paragraph": ("assertion.locator.paragraph", "断言段落号缺失"),
+}
+_EVIDENCE_FIELD_REASONS = {
+    "missing_id": ("evidence.id", "证据 id 缺失"),
+    "missing_quote": ("evidence.quote", "证据引文缺失"),
+    "missing_locator": ("evidence.locator", "证据位置缺失"),
+    "missing_paragraph": ("evidence.locator.paragraph", "证据段落号缺失"),
+}
+
+
+def _missing_information(assertions: list, evidence: list, verification: dict,
+                         provenance: dict, publication: dict, segments_count: int) -> list:
+    """列出哪些必填字段为空/缺失 + 为什么（空字段不静默丢弃）。"""
+    missing = []
+    checks = verification.get("checks", [])
+    if segments_count == 0:
+        missing.append({"field": "input_material", "reason": "材料缺失或解析失败，未得到任何段落",
+                        "detail": "0 segments"})
+    if not assertions:
+        missing.append({"field": "assertions", "reason": "未产出任何断言（未抽取/未写 part 草稿或全部无效）"})
+    seen = set()
+    for c in checks:
+        if not c.get("pass"):
+            for p in c.get("problems", []):
+                reasons = _ASSERTION_FIELD_REASONS if c.get("kind") == "assertion" else _EVIDENCE_FIELD_REASONS
+                if p in reasons and p not in seen:
+                    seen.add(p)
+                    missing.append({"field": reasons[p][0], "reason": reasons[p][1],
+                                    "detail": f"{c.get('kind')} id={c.get('id')}"})
+    if not provenance or not provenance.get("paper"):
+        missing.append({"field": "provenance.paper", "reason": "来源元数据缺失",
+                        "detail": "provenance.json 不存在或 paper 对象为空"})
+    if not publication or not publication.get("id"):
+        missing.append({"field": "publication.id", "reason": "标识符/版本缺失",
+                        "detail": "publication.json 不存在或 id 为空"})
+    return missing
+
+
+def _decide_status(verification: dict, coverage: dict, missing: list) -> str:
+    """status 由实际字段值算出，而非「无报错即 ok」。
+
+    ok      = 断言 ≥ 5 且结构校验 fail 0 且覆盖率全部满足 且 无必填字段缺失
+    partial = 有至少 1 条断言但不满足 ok（字段缺失/校验失败/覆盖率缺口）
+    failed  = 无有效断言（未解析/未产出答案）
+    """
+    n = verification.get("assertion_count", 0)
+    fail = verification.get("fail_count", 0)
+    if n == 0:
+        return "failed"
+    if n >= 5 and fail == 0 and coverage.get("done", 0) == coverage.get("required", 0) and not missing:
+        return "ok"
+    return "partial"
+
+
+def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> None:
+    data = _load_assertions(wk_dir)
+    verification = C.read_json(wk_dir / "verification.json", {})
+    # Recompute if absent or stale (agent may skip check).
+    if not verification or verification.get("assertion_count") != len(data.get("assertions", [])):
+        verification = _run_check(wk_dir, skill_root)
+    provenance = C.read_json(out_dir / "provenance.json", {})
+    publication = C.read_json(out_dir / "publication.json", {})
+    coverage = _coverage_of(
+        data.get("assertions", []), data.get("evidence", []), verification.get("checks", []),
+        provenance, publication,
+    )
+    segments_data = C.read_json(wk_dir / "segments.json", {})
+    segments_count = len(segments_data.get("segments", [])) if isinstance(segments_data, dict) else 0
+    missing = _missing_information(
+        data.get("assertions", []), data.get("evidence", []), verification,
+        provenance, publication, segments_count,
+    )
+    status = _decide_status(verification, coverage, missing)
+
+    # normalize assertions for output (drop empty conditions -> "")
+    assertions = []
+    for a in data.get("assertions", []):
+        if isinstance(a, dict):
+            a = dict(a)
+            a.setdefault("conditions", "")
+            assertions.append(a)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    C.write_json(out_dir / "assertions.json", {"assertions": assertions, "evidence": data.get("evidence", [])})
+
+    primary = {
+        "assertions": assertions,
+        "evidence": data.get("evidence", []),
+        "provenance": provenance,
+        "publication": publication,
+        "coverage": coverage,
+    }
+
+    # result.evidence: contract-compliant items {id, claim, quote, locator(string), kind, verified}
+    evidence_out = []
+    ev_ok = {c["id"]: c["pass"] for c in verification.get("checks", []) if c.get("kind") == "evidence"}
+    for e in data.get("evidence", []):
+        if not isinstance(e, dict):
+            continue
+        loc = e.get("locator") or {}
+        locator_str = f"page {loc.get('page', '?')}, paragraph {loc.get('paragraph', '?')}"
+        evidence_out.append({
+            "id": e.get("id"),
+            "claim": f"证据 {e.get('id')}",
+            "quote": (e.get("quote") or "")[:200],
+            "locator": locator_str,
+            "kind": "direct" if e.get("type") != "indirect" else "derived",
+            "verified": bool(ev_ok.get(e.get("id"), False)),
+        })
+
+    case = _read_case(C.input_dir())
+    result["case_id"] = C.find_case_id(case) if case else "unknown"
+    contract = C.find_output_contract(case)
+    result["output_contract"] = contract if contract else result.get("output_contract", {})
+    result["status"] = status
+    result["missing_information"] = missing
+    result["summary"] = (
+        f"Nanopublication：{verification.get('assertion_count', len(assertions))} 条断言，"
+        f"{verification.get('evidence_count', len(data.get('evidence', [])))} 条证据，"
+        f"结构校验 fail {verification.get('fail_count', 0)}，覆盖率 {coverage['done']}/{coverage['required']}，"
+        f"缺必填字段 {len(missing)} 项。"
+    )
+    artifacts = []
+    for rel, desc in (("assertions.json", "三段式断言+证据"), ("provenance.json", "来源元数据"),
+                      ("publication.json", "标识符/版本"), ("extracted_text.md", "抽取正文")):
+        if (out_dir / rel).exists():
+            artifacts.append({"path": f"outputs/{rel}", "kind": "output", "description": desc})
+    result["artifacts"] = artifacts
+    result["primary_result"] = primary
+    result["evidence"] = evidence_out
+    result["coverage"] = coverage
+    result["verification"] = {
+        "checks": _contract_checks(verification.get("checks", [])),
+        "fail_count": verification.get("fail_count", 0),
+        "warn_count": verification.get("warn_count", 0),
+        "warnings": verification.get("warnings", []),
+    }
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.0.0"}
+    # dedup decisions become a change record (id stability is preserved by _dedup_check).
+    dedup = verification.get("dedup_check") or {}
+    if dedup.get("duplicate_count"):
+        result.setdefault("changes", []).append({
+            "where": "dedup", "message": f"检测到 {dedup['duplicate_count']} 组重复断言（subject+predicate+object）",
+            "groups": dedup.get("duplicate_groups", []),
+        })
+    if status == "partial":
+        result.setdefault("uncertainty", []).append("存在结构校验失败项或覆盖率缺口，详见 verification/coverage。")
+    if status == "failed":
+        result.setdefault("pending_human", []).append("无有效断言，需人工确认材料与抽取执行是否正常。")
+    C.write_result(result)
+    print(json.dumps({"status": status, "assertions": len(assertions),
+                      "evidence": len(data.get("evidence", [])),
+                      "fail_count": verification.get("fail_count", 0),
+                      "coverage": coverage}, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    valid = ("extract", "schema", "check", "selftest", "finalize")
+    if not args or args[0] not in valid:
+        print(__doc__)
+        return 0
+    cmd = args[0]
+    C.ensure_dirs()
+    in_dir, wk_dir, out_dir = C.input_dir(), C.work_dir(), C.output_dir()
+    skill_root = C.skill_root()
+    result = C.load_result()
+    t0 = time.time()
+
+    if cmd == "schema":
+        cmd_schema(skill_root)
+        return 0
+    if cmd == "selftest":
+        cmd_selftest(skill_root, wk_dir, result)
+        return 0
+    if cmd == "extract":
+        result["status"] = "partial"
+        result["summary"] = "Extracting paragraphs and publication metadata."
+        C.write_result(result)
+        ext = cmd_extract(in_dir, wk_dir, out_dir, result)
+        result["summary"] = f"Extracted {len(ext['segments'])} paragraphs from {ext['meta']['kind']} material."
+        result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
+        C.write_result(result)
+        print(json.dumps({"status": result["status"], "segments": len(ext["segments"]),
+                          "kind": ext["meta"]["kind"]}, ensure_ascii=False))
+        return 0
+    if cmd == "check":
+        cmd_check(wk_dir, skill_root, result)
+        return 0
+    if cmd == "finalize":
+        cmd_finalize(wk_dir, out_dir, skill_root, result)
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        try:
+            C.ensure_dirs()
+            r = C.load_result()
+            C.record_error(r, f"{type(exc).__name__}: {exc}", "nanopub.crash")
+            if r.get("status") in (None, "partial"):
+                r["status"] = "failed"
+            C.write_result(r)
+        except Exception:
+            pass
+        print(json.dumps({"status": "error", "error": f"{type(exc).__name__}: {exc}"}))
+        sys.exit(0)

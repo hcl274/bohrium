@@ -1,0 +1,12 @@
+{
+  "_note": "负例夹具：check 应能捕获这些结构错误。selftest 子命令逐条验证。",
+  "fixtures": [
+    {"name": "duplicate_id", "assertion": {"id": "np-0001", "subject": "M", "predicate": "proposes", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}, "expect": "duplicate id"},
+    {"name": "missing_required_field", "assertion": {"id": "np-0002", "subject": "M", "predicate": "proposes", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}, "expect": "missing field object"},
+    {"name": "unmapped_predicate", "assertion": {"id": "np-0003", "subject": "M", "predicate": "invented_verb", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}, "expect": "predicate not in vocabulary"},
+    {"name": "bad_quote", "evidence": {"id": "ev-0001", "quote": "this sentence is not in the paper", "locator": {"page": 1}}, "expect": "quote not verbatim"},
+    {"name": "missing_locator", "assertion": {"id": "np-0004", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-0001"]}, "expect": "missing locator"},
+    {"name": "wrong_page", "evidence": {"id": "ev-0002", "quote": "some text", "locator": {"page": 9999}}, "expect": "locator page out of range"},
+    {"name": "unresolved_evidence", "assertion": {"id": "np-0005", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-9999"], "locator": {"page": 1}}, "expect": "evidence_id unresolved"}
+  ]
+}

@@ -1,0 +1,54 @@
+# academic-language-polish
+
+对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。
+
+## 解决什么问题
+
+基础 Agent 润色的失败模式，本 Skill 用脚本固定：
+
+1. 整段重写导致限定词消失/加强 → 限定强度守恒检查（`可能`↔`会`、`may`↔`will` **双向**，中英文都查）。
+2. 顺手改数字/单位/引用/图表/公式 → 保护 span 逐字校验，被改即 fail 并由 `repair` 回退原文。
+3. 术语跨章节漂移 → 术语表 + `status=locked` 全篇回扫 + 缩写首次出现检查。
+4. 无修改记录或缺理由 → `changes.csv` 五要素强制，且原文/改文必须可回溯到对应文本。
+5. 纯问答误触发改写 → SKILL.md 写清触发边界与不适用场景。
+6. 过度同义替换偏移含义 → 最小编辑原则 + 保护 span + 否定范围保持。
+
+## 方法
+
+保护 span 检测 + 限定强度守恒（双向）+ 否定范围保持 + 术语表回扫 + 修改记录五要素 + 确定性回退（repair）+ 负路径测试。单脚本多子命令（`prepare / verify / repair / selftest / finalize`）。
+
+## 依赖
+
+纯 Python 标准库，无第三方依赖。
+
+## 输入 / 输出
+
+- 输入：`/input/`（原稿 `.md/.txt/.tex` 或 `case.json` 内嵌正文、术语表、风格约束、`case.json`、`task.md`）
+- 输出：`/app/output/`
+  - `polished.md` 改后全文（可继续编辑）
+  - `changes.csv` 位置/原文/改文/类型/理由
+  - `before_after.md` 原文—改文逐条对照
+  - `result.json` 17 字段结构化结果（含 edits/protected_spans/term_table/missing_information）
+
+## 调用步骤
+
+```bash
+python3 scripts/polish.py prepare     # 切段/切句 + 识别保护 span
+# 逐句润色，写 work/polished.json + work/changes.json
+python3 scripts/polish.py verify      # 保护 span + 限定双向 + 否定 + 术语 + 五要素
+python3 scripts/polish.py repair      # 保护/限定/否定被改的句子级回退原文（无法逐句映射才整段回退）
+python3 scripts/polish.py finalize    # 组装 polished.md + changes.csv + before_after.md + result.json
+python3 scripts/polish.py selftest    # 负路径测试
+```
+
+## 限制与失败处理
+
+- 数字、单位、引用编号、公式、图表指向逐字不变，动了即 fail 并可由 repair 回退。
+- 限定强度守恒（加强/削弱都查），否定范围保持。
+- `status=locked` 术语缺失会判 fail；术语表冲突以第一条为准并写入 uncertainty。
+- 原稿缺失：写 degradation 且 `status=failed`；`task.md`/`README` 不会被当作原稿。
+- 纯内容问答不触发改写。
+
+## 示例
+
+见 `examples/example_result.json`（示意输出，仅说明接口，非正式案例结果）。

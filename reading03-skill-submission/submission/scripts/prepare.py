@@ -19,6 +19,7 @@
   python3 prepare.py inventory    # 列出输入与可读状态
   python3 prepare.py prepare      # 解析 + 切段 + 术语候选
   python3 prepare.py run          # inventory + prepare + 写 partial result
+  python3 prepare.py selftest     # 端到端正例 + 空输入负例回归
 """
 
 from __future__ import annotations
@@ -443,7 +444,8 @@ def _find_embedded_text(node, depth=0):
     if depth > 6:
         return ""
     if isinstance(node, str):
-        return node
+        # 只有像正文的长字符串才当作内嵌材料；短标识（如 case_id）不算。
+        return node if len(node.strip()) > 80 else ""
     if isinstance(node, dict):
         for key in ("text", "body", "content", "fulltext", "full_text", "abstract"):
             v = node.get(key)
@@ -462,15 +464,37 @@ def _find_embedded_text(node, depth=0):
 
 
 def _segments_from_text(text: str, page: int = 1) -> list:
-    """Fallback for TXT/DOCX/HTML/embedded body: split by blank lines."""
+    """Fallback for TXT/DOCX/HTML/embedded body: split by blank lines.
+
+    与 PDF 路径保持一致地做语义分类（标题/图注/公式/参考文献/正文），
+    避免把图注、参考文献条目误当作普通正文翻译。
+    """
     paras = re.split(r"\n\s*\n", text)
     segments = []
-    for i, p in enumerate(paras, start=1):
+    in_refs = False
+    seq = 0
+    for p in paras:
         p = p.strip()
         if not p:
             continue
-        segments.append({"id": f"S{page:04d}-{i:03d}", "page": page, "col": 0,
-                         "type": "text", "text": p[:2000], "src_chars": len(p[:2000])})
+        seq += 1
+        seg_type = "text"
+        if _CAPTION_RE.match(p):
+            seg_type = "caption"
+        elif _HEADING_RE.match(p) and len(p) <= 80:
+            seg_type = "heading"
+        elif re.match(r"^(References?|参考文献)\b", p, re.IGNORECASE):
+            seg_type = "heading"
+            in_refs = True
+        elif _REF_MARKER_RE.match(p) or in_refs:
+            seg_type = "ref"
+        elif p.count("=") >= 1 and len(p) < 160 and _FORMULA_HINT_RE.search(p):
+            seg_type = "formula"
+        # 不截断段落：长段落按句子切分会导致段号与原文不对应，直接保留全文，
+        # 由下游翻译/核验按真实段落处理（避免 2000 字截断造成漏译）。
+        body = p
+        segments.append({"id": f"S{page:04d}-{seq:03d}", "page": page, "col": 0,
+                         "type": seg_type, "text": body, "src_chars": len(body)})
     return segments
 
 
@@ -529,10 +553,118 @@ def prepare(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     return prepared
 
 
+def cmd_selftest() -> dict:
+    """端到端回归：正例走完整流程；负例（缺必填译文 / 空输入）仍产出合法 result.json。
+
+    负例 missing_translation 验证：必填字段（某段译文）缺失时 status 从 ok 降级为
+    partial，且 missing_information 列出缺口。在系统临时目录内运行，不触碰
+    /input、/app/work、/app/output。
+    """
+    import tempfile
+    import os as _os
+
+    base = Path(tempfile.mkdtemp(prefix="r03_selftest_"))
+    env_backup = {k: _os.environ.get(k) for k in (C._ENV_INPUT, C._ENV_WORK, C._ENV_OUTPUT)}
+    results = {}
+    try:
+        # --- 正例：3 段正文，走 prepare -> verify -> finalize ---
+        in_dir = base / "in_pos"; wk = base / "work_pos"; out = base / "out_pos"
+        in_dir.mkdir(parents=True)
+        (in_dir / "case.json").write_text(
+            json.dumps({"case_id": "selftest-pos", "output_contract": {"translation_path": "translation.md"}}),
+            encoding="utf-8")
+        (in_dir / "paper.txt").write_text(
+            "1 Introduction\n\nReading order detection is important for NLP. "
+            "The method achieves 0.97 accuracy in 3 datasets.\n\n"
+            "Methods\n\nWe use 5 mM NaCl and measure at 25 C. See [12] and equation (3).\n",
+            encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir)
+        _os.environ[C._ENV_WORK] = str(wk)
+        _os.environ[C._ENV_OUTPUT] = str(out)
+        main(["run"])
+        # 写模拟译文，覆盖 verify 的机械检查路径（非正式案例结果）。
+        seg = C.read_json(wk / "segments.json", {}).get("segments", [])
+        tr = [{"id": s["id"], "zh": "译文：{}".format(s["text"]),
+               "status": "done", "note": "", "basis": "自检直译，数字与引用标记保留"}
+              for s in seg]
+        C.write_json(wk / "translations.json", {"translations": tr})
+        import verify as V
+        V.main([])
+        import finalize as F
+        F.main([])
+        pos = C.read_json(out / "result.json", {})
+        results["positive"] = {
+            "status": pos.get("status"),
+            "fields": len([k for k in C._RESULT_FIELDS if k in pos]),
+            "artifacts_exist": all((out / a["path"].split("/", 1)[-1]).exists() for a in pos.get("artifacts", [])),
+        }
+
+        # --- 负例：必填字段缺失（漏译最后一段）→ status 应降级为 partial ---
+        in_dir1 = base / "in_miss"; wk1 = base / "work_miss"; out1 = base / "out_miss"
+        in_dir1.mkdir(parents=True)
+        (in_dir1 / "case.json").write_text(
+            json.dumps({"case_id": "selftest-miss", "output_contract": {"translation_path": "translation.md"}}),
+            encoding="utf-8")
+        (in_dir1 / "paper.txt").write_text(
+            "1 Introduction\n\nReading order detection is important for NLP. "
+            "The method achieves 0.97 accuracy in 3 datasets.\n\n"
+            "Methods\n\nWe use 5 mM NaCl and measure at 25 C. See [12] and equation (3).\n",
+            encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir1)
+        _os.environ[C._ENV_WORK] = str(wk1)
+        _os.environ[C._ENV_OUTPUT] = str(out1)
+        main(["run"])
+        seg1 = C.read_json(wk1 / "segments.json", {}).get("segments", [])
+        tr1 = [{"id": s["id"], "zh": "译文：{}".format(s["text"]),
+                "status": "done", "note": "", "basis": "自检直译，数字与引用标记保留"}
+               for s in seg1[:-1]]  # 故意漏掉最后一段
+        C.write_json(wk1 / "translations.json", {"translations": tr1})
+        import verify as V2
+        V2.main([])
+        import finalize as F2
+        F2.main([])
+        miss = C.read_json(out1 / "result.json", {})
+        miss_info = miss.get("missing_information", [])
+        results["negative_missing_translation"] = {
+            "status": miss.get("status"),
+            "missing_information": len(miss_info),
+            "missing_fields": [m.get("field") for m in miss_info
+                               if m.get("severity") == "required"],
+        }
+
+        # --- 负例：空输入（只有 case.json，无材料）仍产出 17 字段 result.json ---
+        in_dir2 = base / "in_neg"; wk2 = base / "work_neg"; out2 = base / "out_neg"
+        in_dir2.mkdir(parents=True)
+        (in_dir2 / "case.json").write_text(json.dumps({"case_id": "selftest-neg"}), encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir2)
+        _os.environ[C._ENV_WORK] = str(wk2)
+        _os.environ[C._ENV_OUTPUT] = str(out2)
+        main(["run"])
+        F.main([])
+        neg = C.read_json(out2 / "result.json", {})
+        results["negative_empty_input"] = {
+            "status": neg.get("status"),
+            "fields": len([k for k in C._RESULT_FIELDS if k in neg]),
+            "errors": len(neg.get("errors", [])),
+        }
+    finally:
+        for k, v in env_backup.items():
+            if v is None:
+                _os.environ.pop(k, None)
+            else:
+                _os.environ[k] = v
+    print(json.dumps(results, ensure_ascii=False, indent=2))
+    return results
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["inventory", "prepare", "run"])
+    ap.add_argument("command", choices=["inventory", "prepare", "run", "selftest"])
     args = ap.parse_args(argv)
+
+    if args.command == "selftest":
+        cmd_selftest()
+        return 0
 
     C.ensure_dirs()
     in_dir, wk_dir, out_dir = C.input_dir(), C.work_dir(), C.output_dir()

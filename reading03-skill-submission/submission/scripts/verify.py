@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""verify.py — 译文机械核验（数字/单位/引用标记/公式编号/术语一致性）。
+"""verify.py — 译文机械核验（数字/单位/引用标记/公式编号/术语一致性/译法依据）。
 
 读取：
   work/segments.json      原文段落单元
   work/glossary.json      术语表（locked 条目才有约束力）
-  work/translations.json  agent 写的译文 {translations:[{id, zh, status, note}]}
+  work/translations.json  agent 写的译文 {translations:[{id, zh, status, note, basis}]}
 
 产出：
-  work/verification.json  {checks, fail_count, warn_count, failed_segments,
-                           glossary_consistency}
+  work/verification.json  {checks, check_summary, fail_count, warn_count,
+                           failed_segments, glossary_consistency, coverage,
+                           basis_missing}
   output/result.json      更新 verification / coverage
 
 核验只做"机械可判"的项，不评价译文是否通顺：
   S4 数字    — 原文每个数字 token 都出现在译文（防漏译/改数字）
-  S5 单位    — 原文"数字+单位"组合保留
+  S5 单位    — 原文"数字+单位"组合的单位后缀仍出现在译文（缺单位记 warning）
   S6 引用/公式编号 — [N]、(N) 标记保留
-  S7 术语    — locked 术语的目标译名在全篇译文中的一致率
+  S7 术语    — locked 术语的目标译名在同一段译文内出现（逐段映射）
+  S8 译法依据 — 非公式/参考文献段必须有 basis 或存疑标记，否则记 warning
 
 占位符语义（与 SKILL.md 一致）：
   〔待补:…〕未做 / 〔未译:…〕脚本占位 → 计入未完成（fail coverage）
@@ -39,10 +41,13 @@ _PLACEHOLDER_NOT_DONE = re.compile(r"〔待补:|〔未译:")
 _PLACEHOLDER_UNSURE = re.compile(r"〔存疑:")
 
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
+# 复合单位放前面，避免被单字符单位（如 m、s）提前截断；补裸 C（摄氏）与常见复合单位。
 _UNIT_PATTERN = (
-    r"\b\d+(?:\.\d+)?\s*(?:%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|µg|mol|"
-    r"mM|μM|µm|mL|L|°C|K|Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|"
-    r"V|mV|A|mA|W|kW|N|J|M|G|T|bit|byte|B)\b"
+    r"\b\d+(?:\.\d+)?\s*(?:"
+    r"m/s|km/h|g/L|mg/L|mol/L|kW·h|kWh|W/m2|W/m²|J/kg|N·m|mPa·s|mm/s|cm/s|"
+    r"%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|µg|mol|mM|μM|µm|mL|L|°C|C|K|"
+    r"Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|V|mV|A|mA|W|kW|N|J|M|G|T|bit|byte|B"
+    r")\b"
 )
 _UNIT_RE = re.compile(_UNIT_PATTERN, re.IGNORECASE)
 _CITE_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
@@ -65,23 +70,22 @@ def _formula_num_tokens(text: str) -> list:
     return _FORMULA_NUM_RE.findall(text or "")
 
 
-def check_segment(src: str, zh: str) -> dict:
+def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = False) -> dict:
     """Mechanical checks for one segment. Returns {pass, failures, warnings}."""
     failures, warnings = [], []
     src, zh = src or "", zh or ""
 
-    # not-done placeholder counts as a coverage failure (reported separately)
     nums = _num_tokens(src)
     missing_nums = [n for n in nums if n not in zh]
     if missing_nums:
         failures.append(f"numbers_missing={missing_nums[:5]}")
 
     units = _unit_tokens(src)
-    missing_units = [u for u in units if u.split()[-1] not in zh]
-    # only fail if the numeric part is also missing (unit letter alone is noisy)
-    missing_units = [u for u in units if not any(ch.isdigit() for ch in zh.split(u.split()[-1])[0])]
-    if missing_units:
-        warnings.append(f"units_unverified={missing_units[:5]}")
+    for u in units:
+        suffix = u.split()[-1]
+        # Numbers are checked globally above; here only flag a dropped unit suffix.
+        if suffix.lower() not in zh.lower():
+            warnings.append(f"unit_unverified={u}")
 
     cites = _cite_tokens(src)
     missing_cites = [c for c in cites if c not in zh]
@@ -93,6 +97,10 @@ def check_segment(src: str, zh: str) -> dict:
     if missing_fnum:
         failures.append(f"formula_numbers_missing={missing_fnum[:5]}")
 
+    # 可核验性：非公式/参考文献的段落必须写"译法依据"，否则无法复核译法。
+    if seg_type not in ("formula", "ref") and not has_basis:
+        warnings.append("basis_missing")
+
     if _PLACEHOLDER_UNSURE.search(zh):
         warnings.append("translation_uncertain")
 
@@ -103,24 +111,35 @@ def check_segment(src: str, zh: str) -> dict:
     }
 
 
-def check_glossary_consistency(segments: list, translations: dict, glossary: list) -> dict:
+def check_glossary_consistency(segments: list, tid_map: dict, glossary: list) -> dict:
+    """逐段映射校验 locked 术语：术语出现的段落，其译文必须含目标译名。
+
+    不再用"全篇目标词出现次数 >= 源词出现次数"的宽松口径（那会放过错位译名）。
+    """
     locked = [g for g in glossary if g.get("status") == "locked" and g.get("target")]
     if not locked:
         return {"total": 0, "consistent": 0, "ratio": None, "checked_terms": []}
-    id2seg = {s["id"]: s for s in segments}
     rows = []
     for g in locked:
         src_term, tgt = g["source"], g["target"]
-        src_hits = sum(1 for s in segments if src_term.lower() in s["text"].lower())
-        tgt_hits = sum(
-            1 for sid, t in translations.items()
-            if t.get("zh") and tgt in t["zh"]
-        )
-        # consistent if every source occurrence has the target present globally;
-        # per-segment exact mapping is noisy, so report the ratio.
-        consistent = tgt_hits >= src_hits if src_hits else True
-        rows.append({"source": src_term, "target": tgt, "src_hits": src_hits,
-                     "tgt_hits": tgt_hits, "consistent": consistent})
+        hits = 0
+        consistent_hits = 0
+        mismatches = []
+        for s in segments:
+            if src_term.lower() in s["text"].lower():
+                hits += 1
+                t = tid_map.get(s["id"], {})
+                zh = (t.get("zh") or "") if isinstance(t, dict) else ""
+                if tgt in zh:
+                    consistent_hits += 1
+                else:
+                    mismatches.append(s["id"])
+        rows.append({
+            "source": src_term, "target": tgt,
+            "src_hits": hits, "consistent_hits": consistent_hits,
+            "consistent": consistent_hits == hits if hits else True,
+            "mismatch_segments": mismatches[:5],
+        })
     consistent_count = sum(1 for r in rows if r["consistent"])
     return {
         "total": len(rows),
@@ -148,11 +167,13 @@ def main(argv=None):
     failures, warnings = 0, 0
     failed_segments = []
     done_count, not_done_count = 0, 0
+    basis_missing = []
 
     for s in segments:
         sid = s["id"]
         t = tid_map.get(sid)
-        zh = (t.get("zh") or "") if t else ""
+        zh = (t.get("zh") or "") if isinstance(t, dict) else ""
+        basis = (t.get("basis") or "").strip() if isinstance(t, dict) else ""
         has_translation = bool(zh.strip())
         is_not_done = bool(_PLACEHOLDER_NOT_DONE.search(zh)) if zh else False
 
@@ -164,7 +185,8 @@ def main(argv=None):
             failures += 1
             continue
 
-        chk = check_segment(s["text"], zh)
+        seg_type = s.get("type", "text")
+        chk = check_segment(s["text"], zh, seg_type, has_basis=bool(basis))
         checks.append({"id": sid, "pass": chk["pass"],
                        "failures": chk["failures"], "warnings": chk["warnings"]})
         if is_not_done:
@@ -176,32 +198,67 @@ def main(argv=None):
             failures += 1
         else:
             done_count += 1
+        if "basis_missing" in chk["warnings"]:
+            basis_missing.append(sid)
         warnings += len(chk["warnings"])
 
     units_total = len(segments)
-    units_translated = done_count
+    coverage_rate = round(done_count / units_total, 3) if units_total else None
     coverage = {
         "units_total": units_total,
-        "units_translated": units_translated,
+        "units_translated": done_count,
         "units_not_done": not_done_count,
-        "coverage_rate": round(units_translated / units_total, 3) if units_total else None,
+        "coverage_rate": coverage_rate,
+        # 规范化契约字段：分母 / 已完成 / 比率 / 缺口 / 说明
+        "required": units_total,
+        "done": done_count,
+        "rate": coverage_rate,
+        "missing": failed_segments,
+        "notes": "缺口 = 无译文或机械核验未通过的段落；只有这些段全部补齐且 fail_count==0 才允许 status=ok。",
     }
     glossary_consistency = check_glossary_consistency(segments, tid_map, glossary)
 
+    # 命名检查汇总（与 SKILL.md 的 S4–S8 自检表互相引用）
+    def _count(prefix: str) -> int:
+        return sum(1 for c in checks for f in c.get("failures", [])
+                   if f == prefix or f.startswith(prefix + "="))
+
+    check_summary = [
+        {"id": "S4", "name": "numbers_preserved", "checked": units_total,
+         "passed": units_total - _count("numbers_missing"), "failed": _count("numbers_missing")},
+        {"id": "S5", "name": "units_preserved", "checked": units_total,
+         "passed": units_total - sum(1 for c in checks for w in c.get("warnings", []) if w.startswith("unit_unverified=")),
+         "failed": sum(1 for c in checks for w in c.get("warnings", []) if w.startswith("unit_unverified="))},
+        {"id": "S6", "name": "citations_and_formula_numbers_preserved", "checked": units_total,
+         "passed": units_total - _count("citations_missing") - _count("formula_numbers_missing"),
+         "failed": _count("citations_missing") + _count("formula_numbers_missing")},
+        {"id": "S7", "name": "glossary_consistency",
+         "checked": glossary_consistency.get("total", 0),
+         "passed": glossary_consistency.get("consistent", 0),
+         "failed": glossary_consistency.get("total", 0) - glossary_consistency.get("consistent", 0)},
+        {"id": "S8", "name": "basis_present", "checked": units_total,
+         "passed": units_total - len(basis_missing), "failed": len(basis_missing)},
+    ]
+
     verification = {
         "checks": checks,
+        "check_summary": check_summary,
         "fail_count": failures,
         "warn_count": warnings,
         "failed_segments": failed_segments,
         "glossary_consistency": glossary_consistency,
         "coverage": coverage,
+        "basis_missing": basis_missing,
     }
     C.write_json(wk_dir / "verification.json", verification)
 
     result["verification"] = {
         "checks": checks,
+        "check_summary": check_summary,
         "fail_count": failures,
         "warn_count": warnings,
+        "basis_missing": basis_missing,
+        "glossary_consistency": glossary_consistency,
     }
     result["coverage"] = coverage
     result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
@@ -209,10 +266,11 @@ def main(argv=None):
     C.write_result(result)
 
     print(json.dumps({
-        "units_total": units_total, "units_translated": units_translated,
+        "units_total": units_total, "units_translated": done_count,
         "fail_count": failures, "warn_count": warnings,
         "failed_segments": failed_segments[:20],
         "glossary_ratio": glossary_consistency.get("ratio"),
+        "basis_missing": len(basis_missing),
     }, ensure_ascii=False))
     return 0
 

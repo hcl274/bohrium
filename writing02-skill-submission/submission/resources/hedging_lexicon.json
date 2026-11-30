@@ -1,0 +1,15 @@
+{
+  "_note": "限定强度分级词表：润色时不得把 weak/hedge 换成 strong/definite，否则判 hedge_strengthened。",
+  "weak_hedging": [
+    "may", "might", "could", "possibly", "perhaps", "likely", "probably",
+    "suggest", "suggests", "indicate", "indicates", "seem", "seems", "appear", "appears",
+    "tend to", "tends to", "generally", "typically", "in general",
+    "可能", "或许", "似乎", "大概", "也许", "倾向于", "大致",
+    "表明", "提示", "暗示", "看起来", "往往", "通常", "一般来说"
+  ],
+  "strong_definite": [
+    "will", "must", "certainly", "definitely", "undoubtedly", "always", "never",
+    "prove", "proves", "confirm", "confirms", "demonstrate conclusively",
+    "会", "一定", "必然", "必定", "证实", "证明", "确保", "无疑", "总是", "从不"
+  ]
+}

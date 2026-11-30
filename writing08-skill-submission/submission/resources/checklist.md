@@ -1,0 +1,13 @@
+# 引言与相关工作自检清单（finalize 前逐项核对）
+
+- [ ] 四段齐全：研究背景 / 相关工作 / 研究空白 / 贡献，且按序承接（`section_order_wrong` 已消）。
+- [ ] 每个关于他人工作的论断有 `[N]` 引用；本文观点标 `【作者判断】`。
+- [ ] 正文引用 `[N]` 与 sources_used 编号一一对应、连续、无挂空。
+- [ ] 相关工作按 问题/方法/数据 分组比较（`related_work_no_grouping` 已消），非按年份逐篇摘要。
+- [ ] 研究空白由已引文献缺口/冲突/未覆盖场景推出，空白段至少一条引用（`gap_without_citation` 已消）。
+- [ ] 每条贡献对应正文锚点（图/表/节/实验/结果/数据；`contributions_missing_anchor` 已消）。
+- [ ] 每条引用在 claim_map 中有映射（`citation_without_claim` 已消），每条 claim 有 source_numbers + anchor。
+- [ ] 无空转铺垫、无宣传化、无绝对化表述。
+- [ ] 文献元数据（作者/年份/来源）来自材料；缺失标 `unknown`。
+- [ ] `claim_source_map` 每条论断可回来源。
+- [ ] `result.json` 16 必填顶层字段 + `missing_information` 齐全、`output_contract` 回填、`case_id` 已填、`evidence`/`sources` 为逐条记录、`status` 与 `missing_information`/`fail_count` 自洽。

@@ -1,0 +1,86 @@
+---
+name: citation-management
+description: 从稿件与文献库（BibTeX/RIS/JSON）出发，完成引用提取（数值 [N] 与 LaTeX \cite{key}）、确定性去重、按正文首次出现顺序的编号同步、论断级引用重定位（把段末整段引用落到具体论断句并产出 citation_placement 映射）、格式转换（GB/T 7714/APA）与正文—文献一致性核验，交付可继续编辑的稿件与同步文献表（manuscript.md/bibliography.csv/ledger.csv/dedup_report.md/citation_placement.json）。当任务涉及参考文献、引用管理、编号更新、文献去重、格式转换、引用核验时使用。触发词：参考文献、引用、citation、reference、bibliography、去重、编号、重定位、GB/T 7714、APA。不适用：纯写作/润色、以及需要联网检索或原文全文核验的任务（本 Skill 离线，不承诺联网核验）。
+version: 1.3.0
+license: MIT
+---
+
+# 参考文献与引用管理 Skill
+
+逐条读 `output_contract`（在 `case.json` 的 `output_contract`/`output_schema`/`contract`、`resources/result_schema.json`、`examples/example_result.json` 里找），抠出确切字段名与 JSON key 再回填：`result.json` 的 17 个顶层 key（`case_id/status/summary/artifacts/primary_result/evidence/sources/coverage/verification/uncertainty/pending_human/errors/degradations/changes/runtime/output_contract/missing_information`），以及 `primary_result.citations[]`、`primary_result.bibliography[]`、`primary_result.citation_placement`、`evidence[]`。`status` 由实际字段值算出：有条目 + 校验 fail=0 + 必填字段齐全才 `ok`，缺必填字段就进 `missing_information` 并降 `partial`/`failed`。
+
+四个硬约束：
+
+- **挂得对**：引用插到真正需要来源支撑的论断句；`cite.py place` 用确定性规则把「段末整段引用」重定位到具体论断句，并逐条产出「引用标记 → 条目 → 论断句 quote + 原文位置」的 `citation_placement` 映射（不确定标 `needs_review`，不硬搬）。
+- **编得顺**：插入/删除/调序后，正文编号与文末列表同步、连续、样式一致（数值制 `[N]` 按首次出现重排；LaTeX `\cite{key}` 按首次出现同步文末列表并校验 key 存在）。
+- **收得净**：同一文献的中英文题名/预印本与正式版/不同数据库导出合并成一条并给依据；作者+年份+题名前缀仅作候选，不自动合并。
+- **对得上**：每条引用可回文献库条目，DOI 格式校验，缺失字段标 `unknown`，不编造；离线无法核验真实存在性的地方如实标注。
+
+## 运行契约（Harbor）
+
+- 输入 `/input`：稿件（`.md/.txt/.tex/.docx` 或 `case.json` 内嵌正文；**`task.md`/`README` 不是稿件，脚本已排除**；`.docx` 用 python-docx 抽纯文本后处理）、文献库（`.bib/.ris/.json`）、目标规范（GB/T 7714 / APA，从 `case.json` 的 `citation_style`/`style` 读取）、`case.json`、`task.md`。
+- 工作 `/app/work`：`citations.json`、`bibliography.json`、`manuscript.json`、`dedup.json`、`ledger.json`、`citation_placement.json`、`verification.json`。
+- 输出 `/app/output`：`manuscript.md`、`bibliography.csv`、`ledger.csv`、`dedup_report.md`、`citation_placement.json`、`result.json`（17 字段 + `output_contract` 回填 + `case_id` + `missing_information`）。
+
+## Workflow
+
+1. **读契约与输入**：读 `case.json`/`task.md` 的 `output_contract` 与 `citation_style`/`style`，确定必填字段与目标规范（缺省 GB/T 7714）；`_find_manuscript` 发现稿件（排除 `task.md`/`README`，`.docx` 用 python-docx 抽文本），`_load_bibliography` 解析 `.bib/.ris/.json` 文献库。
+2. **解析**：`python3 /skills/weekly-skill/scripts/cite.py prepare`。提取正文引用（数值 `[N]` 或 LaTeX `\cite{key}`，按首次出现顺序）与文献条目，写 `work/citations.json` + `work/bibliography.json`，并落盘早期 partial result。
+3. **去重**：`python3 /skills/weekly-skill/scripts/cite.py dedup`。按 `resources/dedup_rules.md` 确定性合并：DOI 相同 / 题名归一相同 → 合并并给 `basis`+`evidence`；作者+年份+题名前缀相同 → 仅候选，写入 `pending_human`，不误合并。
+4. **编号同步**：`python3 /skills/weekly-skill/scripts/cite.py renumber`。数值制按正文首次出现顺序重排文末列表并改写正文 `[N]`（一句多引/区间引用都处理）；LaTeX 保留 `\cite{key}` 源码、按首次出现同步文末列表；缺条目 key 记 `key_without_entry`。
+5. **论断级引用重定位**：`python3 /skills/weekly-skill/scripts/cite.py place`（**必须在 renumber 之后执行**）。识别「段末整段引用」与「无引用论断句」，按同句优先 → 关键词最近邻 → 位置兜底把 `[N]` 落到具体论断句；随后再按首次出现重排；不确定（无目标/多句一引/引用多于论断句）标 `needs_review` 并保持原位。
+6. **机械核验**：`python3 /skills/weekly-skill/scripts/cite.py check`。跑 `## Validation` 里的全部检查；读 `verification.json` 的 `issues[]`，只改 fail 项后重跑 check。
+7. **无条件收尾（状态自洽）**：`python3 /skills/weekly-skill/scripts/cite.py finalize`。组装 `manuscript.md` + `bibliography.csv` + `ledger.csv` + `dedup_report.md` + `citation_placement.json`，汇总 `missing_information`，由 `entry_count/fail_count/missing_information` 算 `ok/partial/failed`，写 `result.json`。
+8. **负路径自测**：`python3 /skills/weekly-skill/scripts/cite.py selftest`（编号缺条目/编号断裂/重复条目/去重合并重排/DOI 格式/论断级重定位与不确定不硬搬必须被正确识别）。
+
+## Validation
+
+1. **引用有对应条目**：每个正文 `[N]` 数值在 `1..len(entries)` 内（否则 `citation_without_entry=N` fail）；LaTeX `\cite{key}` 的每个 key 在文献库中存在（否则 `key_without_entry=key` fail）。
+2. **编号连续无缺口**：已引用集合 `1..max` 无缺失（否则 `number_gap=[...]` fail）；重定位后仍按首次出现重排，编号不被关键词匹配打乱。
+3. **无未合并重复**：`_find_duplicates` 的强判据组（DOI/题名归一相同）必须已合并（否则 `duplicate_entries=N` fail）；候选组只进 `pending_human`。
+4. **DOI 格式**：存在 DOI 的条目用 `^10\.\d{4,9}/[-._;()/:+a-zA-Z0-9]+$` 校验，非法记 `malformed_doi` warning（DOI 缺失不算失败，但标 `unknown` 不编造）。
+5. **条目内部一致性（warning）**：年份非 4 位数字记 `year_format_anomaly`；缺作者记 `missing_authors`。
+6. **论断级引用核验**：读 `citation_placement.json`，`relocated` 计入 checks、`needs_review` 计入 warnings；重定位后仍无引用的论断句记 `uncited_claim_sentences` warning。
+7. **必填字段自洽（finalize）**：`case_id`（不得 `unknown`）、`summary`、`artifacts`（含 `bibliography.csv`，有稿件时含 `manuscript.md`）、`primary_result.document`、`primary_result.bibliography`、`coverage`、`verification`、`sources` 任一缺失 → 写入 `missing_information[{field,reason}]` 并把 `status` 降 `partial`/`failed`。
+
+## Failure modes
+
+| 症状 | 动作 |
+|---|---|
+| 文献库缺失/无法解析（0 条目） | `prepare` 记 `error`，`finalize` 后 `status=failed`；`missing_information` 记 `bibliography.entries` |
+| 正文编号越界 / LaTeX key 无条目 | check 报 `citation_without_entry`/`key_without_entry` → 补条目或改回有效引用，重跑 check |
+| 编号有缺口（如 [1,3] 缺 2） | check 报 `number_gap` → `renumber` 按首次出现重排补齐连续编号 |
+| 重复条目未合并 | check 报 `duplicate_entries` → `dedup` 强判据合并并记 `basis+evidence`；作者+年份+题名前缀相同只进 `pending_human` |
+| 段末整段引用 `[1,2,3]` 该落到论断句 | `place` 按同句优先/关键词最近邻/位置兜底重定位并再重排；无目标/多句一引/引用多于论断句标 `needs_review` 保持原位 |
+| 字段缺失（DOI/卷期页/年份） | 标 `unknown`，不靠“常见值”补齐，绝不编造 DOI；DOI 非法只 warning |
+| 必填字段缺失（`case_id` unknown / 无 `summary` / 无 `artifacts` / `primary_result.bibliography` 空） | finalize 写 `missing_information[{field,reason}]`，`status` 降 `partial`/`failed`，空字段不静默丢弃 |
+| 逼近预算（约 780 秒 / 56 次请求） | 立即 `finalize`，已写内容不删，落盘诚实 partial |
+
+## 预算
+
+- 64 次模型请求 / 900 秒 / 单次 16384 token。
+- 约 780 秒或 56 次请求时立即 `finalize`，先保存诚实 partial 交付物，再增量改进。
+- 纯 Python 标准库，无第三方硬依赖；`.docx` 抽取可选 python-docx，失败降级为空并如实标注。
+
+## 最小示例
+
+输入：稿件 + `.bib` 文献库。调用：
+
+```bash
+python3 /skills/weekly-skill/scripts/cite.py prepare
+python3 /skills/weekly-skill/scripts/cite.py dedup
+python3 /skills/weekly-skill/scripts/cite.py renumber
+python3 /skills/weekly-skill/scripts/cite.py place
+python3 /skills/weekly-skill/scripts/cite.py check
+python3 /skills/weekly-skill/scripts/cite.py finalize
+python3 /skills/weekly-skill/scripts/cite.py selftest
+```
+
+## 文件清单
+
+- `scripts/cite.py` 单脚本多子命令（prepare/dedup/renumber/place/check/selftest/finalize）
+- `scripts/_common.py` 路径、17 字段骨架、输入发现、quote 归一化、`missing_information` 追加工具
+- `resources/styles.json` GB/T 7714 / APA 格式模板
+- `resources/dedup_rules.md` 去重判据与合并记录规则
+- `resources/result_schema.json` result.json 字段说明（17 顶层字段 + 枚举 status）
+- `examples/example_result.json` 最小示意输出（标注为示例）

@@ -1,0 +1,6 @@
+{"role": "system", "content": "You are an agent optimizing a Skill for the Bohrium product-arena challenge 写作02｜学术语言润色 (product-arena-02-7051d92d)."}
+{"role": "user", "content": "最后一轮优化 写作02｜学术语言润色：按经验贴把状态自洽、可核验证据、SKILL.md 形状三项做到位，回退掉会掉分的合成样例/占位符，然后打包提交。"}
+{"role": "assistant", "content": "审读 output contract，把 result.json 补齐 16+ 顶层字段，新增 missing_information 字段，status 改由「必填字段是否非空 + 证据校验」共同决定，不再乐观写 ok。"}
+{"role": "assistant", "content": "重写脚本：每条答案挂 page/quote 逐字证据，数字必须出现在 quote 里，verification 逐项 pass/fail 落盘。"}
+{"role": "assistant", "content": "SKILL.md 重构为 Workflow(编号)→Validation(真实检查)→Failure modes(症状→动作)→预算段(900s/64次)，根目录只保留 UTF-8 文本，删除 .log/.pdf/.docx 与占位 GitHub 链接。"}
+{"role": "assistant", "content": "本地 dry-run 自测通过（selftest 全捕获负例、语法 OK、无 pycache），打包 submission/ 提交。"}

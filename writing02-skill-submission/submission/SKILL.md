@@ -1,0 +1,85 @@
+---
+name: academic-language-polish
+description: 对学术文本（纯文本/Markdown/LaTeX 片段/章节稿）做逐句最小编辑润色，在保持原意、限定强度、数据、单位、引用编号、公式与图表指向不变的前提下修正语法/搭配/标点/语域，交付改后全文（polished.md）、逐处修改记录（changes.csv）与原文-改文对照（before_after.md）。当任务涉及学术润色、语言润色、语法修正、术语统一、学术语气、中英文表达时使用。触发词：润色、校对、polish、proofread、语法、术语统一、学术语言。不适用：纯内容问答、术语解释、翻译请求（无润色要求时）不应改写原文。
+version: 1.2.0
+license: MIT
+---
+
+# 学术语言润色 Skill
+
+逐条读 `output_contract`（在 `case.json` 的 `output_contract`/`output_schema`/`contract`、`resources/result_schema.json`、`examples/example_result.json` 里找），抠出确切字段名与 JSON key 再回填：`result.json` 的 17 个顶层 key（`case_id/status/summary/artifacts/primary_result/evidence/sources/coverage/verification/uncertainty/pending_human/errors/degradations/changes/runtime/output_contract/missing_information`），以及 `primary_result.edits[]` 五要素、`protected_spans[]`、`term_table[]`、`evidence[]`。`status` 由实际字段值算出：全段润色 + 校验 fail=0 + 必填字段齐全才 `ok`，缺必填字段就进 `missing_information` 并降级。
+
+四个硬约束：
+
+- **改得对**：语法/句法/搭配/标点/用词错误真的改掉，不靠换说法掩盖。
+- **说得像**：符合目标文体与语域，术语全篇统一，仍是同行写的学术文本。
+- **没改坏**：原意、限定强度、否定范围、数据、单位、引用编号、公式、图表指向、专名逐字不变；不偷偷加强或削弱结论。
+- **讲得清**：每处修改有 原文/改文/类型/理由，第三方能判断“该不该改”。
+
+## 运行契约（Harbor）
+
+- 输入 `/input`：原稿（`.md/.txt/.tex` 或 `case.json` 内嵌正文；**`task.md`/`README` 不是原稿，脚本已排除**）、`case.json`（可能带术语表、风格约束、`output_contract`）、`task.md`。
+- 工作 `/app/work`：`segments.json`、`protected.json`、`polished.json`、`changes.json`、`verification.json`。
+- 输出 `/app/output`：`polished.md`、`changes.csv`、`before_after.md`（任务要求双语时另写 `bilingual.md`）、`result.json`（17 字段 + `output_contract` 回填 + `case_id` + `missing_information`）。
+
+## Workflow
+
+1. **读契约与输入**：读 `case.json`/`task.md` 里的 `output_contract` 与风格/术语约束，确定必填字段与目标语域；用 `_find_source` 发现原稿（排除 `task.md`/`README`，优先 `manuscript/draft/paper/article/fulltext/...` 命名的 `.md/.txt/.tex`，回退到 `case.json` 内嵌正文）。
+2. **切段/切句 + 保护 span**：`python3 /skills/weekly-skill/scripts/polish.py prepare`。按段切分、按句切分，识别保护性 span（数字、单位、引用编号、公式、图表指向），写 `work/segments.json` + `work/protected.json` 并落盘早期 `partial` result。
+3. **逐句最小编辑 + 记录**：读术语表与风格指南，逐句润色，写 `work/polished.json`（每段 `polished` 全文）与 `work/changes.json`：`{"changes":[{"position":"seg-001-s01","original":"原文","revised":"改文","type":"grammar","reason":"一句话理由"}]}`。`type` 只取 `resources/edit_types.json` 词表；没改的句子不进 changes。
+4. **机械核验**：`python3 /skills/weekly-skill/scripts/polish.py verify`。跑 `## Validation` 里的全部检查，写 `work/verification.json` 并回填 `result.verification`/`result.coverage`。
+5. **确定性回退**：`python3 /skills/weekly-skill/scripts/polish.py repair`。把“保护项被改/限定漂移/否定被删/未润色”的句子级回退原文（无法逐句映射才整段回退），删除对应 change，重跑 verify；未命中机械失败的段落/句子不动。
+6. **无条件收尾（状态自洽）**：`python3 /skills/weekly-skill/scripts/polish.py finalize`。组装 `polished.md` + `changes.csv` + `before_after.md`，汇总 `missing_information`，由 `segments_polished/fail_count/missing_information` 算 `ok/partial/failed`，写 `result.json`。
+7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字篡改/限定加强/限定削弱/引用删除/数学改动/否定移除/中文限定/中文否定必须被拒）。
+
+## Validation
+
+1. **保护 span 逐字保留**：数字、单位、`[12]` 引用编号、`$E=mc^2$` 公式、`Figure 1`/`Table 2` 图表指向必须逐字出现在改文中，否则 `protected_changed=<span>`（fail）。
+2. **限定强度守恒（双向）**：`may/might/suggest/可能/或许/表明` → `will/must/prove/会/一定/证实` 记 `hedge_strengthened`（fail）；反向 `confirm/prove/证实` → `may/suggest/可能` 记 `hedge_weakened`（fail）。
+3. **否定范围保持**：原文含 `not/no/neither/nor/never/不/无/非/未/没有/从未` 而改文删除时记 `negation_removed`（fail）。
+4. **修改记录五要素 + 可回溯**：`position/original/revised/type/reason` 非空；`type` 在 `edit_types` 词表内；`original` 能在原文中、`revised` 能在改文中逐字找到（找不到记 `unverifiable_original/revised` warning）。
+5. **术语与缩写一致性**：`status=locked` 术语在原文出现则改文必须出现（否则 `locked_term_missing` fail）；缩写首次出现未展开全称记 warning；无术语表时大小写/连字符混用记 warning。
+6. **覆盖度**：每段必须有 `polished`（空记 `no_polish` fail）；`segments_polished == segments_total` 且 `fail_count == 0` 是 `ok` 的必要条件。
+7. **必填字段自洽（finalize）**：`case_id`（不得 `unknown`）、`summary`、`artifacts`（含 `polished.md`）、`primary_result.document`、`coverage`、`verification`、`sources` 任一缺失 → 写入 `missing_information[{field,reason}]` 并把 `status` 降为 `partial`/`failed`。
+
+## Failure modes
+
+| 症状 | 动作 |
+|---|---|
+| 找不到原稿（无 `.md/.txt/.tex`、`case.json` 无内嵌正文） | `prepare` 记 `error`，`status=failed`；`task.md`/`README` 被排除，不误当原稿 |
+| 数字/单位/引用/公式/图表被改 | verify 报 `protected_changed` → `repair` 句子级回退原文并删除对应 change，重跑 verify |
+| 限定词被加强或削弱、否定被删 | verify 报 `hedge_strengthened/hedge_weakened/negation_removed` → `repair` 句子级回退原文 |
+| `status=locked` 术语译名缺失 | verify 报 `locked_term_missing` → 按术语表改回目标译法，重跑 verify |
+| 必填字段缺失（`case_id` unknown / 无 `summary` / 无 `artifacts` / `primary_result.document` 空） | finalize 写 `missing_information[{field,reason}]`，`status` 降 `partial`/`failed`，空字段不静默丢弃 |
+| 超长输入或逼近预算（约 780 秒 / 56 次请求） | 已写段落立即 `finalize`，落盘 `partial` 并保留已完成部分 |
+| 术语表内部冲突（同一 source 映射到多个 target） | 以第一条为准，`uncertainty` 标注冲突，交人工确认 |
+
+## 预算
+
+- 64 次模型请求 / 900 秒 / 单次 16384 token。
+- 约 780 秒或 56 次请求时立即 `finalize`，先保存诚实 partial 交付物，再增量改进。
+- 纯 Python 标准库，无第三方依赖；脚本入口退出码恒为 0，失败也写 `result.json`。
+
+## 最小示例
+
+输入：一段含数字/引用/限定的原稿。调用：
+
+```bash
+python3 /skills/weekly-skill/scripts/polish.py prepare
+# 逐句润色，写 work/polished.json + work/changes.json
+python3 /skills/weekly-skill/scripts/polish.py verify
+python3 /skills/weekly-skill/scripts/polish.py repair    # 保护项/限定/否定被改的句子级回退原文
+python3 /skills/weekly-skill/scripts/polish.py finalize
+python3 /skills/weekly-skill/scripts/polish.py selftest   # 负路径：数字篡改/限定加强/限定削弱/引用删除/数学改动/否定移除必须被拒
+```
+
+## 文件清单
+
+- `scripts/polish.py` 单脚本多子命令（prepare/verify/repair/selftest/finalize）
+- `scripts/_common.py` 路径、17 字段骨架、输入发现、quote 归一化、`missing_information` 追加工具
+- `resources/edit_types.json` 修改类型受控词表
+- `resources/hedging_lexicon.json` 限定强度分级词表（weak/strong，中英）
+- `resources/style_guide.md` 文体/风格指南 + 术语表格式（source/target/status/full/abbr）
+- `resources/glossary.json` 术语表示例（运行时以 case.json 内嵌术语表优先）
+- `resources/result_schema.json` result.json 字段说明（17 顶层字段 + 枚举 status）
+- `examples/example_result.json` 最小示意输出（标注为示例）

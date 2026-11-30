@@ -1,0 +1,175 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "文献总结与结构化笔记 result.json 契约（17 个顶层字段）",
+  "type": "object",
+  "required": [
+    "case_id", "status", "summary", "artifacts", "primary_result",
+    "evidence", "sources", "coverage", "verification", "missing_information",
+    "uncertainty", "pending_human", "errors", "degradations", "changes",
+    "runtime", "output_contract"
+  ],
+  "properties": {
+    "case_id": {"type": "string", "description": "来自输入 case.json；取不到时为 unknown"},
+    "status": {"type": "string", "enum": ["ok", "partial", "failed"]},
+    "summary": {"type": "string"},
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind"],
+        "properties": {
+          "path": {"type": "string"},
+          "kind": {"type": "string"},
+          "description": {"type": "string"}
+        }
+      }
+    },
+    "primary_result": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "object",
+          "properties": {
+            "title": {"type": "string"},
+            "pages": {"type": "integer"}
+          }
+        },
+        "paper_card": {
+          "type": "object",
+          "properties": {
+            "research_question": {"type": "string"},
+            "data": {"type": "string"},
+            "methods_conditions": {"type": "string"},
+            "findings": {"type": "string"},
+            "limitations": {"type": "string"},
+            "conclusion": {"type": "string"}
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "heading", "page", "is_core", "noted"],
+            "properties": {
+              "id": {"type": "string"},
+              "heading": {"type": "string"},
+              "page": {"type": "integer"},
+              "is_core": {"type": "boolean"},
+              "noted": {"type": "boolean"}
+            }
+          }
+        },
+        "knowledge_points": {"type": "integer"},
+        "coverage": {"type": "object"}
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "claim", "quote", "locator", "kind", "verified"],
+        "properties": {
+          "id": {"type": "string"},
+          "claim": {"type": "string"},
+          "quote": {"type": "string"},
+          "locator": {"type": "string"},
+          "kind": {"type": "string", "enum": ["direct", "derived"]},
+          "verified": {"type": "boolean"}
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "file", "kind", "pages", "readable", "text_layer"],
+        "properties": {
+          "id": {"type": "string"},
+          "file": {"type": "string"},
+          "kind": {"type": "string"},
+          "pages": {"type": "integer"},
+          "readable": {"type": "boolean"},
+          "text_layer": {"type": "boolean"}
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["required", "done", "rate", "missing", "notes"],
+      "properties": {
+        "core_sections_total": {"type": "integer"},
+        "core_sections_noted": {"type": "integer"},
+        "core_coverage": {"type": "number"},
+        "noted_sections": {"type": "integer"},
+        "required": {"type": "integer"},
+        "done": {"type": "integer"},
+        "rate": {"type": "number"},
+        "missing": {"type": "array", "items": {"type": "string"}},
+        "notes": {"type": "string"}
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["checks", "check_summary", "fail_count", "warn_count"],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["section", "quote_ok", "anchor", "anchor_state"],
+            "properties": {
+              "section": {"type": "string"},
+              "quote_ok": {"type": "boolean"},
+              "anchor": {"type": "string"},
+              "anchor_state": {"type": "string", "enum": ["verified_page", "verified_loose", "verified_inline", "not_found"]}
+            }
+          }
+        },
+        "check_summary": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "checked", "passed", "failed"],
+            "properties": {
+              "id": {"type": "string"},
+              "name": {"type": "string"},
+              "checked": {"type": "integer"},
+              "passed": {"type": "integer"},
+              "failed": {"type": "integer"}
+            }
+          }
+        },
+        "fail_count": {"type": "integer"},
+        "warn_count": {"type": "integer"}
+      }
+    },
+    "missing_information": {
+      "type": "array",
+      "description": "必填字段缺口清单：列出哪些必填字段为空 + 原因 + 严重级（required/warning）",
+      "items": {
+        "type": "object",
+        "required": ["field", "reason", "severity"],
+        "properties": {
+          "field": {"type": "string"},
+          "reason": {"type": "string"},
+          "severity": {"type": "string", "enum": ["required", "warning"]}
+        }
+      }
+    },
+    "uncertainty": {"type": "array"},
+    "pending_human": {"type": "array"},
+    "errors": {"type": "array"},
+    "degradations": {"type": "array"},
+    "changes": {"type": "array"},
+    "runtime": {
+      "type": "object",
+      "required": ["requests", "elapsed_seconds", "script_versions"],
+      "properties": {
+        "requests": {"type": "integer"},
+        "elapsed_seconds": {"type": "number"},
+        "script_versions": {"type": "object"}
+      }
+    },
+    "output_contract": {"type": "object", "description": "输入 output_contract 原样回填"}
+  }
+}

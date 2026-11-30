@@ -1,0 +1,46 @@
+% 示例工程：最小可编译的 LaTeX 稿件（非正式案例结果）
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\title{Reading Order Detection in Multi-Column Documents}
+\author{Alice Smith\\ \textit{Zhengzhou University}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We propose a projection-profile method for reading order detection.
+Keywords: reading order, layout analysis.
+\end{abstract}
+
+\section{Introduction}
+Reading order detection is a key step in layout analysis \cite{smith2020}.
+We use the equation \ref{eq:energy} to model the inter-column gutter.
+
+\begin{equation}
+E = mc^2 \label{eq:energy}
+\end{equation}
+
+\section{Method}
+Table~\ref{tab:results} lists the accuracy of our method.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{ll}
+\toprule
+Model & Accuracy \\
+\midrule
+Ours & 95.1\% \\
+Baseline & 82.0\% \\
+\bottomrule
+\end{tabular}
+\caption{Accuracy comparison \label{tab:results}}
+\end{table}
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}

@@ -1,0 +1,45 @@
+{
+  "_note": "示意输出（最小示例，仅说明接口与字段，非任何正式案例结果）",
+  "case_id": "demo",
+  "status": "partial",
+  "summary": "Nanopublication：2 条断言，2 条证据，结构校验 fail 0，覆盖率 6/6，缺必填字段 0 项。",
+  "artifacts": [
+    {"path": "outputs/assertions.json", "kind": "output", "description": "三段式断言+证据"},
+    {"path": "outputs/provenance.json", "kind": "output", "description": "来源元数据"},
+    {"path": "outputs/publication.json", "kind": "output", "description": "标识符/版本"}
+  ],
+  "primary_result": {
+    "assertions": [
+      {"id": "np-0001", "subject": "projection-profile method", "predicate": "proposes",
+       "object": "检测双栏栏缝的方法", "conditions": "", "confidence": "high",
+       "confidence_basis": "direct_evidence", "evidence_ids": ["ev-0001"],
+       "locator": {"page": 1, "paragraph": 2, "section": "Abstract"}}
+    ],
+    "evidence": [
+      {"id": "ev-0001", "quote": "projection-profile method", "locator": {"page": 1, "paragraph": 2}, "type": "direct"}
+    ],
+    "provenance": {"paper": {"title": "A Demo Paper", "authors": [], "year": null, "venue": null, "doi": null, "url": null}},
+    "publication": {"id": "np-demo", "version": "1.0.0", "license": "MIT", "generated_at": "", "schema_version": "nanopub/v1"},
+    "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "2 断言 / 2 证据；结构校验 fail 0。"}
+  },
+  "evidence": [
+    {"id": "ev-0001", "claim": "证据 ev-0001", "quote": "projection-profile method",
+     "locator": "page 1, paragraph 2", "kind": "direct", "verified": true}
+  ],
+  "sources": [
+    {"id": "S1", "file": "/input/paper.pdf", "kind": "pdf", "pages": 1, "readable": true, "text_layer": true}
+  ],
+  "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "2 断言 / 2 证据；结构校验 fail 0。"},
+  "verification": {"checks": [
+    {"id": "np-0001", "name": "assertion", "checked": 1, "passed": 1, "failed": 0, "problems": []},
+    {"id": "ev-0001", "name": "evidence", "checked": 1, "passed": 1, "failed": 0, "problems": []}
+  ], "fail_count": 0, "warn_count": 0, "warnings": []},
+  "uncertainty": [],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [],
+  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {"nanopub.py": "1.0.0"}},
+  "output_contract": {},
+  "missing_information": []
+}

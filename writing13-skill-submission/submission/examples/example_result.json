@@ -1,0 +1,73 @@
+{
+  "_note": "示意输出（最小示例，仅说明接口与字段，非任何正式案例结果；路径相对 /app/output）",
+  "case_id": "demo",
+  "status": "ok",
+  "run_status": "ok",
+  "summary": "LaTeX：编译 ok，校验 fail 0，警告 0，改动 1 处；交付 main.tex，PDF main.pdf（1 页）。",
+  "compiled_pdf": "main.pdf",
+  "fixed_source": {
+    "main_tex": "main.tex",
+    "source_dir": "src/",
+    "pdf": "main.pdf",
+    "pdf_pages": 1,
+    "diff": "changes.diff",
+    "change_log": "change_log.json",
+    "build_record": "build.json",
+    "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "artifacts": [
+    {"path": "src/", "kind": "source_tree"},
+    {"path": "BUILD.md", "kind": "build_record"},
+    {"path": "build.json", "kind": "build_record"},
+    {"path": "verification.json", "kind": "verification"},
+    {"path": "requirements.json", "kind": "requirements"},
+    {"path": "changes.diff", "kind": "changes"},
+    {"path": "change_log.json", "kind": "changes"},
+    {"path": "logs/build.log", "kind": "compile_log"},
+    {"path": "logs/main.log", "kind": "tex_log"},
+    {"path": "main.pdf", "kind": "pdf"}
+  ],
+  "primary_result": {
+    "document": {"main_tex": "main.tex", "bib_files": ["refs.bib"], "template": [], "constraints": {}},
+    "build": {
+      "status": "ok",
+      "engine": "xelatex",
+      "bibtool": "bibtex",
+      "build_no": 1,
+      "commands": ["xelatex -interaction=nonstopmode -file-line-error -recorder -no-shell-escape main.tex"],
+      "pdf": "main.pdf",
+      "pdf_pages": 1,
+      "log_path": "logs/build.log",
+      "tex_log_path": "logs/main.log"
+    },
+    "root_causes": [],
+    "source_stale": false,
+    "verification": [],
+    "requirements": [],
+    "evidence": [
+      {"id": "E01", "kind": "change_set", "path": "changes.diff", "files": ["main.tex"]},
+      {"id": "E02", "kind": "compile", "path": "build.json", "status": "ok", "log": "logs/build.log"}
+    ],
+    "changes": [],
+    "fact_guard": {"blocking_count": 0}
+  },
+  "evidence": [
+    {"id": "E01", "kind": "change_set", "path": "changes.diff", "files": ["main.tex"]},
+    {"id": "E02", "kind": "compile", "path": "build.json", "status": "ok", "log": "logs/build.log"}
+  ],
+  "sources": [
+    {"id": "S1", "kind": "latex_project", "tex": 1, "bib": 1, "template": 0, "manuscript": 0},
+    {"id": "F01", "kind": "input_file", "role": "tex", "path": "main.tex", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+  ],
+  "coverage": {"build": "ok", "source": "delivered", "verification": "pass", "contract": "ok", "requirements": "noted"},
+  "verification": {"checks": [], "fail_count": 0, "warn_count": 0, "warnings": [], "issues": []},
+  "uncertainty": [],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [],
+  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {}},
+  "output_contract": {"fields": ["compiled_pdf", "fixed_source", "status", "run_status"]},
+  "missing_information": [],
+  "contract_validation": {"contract_fields": ["compiled_pdf", "fixed_source", "status", "run_status"], "missing": [], "null": [], "required_null": [], "bad_path": [], "ok": true}
+}

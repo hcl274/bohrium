@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Shared utilities for the weekly-skill paper-to-slides pipeline.
+"""Shared utilities for the weekly-skill paper-to-bilingual-translation pipeline.
 
 Design rules (competition runtime):
   * Pure Python 3 standard library; optional third-party imports are guarded.
@@ -31,9 +31,9 @@ _ENV_OUTPUT = "WEEKLY_OUTPUT_DIR"
 
 _RESULT_FIELDS = [
     "case_id", "status", "summary", "artifacts", "primary_result",
-    "evidence", "sources", "coverage", "verification", "uncertainty",
-    "pending_human", "errors", "degradations", "changes", "runtime",
-    "output_contract",
+    "evidence", "sources", "coverage", "verification", "missing_information",
+    "uncertainty", "pending_human", "errors", "degradations", "changes",
+    "runtime", "output_contract",
 ]
 
 
@@ -90,6 +90,7 @@ def result_skeleton() -> dict:
         "sources": [],
         "coverage": {},
         "verification": {"checks": [], "fail_count": 0, "warn_count": 0},
+        "missing_information": [],
         "uncertainty": [],
         "pending_human": [],
         "errors": [],

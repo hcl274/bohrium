@@ -1,58 +1,40 @@
-# pdf-paper-to-deck — 文献文档解析 → 可编辑学术 PPT
+# scientific-pdf-evidence-extractor
 
-把科研论文 PDF 解析成"可回到原文页码/区块"的结构化结果，并生成可编辑 PPTX：每页幻灯片对应论文的某节/某图/某表，保留页级证据映射、讲稿备注与真实渲染预览。
+面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单；PPTX 仅为可选演示。本包不含官方案例、答案、得分或反馈。
 
-本作品用于"阅读01｜文献文档解析"赛题（产品周赛 · 郑大分站赛 · 第一期）。只提交 Skill 本体与必要资源；正式案例与对照由平台提供。
+## 安装与依赖
+
+主路径只需 Python 3 标准库与 Poppler（`pdfinfo`、`pdftotext`、`pdftoppm`）。`pdftotext -bbox` 是默认后端；PyMuPDF、pdfplumber 仅在 Poppler 无文本时后备。扫描件 OCR 需要 tesseract 和相应语言包，PPT/预览才需要 python-pptx 与 LibreOffice。
+
+```bash
+export SKILL_ROOT=/skills/weekly-skill
+python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" run
+# Agent 读取 task.md、extracted_text.md 和 parsed.json，写合同答案与证据。
+python3 -B "$SKILL_ROOT/scripts/finalize.py"
+```
+
+Harbor 默认目录为 `/input`、`/app/work`、`/app/output`；本地可用 `WEEKLY_INPUT_DIR`、`WEEKLY_WORK_DIR`、`WEEKLY_OUTPUT_DIR` 隔离。只有题面要求演示时才运行 `build_deck.py`、`render_preview.py`，随后再次运行 `finalize.py`。
+
+## 输出
+
+- `result.json`：保留 17 个基础字段，并增加 `parse`、`case_status`；合同答案在 `primary_result` 和结果根各有一份，系统字段不被覆盖。
+- `primary_result.document_structure`：标题、作者、单位、摘要、章节、表、图、公式、参考文献、脚注、页眉页脚及页码的紧凑清单，直接对应“完整性”检查。
+- `primary_result.document`：完整块序列、阅读顺序、栏号与 bbox、表格网格、图注、公式片段、参考文献和 chrome 计数；正文不按节截断。
+- `extracted_text.md` / `extracted_chrome.md`：视觉顺序正文，以及页眉、页脚、页码和脚注侧车。
+- 表格保留 caption、等长 rows、跨页续表页码与关系；公式保留编号、主表达式 `text/normalized_text`、全部原片段 `raw_text` 和逐片段 `components`。多块公式不再清空主表达式，也不把拼接结果冒充完整 LaTeX。
+- `evidence`：每条答案有 `field/page/quote/locator/kind`；`finalize.py` 回查原 block、数字来源、派生算术和表格单元格。未报告答案使用显式 `absence` 证据，不用空值冒充完成。
+- `verification`：C1–C7 逐项报告 quote/页码、核心产物、合同与根镜像、结构诊断、答案证据、数字溯源、表格一致性。
+- 状态分离：`parse.status` 表示文档是否读出；`case_status` 表示合同是否答完且证据是否通过；顶层 `status` 是二者的保守组合。通用 14 类结构缺口只是诊断，不因原文没有公式或表格而误判整题失败。
 
 ## 方法
 
-分四步，全部由脚本确定性地完成，Agent 只在脚本之间做"读题、OCR 兜底、可选提炼"：
+Poppler bbox 提供词坐标；脚本检测双栏 gutter 并按视觉顺序重排，隔离全宽前置内容和重复页边文本，识别章节、表格网格、图注、独立公式编号、脚注与参考文献续行。v1.8 起，参考文献只在 `References`/`参考文献` 章节之后抽取；正文中的 `[16]` 引用不再误判为参考文献条目。作者-年份格式按悬挂缩进拆分；小字号 `R EFERENCES` 也能识别。表格必须有 `Table N`/`表 N` 题注，或至少三个数值单元组成的网格；`Figure` 题注、作者栏和正文段落不再当作表格。扫描页在无文字层时走 300 dpi OCR，逐页记录失败。复杂嵌套表头、图片表、三栏以上版式和混合扫描页仍需渲染复核，不保证完全恢复。
 
-1. **解析（parse）**：`pdfinfo` 拿页数、探测文字层；文本提取按 `PyMuPDF → pdfplumber → pdftotext -bbox → pdftotext -layout` 阶梯降级；用投影剖面法（列墨迹直方图找栏间空白谷）判定双栏并做"左栏自上而下 → 右栏自上而下"的列主序还原；再用正则把块分类为标题/正文/图注/公式/参考文献。
-2. **成片（build）**：把结构组装成 PPTX（标题页 → 摘要页 → 章节页 → 表格页 → 图页 → 公式页 → 参考文献页），每页备注里写回"原文逐字片段 + 页码/区块定位"；同时产出提纲、讲稿、证据映射 JSON。
-3. **渲染（render）**：`soffice --headless` 把 PPTX 转 PDF，`pdftoppm` 出 PNG 预览，供检查。
-4. **收尾（finalize）**：逐字校验证据 quote、计算覆盖率、组装 16 字段 `result.json`，并原样回填输入的 `output_contract`。
-
-## 依赖与安装
-
-- **必装（运行时环境工具）**：`pdftotext`、`pdfinfo`、`pdftoppm`（poppler-utils）、`soffice`/`libreoffice`（渲染预览）、`tesseract`（扫描件 OCR 兜底）。
-- **Python 3（仅标准库即可运行）**。可选增强库按需 try/except：`PyMuPDF`（fitz）、`pdfplumber`、`python-pptx`。缺失时自动降级到 `pdftotext -bbox` 与内置最小 OOXML 生成器，功能可用但表格/图片精度下降。
-
-安装可选依赖（非必需）：
+## 自检
 
 ```bash
-python3 -m pip install PyMuPDF pdfplumber python-pptx
+python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
+R01_FORCE_PDFTOTEXT=1 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
 ```
 
-## 使用
-
-运行时输入 `/input`（`case.json` + `task.md` + 论文 PDF），输出 `/app/output`。设 `SKILL_ROOT` 为本目录：
-
-```bash
-python3 "$SKILL_ROOT/scripts/parse_pdf.py" run
-python3 "$SKILL_ROOT/scripts/build_deck.py"
-python3 "$SKILL_ROOT/scripts/render_preview.py"
-python3 "$SKILL_ROOT/scripts/finalize.py"
-```
-
-环境变量覆盖（可选）：`WEEKLY_INPUT_DIR`、`WEEKLY_WORK_DIR`、`WEEKLY_OUTPUT_DIR`（默认 `/input`、`/app/work`、`/app/output`）。
-
-## 输入输出
-
-- 输入：`case.json`（含 `case_id` 与可选的 `output_contract`）、`task.md`、论文 PDF（可无文字层）。
-- 输出：`result.json`（16 字段）、`deck.pptx`、`deck.pdf` + `previews/page-*.png`、`extracted_text.md`、`outline.md`、`speaker_notes.md`、`evidence_map.json`。
-
-## 适用范围与限制
-
-- **适用**：双栏/单栏学术论文 PDF（有文字层）；正文、章节、表格、图表题注、公式编号、参考文献的结构化提取与页级定位。
-- **限制**：公式与特殊字符按"结构元素"识别，不做语义推导；扫描件依赖 `tesseract` 及语言包（`eng`/`chi_sim`）；跨页表格先按页输出，跨页合并需 Agent 二次处理；加密 PDF 无法提取时如实报告并转人工。
-
-## 失败处理与自查
-
-- 任何脚本失败都不会中断流程：错误写入 `result.json.errors`，降级写入 `degradations`，全部脚本退出码恒 0。
-- 空输入 / 坏 JSON / 缺 PDF / 无文字层四种负例均须仍产出合法 `result.json`。
-- 提交前按 `SKILL.md` 第 12 节自检清单逐项核对。
-
-## 许可证
-
-MIT。本作品不含任何正式案例答案、预生成测评结果或运行日志。
+`GITHUB_URL.txt` 原样保留；许可证 MIT。
