@@ -113,7 +113,7 @@ def _find_sources(in_dir: Path) -> list:
     sources = []
     disc = C.discover_inputs(in_dir)
     for rel in disc["files"]:
-        p = in_dir / rel
+        p = Path(rel)
         low = p.name.lower()
         if low.endswith((".bib", ".ris")):
             continue
@@ -131,11 +131,14 @@ def _find_sources(in_dir: Path) -> list:
                                 "year": str(it.get("year") or it.get("py") or ""),
                                 "venue": str(it.get("venue") or it.get("journal") or it.get("jo") or ""),
                                 "doi": str(it.get("doi") or it.get("do") or ""),
+                                "metadata_file": Path(rel).relative_to(in_dir).as_posix(),
+                                "text_file": str(it.get("text_file") or it.get("file") or ""),
+                                "abstract": str(it.get("abstract") or ""),
                             })
             except Exception:
                 continue
     for rel in disc["files"]:
-        p = in_dir / rel
+        p = Path(rel)
         low = p.name.lower()
         if low.endswith(".bib"):
             try:
@@ -151,6 +154,8 @@ def _find_sources(in_dir: Path) -> list:
                         "year": fld.get("year", ""),
                         "venue": fld.get("journal", fld.get("booktitle", "")),
                         "doi": fld.get("doi", ""),
+                        "metadata_file": Path(rel).relative_to(in_dir).as_posix(),
+                        "abstract": fld.get("abstract", ""),
                     })
             except Exception:
                 continue
@@ -169,6 +174,8 @@ def _find_sources(in_dir: Path) -> list:
                                 "year": cur.get("py", ""),
                                 "venue": cur.get("jo", cur.get("t2", "")),
                                 "doi": cur.get("do", ""),
+                                "metadata_file": Path(rel).relative_to(in_dir).as_posix(),
+                                "abstract": cur.get("ab", ""),
                             })
                         cur = None
                     elif cur is not None and "  - " in line:
@@ -217,29 +224,72 @@ def _find_task_spec(case: dict) -> dict:
 # prep
 # ---------------------------------------------------------------------------
 
-def _read_corpus(in_dir: Path) -> str:
-    """把可读文本素材（.txt/.md/.html，非 case/task/README/bib/ris）拼成语料，
-    供 claim.quote 逐字匹配。PDF 无 PyMuPDF 时不抽文本，如实留空。"""
-    disc = C.discover_inputs(in_dir)
-    parts = []
-    for rel in disc["files"]:
-        p = in_dir / rel
+def _read_corpus_files(in_dir: Path) -> dict:
+    """Read text by relative path, preserving file and line boundaries."""
+    parts = {}
+    for rel in C.discover_inputs(in_dir)["files"]:
+        p = Path(rel)
         low = p.name.lower()
-        if low in ("task.md", "readme.md", "case.json") or low.startswith(("task.", "readme.")):
+        if low == "case.json" or low.startswith(("task.", "readme.")):
             continue
-        if low.endswith((".txt", ".md", ".markdown")):
-            parts.append(C.read_text(p))
-        elif low.endswith((".html", ".htm")):
-            parts.append(re.sub(r"<[^>]+>", " ", C.read_text(p)))
-    return "\n".join(x for x in parts if x)
+        if p.suffix.lower() in (".txt", ".md", ".markdown"):
+            parts[Path(rel).relative_to(in_dir).as_posix()] = C.read_text(p)
+        elif p.suffix.lower() in (".html", ".htm"):
+            parts[Path(rel).relative_to(in_dir).as_posix()] = re.sub(r"<[^>]+>", " ", C.read_text(p))
+    return {name: value for name, value in parts.items() if value.strip()}
+
+
+def _source_documents(sources, files):
+    """Bind documents by explicit input path or unique citation-key filename."""
+    documents = {}
+    for source in sources:
+        relative = source.get("text_file")
+        if relative:
+            names = [Path(relative).as_posix()]
+            if source.get("metadata_file"):
+                names.append((Path(source["metadata_file"]).parent / relative).as_posix())
+            candidates = [name for name in dict.fromkeys(names) if name in files]
+        else:
+            candidates = [name for name in files
+                          if Path(name).stem.casefold() == source["key"].casefold()]
+        entries = []
+        if len(candidates) == 1:
+            name = candidates[0]
+            entries.append({"file": name, "access": "text", "text": files[name]})
+        if source.get("abstract"):
+            entries.append({"file": source["metadata_file"], "access": "abstract",
+                            "text": source["abstract"]})
+        documents[str(source["number"])] = entries
+    return documents
+
+
+def _quote_locations(entries, quote):
+    hits = []
+    for doc in entries:
+        text = doc["text"]
+        if quote not in C.normalize_quote(text):
+            continue
+        hit = {"file": doc["file"], "access": doc["access"]}
+        if doc["access"] == "text":
+            # Prefer an exact line; multi-line matches retain the file.
+            for line, raw in enumerate(text.splitlines(), 1):
+                if quote in C.normalize_quote(raw):
+                    hit["line"] = line
+                    break
+        hits.append(hit)
+    return hits
+
+
 
 
 def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
     sources = _find_sources(in_dir)
     wk_dir.mkdir(parents=True, exist_ok=True)
-    corpus_text = _read_corpus(in_dir)
+    material_files = _read_corpus_files(in_dir)
+    corpus_text = "\n".join(material_files.values())
     C.write_json(wk_dir / "sources.json", {"sources": sources, "count": len(sources),
-                                           "corpus_text": corpus_text})
+                                           "corpus_text": corpus_text,
+                                           "source_documents": _source_documents(sources, material_files)})
 
     disc = C.discover_inputs(in_dir)
     case = {}
@@ -355,7 +405,7 @@ _BOUNDED_GAP = re.compile(
 # check：全部机械校验集中于此，check 与 selftest 共用
 # ---------------------------------------------------------------------------
 
-def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "") -> dict:
+def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "", source_documents=None) -> dict:
     text = manuscript.get("text", "")
     citations = _extract_citations(text)
     n_sources = len(sources)
@@ -420,6 +470,7 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
                         for statement in _split_statements(text)]
     mapped_statements = set()
     evidence_checks = []
+    grounded_occurrences = set()
     for i, cl in enumerate(claims, start=1):
         nums = cl.get("source_numbers", [])
         if not nums:
@@ -441,13 +492,36 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
             claimed_numbers.update(nums)
         quote = C.normalize_quote(str(cl.get("quote") or ""))
         quote_status = "not_provided"
+        locators = []
         if quote:
-            quote_status = "corpus_unavailable" if not corpus_norm else (
-                "found_in_corpus" if quote in corpus_norm else "not_found")
-            if quote_status == "not_found":
-                issues.append(f"claim_{i}_quote_not_found")
+            if source_documents is None:
+                quote_status = "corpus_unavailable" if not corpus_norm else (
+                    "found_in_corpus" if quote in corpus_norm else "not_found")
+            elif valid:
+                for number in dict.fromkeys(nums):
+                    entries = source_documents.get(str(number), [])
+                    hits = _quote_locations(entries, quote)
+                    locators.extend({"source_number": number, **hit} for hit in hits)
+                if locators:
+                    quote_status = "found_in_cited_source"
+                elif any(source_documents.get(str(number)) for number in nums):
+                    quote_status = "wrong_source" if quote in corpus_norm or any(
+                        _quote_locations(entries, quote) for entries in source_documents.values()) else "not_found"
+                else:
+                    quote_status = "source_text_unavailable"
+            if quote_status in ("not_found", "wrong_source"):
+                issues.append(f"claim_{i}_quote_{quote_status}")
+        if linked and anchor:
+            grounded_occurrences.update((j, hit["source_number"]) for j in linked for hit in locators)
         evidence_checks.append({"citation_linked": bool(linked) and bool(anchor),
-                                "quote_status": quote_status})
+                                "quote_status": quote_status, "quote_locators": locators})
+    if source_documents is not None and "gap" in spans:
+        gap_statements = set(_split_statements(spans["gap"]))
+        for j, (statement, refs) in enumerate(cited_statements):
+            if statement in gap_statements:
+                for n in sorted(refs):
+                    if (j, n) not in grounded_occurrences:
+                        issues.append(f"gap_citation_missing_source_excerpt=[{n}] {statement[:80]}")
     for c in citations:
         if c not in claimed_numbers:
             issues.append(f"citation_without_claim={c}")
@@ -482,7 +556,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     corpus_text = sources_data.get("corpus_text", "")
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
     claim_map = C.read_json(wk_dir / "claim_map.json", {})
-    verification = _run_checks(sources, manuscript, claim_map, corpus_text)
+    verification = _run_checks(sources, manuscript, claim_map, corpus_text, sources_data.get("source_documents"))
     C.write_json(wk_dir / "verification.json", verification)
     result["verification"] = {"checks": [], "fail_count": verification["fail_count"],
                               "warn_count": verification["warn_count"]}
@@ -664,7 +738,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     change_log = C.read_json(wk_dir / "change_log.json", {})
     sources_data = C.read_json(wk_dir / "sources.json", {})
     sources = sources_data.get("sources", [])
-    verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""))
+    verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""),
+                               sources_data.get("source_documents"))
     C.write_json(wk_dir / "verification.json", verification)
     missing_information = _build_missing_information(sources, manuscript, claim_map)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -697,15 +772,16 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
             "verified": False,
             "citation_linked": check["citation_linked"],
             "quote_status": check["quote_status"],
+            "quote_locators": check["quote_locators"],
         })
     result["evidence"] = evidence
-    if any(row["quote_status"] in ("not_provided", "corpus_unavailable") for row in evidence):
+    if any(row["quote_status"] in ("not_provided", "corpus_unavailable", "source_text_unavailable") for row in evidence):
         note = "部分论断缺少可核对的原文引句，仍需对照引文来源确认转述。"
         if note not in result.get("uncertainty", []):
             result.setdefault("uncertainty", []).append(note)
 
     # 来源逐条记录已在 prep 写入 result.sources，这里不再覆盖为计数。
-    result["sources"] = sources
+    result["sources"] = [{k: v for k, v in item.items() if k != "abstract"} for item in sources]
 
     primary = {
         "manuscript_path": str(manuscript_path) if manuscript_path.is_file() else None,

@@ -1,6 +1,12 @@
 # 写作08｜引言与相关工作写作
 
-**v1.3.0** 聚焦逐句引用核对和研究空白的范围。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+**v1.4.0** 在逐句校验上补充按文献核对引句和研究空白证据。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+
+## v1.4.0 验证
+
+用两篇自建文献试跑 `prep → check → finalize`。同一句限制只出现在文献 B，在空白段挂到文献 A 时报告来源不符和缺少支持引句，状态为 partial。改引文献 B 后，报告给出 `limits.txt:2`，其余检查通过。匹配针对提供的可读文本或摘要，未证明科学论断成立。不可读 PDF 和复杂的跨文献推导仍需 Agent 审阅。
+
+## v1.3.0 回归
 
 | 自建复现 | v1.2.0 | v1.3.0 |
 |---|---|---|
