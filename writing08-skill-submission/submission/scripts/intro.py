@@ -310,7 +310,7 @@ def _split_statements(text: str) -> list:
     """
     parts = []
     for chunk in re.split(r"\n+", text):
-        for sub in re.split(r"(?<=[.!?。！？])\s*", chunk):
+        for sub in re.split(r"(?<=[。！？!?])\s*|(?<=\.)\s+(?!\[\d)", chunk):
             s = sub.strip()
             if s:
                 parts.append(s)
@@ -318,18 +318,37 @@ def _split_statements(text: str) -> list:
 
 
 def _section_positions(text: str) -> dict:
-    """返回每个段落标题首次出现位置与（到下一标题的）区间。"""
-    found = {}
-    for name, pat in _SECTION_MARKERS:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            found[name] = m.start()
-    ordered = sorted(found.items(), key=lambda kv: kv[1])
+    """Find section boundaries from headings, never from a word in prose."""
+    headings = list(re.finditer(r"(?m)^ {0,3}#{1,6}[ \t]+([^\n]+)", text))
     spans = {}
-    for i, (name, start) in enumerate(ordered):
-        end = ordered[i + 1][1] if i + 1 < len(ordered) else len(text)
-        spans[name] = text[start:end]
+    for i, heading in enumerate(headings):
+        label = heading.group(1).strip().strip("#").strip()
+        for name, pattern in _SECTION_MARKERS:
+            if name in spans or not re.fullmatch(r"(?:\d+(?:\.\d+)*[.、]?\s+)?" + pattern, label, re.I):
+                continue
+            level = len(heading.group(0).lstrip().split()[0])
+            end = next((other.start() for other in headings[i + 1:]
+                        if len(other.group(0).lstrip().split()[0]) <= level), len(text))
+            spans[name] = text[heading.start():end]
+            break
     return spans
+
+
+def _claim_text(text):
+    return C.normalize_quote(re.sub(r"\[\d+(?:\s*[-–,]\s*\d+)*\]", "", text)).strip(" .。!！?？")
+
+
+_ABSOLUTE_GAP = re.compile(
+    r"尚无.{0,20}(?:研究|工作|文献)|从未.{0,16}(?:研究|探索)|无人.{0,10}(?:研究|探索)"
+    r"|\b(?:no (?:prior )?(?:study|studies|work) (?:has |have )?|never been )"
+    r"(?:addressed|studied|examined|explored|investigated)\b"
+    r"|\bno (?:prior|previous|existing) (?:work|study|studies) (?:on|of|about)\b",
+    re.I,
+)
+_BOUNDED_GAP = re.compile(
+    r"所引|所审阅|给定材料|这些(?:研究|工作|文献)|上述(?:研究|工作|文献)"
+    r"|\b(?:among|in) the (?:reviewed|cited|supplied|provided)\b", re.I,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -344,16 +363,11 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
     issues, warnings = [], []
 
     # 1) 四段齐全 + 按 背景<相关工作<空白<贡献 顺序承接
-    positions = {}
-    for name, pat in _SECTION_MARKERS:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            positions[name] = m.start()
-    missing = [name for name, _ in _SECTION_MARKERS if name not in positions]
-    for name in missing:
-        issues.append(f"missing_section={name}")
-    present_order = sorted(positions, key=lambda n: positions[n])
-    canonical = [n for n, _ in _SECTION_MARKERS if n in positions]
+    canonical = [name for name, _ in _SECTION_MARKERS if name in spans]
+    for name, _ in _SECTION_MARKERS:
+        if name not in spans:
+            issues.append(f"missing_section={name}")
+    present_order = list(spans)
     if present_order and present_order != canonical:
         issues.append(f"section_order_wrong={','.join(present_order)}")
 
@@ -383,6 +397,9 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         gap_cites = _extract_citations(spans["gap"])
         if not gap_cites:
             issues.append("gap_without_citation")
+        for statement in _split_statements(spans["gap"]):
+            if _ABSOLUTE_GAP.search(statement) and not _BOUNDED_GAP.search(statement):
+                issues.append(f"gap_overclaims_literature={statement[:80]}")
     else:
         issues.append("missing_section=gap")
 
@@ -399,24 +416,45 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
     claims = claim_map.get("claims", [])
     claimed_numbers = set()
     corpus_norm = C.normalize_quote(corpus_text)
+    cited_statements = [(statement, set(_extract_citations(statement)))
+                        for statement in _split_statements(text)]
+    mapped_statements = set()
+    evidence_checks = []
     for i, cl in enumerate(claims, start=1):
         nums = cl.get("source_numbers", [])
         if not nums:
             issues.append(f"claim_{i}_no_source")
-        for n in nums:
-            if n < 1 or n > n_sources:
-                issues.append(f"claim_source_unmapped={n}")
-            claimed_numbers.add(n)
-        if not str(cl.get("anchor", "")).strip():
+        valid = bool(nums) and all(type(n) is int and 1 <= n <= n_sources for n in nums)
+        if not valid and nums:
+            issues.append(f"claim_source_unmapped={i}")
+        anchor = str(cl.get("anchor", "")).strip()
+        if not anchor:
             issues.append(f"claim_{i}_no_anchor")
-        # claim.quote 与素材语料做 normalize_quote 子串匹配（有全文时；失败仅 warning）
-        q = str(cl.get("quote", "") or "").strip()
-        if q and corpus_norm:
-            if C.normalize_quote(q) not in corpus_norm:
-                warnings.append(f"claim_{i}_quote_not_found")
+        claim = _claim_text(str(cl.get("claim") or ""))
+        linked = [j for j, (statement, refs) in enumerate(cited_statements)
+                  if valid and claim and claim in _claim_text(statement) and set(nums) <= refs]
+        if not linked:
+            issues.append(f"claim_{i}_not_linked_to_cited_statement")
+        else:
+            for j in linked:
+                mapped_statements.update((j, n) for n in nums)
+            claimed_numbers.update(nums)
+        quote = C.normalize_quote(str(cl.get("quote") or ""))
+        quote_status = "not_provided"
+        if quote:
+            quote_status = "corpus_unavailable" if not corpus_norm else (
+                "found_in_corpus" if quote in corpus_norm else "not_found")
+            if quote_status == "not_found":
+                issues.append(f"claim_{i}_quote_not_found")
+        evidence_checks.append({"citation_linked": bool(linked) and bool(anchor),
+                                "quote_status": quote_status})
     for c in citations:
         if c not in claimed_numbers:
             issues.append(f"citation_without_claim={c}")
+    for j, (statement, refs) in enumerate(cited_statements):
+        for n in sorted(refs):
+            if (j, n) not in mapped_statements:
+                issues.append(f"citation_occurrence_without_claim=[{n}] {statement[:70]}")
 
     # 8) 未被引用的来源仅告警，不判失败
     cited = set(citations)
@@ -424,12 +462,12 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         if s["number"] not in cited:
             warnings.append(f"source_unused={s['number']}")
 
-    issues = issues[:40]
     verification = {
         "citation_count": len(citations), "source_count": n_sources,
-        "claim_count": len(claims), "issues": issues, "warnings": warnings[:20],
+        "claim_count": len(claims), "issues": issues[:40], "warnings": warnings[:20],
         "fail_count": len(issues), "warn_count": len(warnings),
         "sections_found": sorted(spans.keys()),
+        "evidence_checks": evidence_checks,
     }
     return verification
 
@@ -492,6 +530,7 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     good_claims = {"claims": [
         {"claim": "规则方法", "source_numbers": [1], "anchor": "相关工作第1段"},
         {"claim": "学习式方法", "source_numbers": [2], "anchor": "相关工作第1段"},
+        {"claim": "均假设有文字层，未覆盖扫描件", "source_numbers": [1, 2], "anchor": "研究空白第1段"},
     ]}
     good = _run_checks(srcs, {"text": good_text}, good_claims)
 
@@ -505,8 +544,8 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                         {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
                                      "quote": "this sentence is not in the corpus"}]},
                         corpus)
-    quote_ok = not any("quote_not_found" in w for w in q_ok["warnings"])
-    quote_bad = any("claim_1_quote_not_found" in w for w in q_bad["warnings"])
+    quote_ok = not any("quote_not_found" in w for w in q_ok["issues"])
+    quote_bad = any("claim_1_quote_not_found" in w for w in q_bad["issues"])
 
     expect_bad = ["citation_without_source", "unsourced_claim", "banned_phrase",
                   "gap_without_citation", "contributions_missing_anchor", "related_work_no_grouping"]
@@ -625,21 +664,16 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     change_log = C.read_json(wk_dir / "change_log.json", {})
     sources_data = C.read_json(wk_dir / "sources.json", {})
     sources = sources_data.get("sources", [])
-    verification = C.read_json(wk_dir / "verification.json", {})
-    # Never trust a stale/missing verification file: recompute from sources +
-    # manuscript + claim_map so status always reflects the actual field values.
-    if not isinstance(verification, dict) or "fail_count" not in verification:
-        verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""))
-        C.write_json(wk_dir / "verification.json", verification)
+    verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""))
+    C.write_json(wk_dir / "verification.json", verification)
     missing_information = _build_missing_information(sources, manuscript, claim_map)
-    status = _decide_status(verification, missing_information)
-
     out_dir.mkdir(parents=True, exist_ok=True)
+    manuscript_path = out_dir / "manuscript.md"
     if text:
-        try:
-            (out_dir / "manuscript.md").write_text(text, encoding="utf-8")
-        except Exception:
-            pass
+        manuscript_path.write_text(text, encoding="utf-8")
+    else:
+        manuscript_path.unlink(missing_ok=True)
+    C.write_json(out_dir / "verification.json", verification)
     cmd_sources(wk_dir, out_dir)
     cmd_map(wk_dir, out_dir)
     try:
@@ -650,27 +684,31 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     except Exception:
         pass
 
-    # 事实与来源映射：把 claim_map 逐条转成 evidence（source_number 可回来源）。
-    n_sources = len(sources)
+    # Structural linkage and corpus matching are separate from semantic verification.
     evidence = []
     for i, cl in enumerate(claim_map.get("claims", []), start=1):
         nums = cl.get("source_numbers", [])
-        all_ok = all(1 <= n <= n_sources for n in nums) if nums else False
+        check = verification["evidence_checks"][i - 1]
         evidence.append({
             "id": f"E{i}", "claim": cl.get("claim", ""),
             "quote": cl.get("quote", ""),
             "source_numbers": nums,
             "locator": {"source_number": nums[0] if nums else None, "anchor": cl.get("anchor", "")},
-            "verified": bool(nums) and all_ok,
+            "verified": False,
+            "citation_linked": check["citation_linked"],
+            "quote_status": check["quote_status"],
         })
     result["evidence"] = evidence
+    if any(row["quote_status"] in ("not_provided", "corpus_unavailable") for row in evidence):
+        note = "部分论断缺少可核对的原文引句，仍需对照引文来源确认转述。"
+        if note not in result.get("uncertainty", []):
+            result.setdefault("uncertainty", []).append(note)
 
     # 来源逐条记录已在 prep 写入 result.sources，这里不再覆盖为计数。
-    if not result.get("sources"):
-        result["sources"] = [{"number": s["number"], "title": s["title"]} for s in sources]
+    result["sources"] = sources
 
     primary = {
-        "manuscript_path": str(out_dir / "manuscript.md"),
+        "manuscript_path": str(manuscript_path) if manuscript_path.is_file() else None,
         "sections": _section_positions(text),
         "claims": claim_map.get("claims", []),
         "task_spec": C.read_json(wk_dir / "task_spec.json", {}),
@@ -690,6 +728,35 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
     result["output_contract"] = contract if contract is not None else result.get("output_contract", {})
+    values = {
+        "manuscript": text, "text": text, "manuscript_path": primary["manuscript_path"],
+        "claim_source_map": primary["claims"], "claim_map": primary["claims"],
+        "change_log": change_log.get("changes", []), "changes": change_log.get("changes", []),
+    }
+    for name, section in primary["sections"].items():
+        values[name] = section.partition("\n")[2].strip()
+    if isinstance(contract, dict):
+        specs = contract.get("properties", contract)
+        fields = list(specs) if isinstance(specs, dict) else []
+        required = contract.get("required", fields)
+        if isinstance(contract.get("fields"), list):
+            fields = required = contract["fields"]
+    else:
+        fields = required = contract if isinstance(contract, list) else []
+    result["changes"] = values["changes"]
+    result["primary_result"] = primary
+    result["verification"] = verification
+    for key in fields:
+        if not isinstance(key, str) or key in ("status", "fields", "type", "required"):
+            continue
+        if key in values:
+            result[key] = values[key]
+        elif key not in result:
+            result[key] = None
+        if key in required and result[key] in (None, ""):
+            missing_information.append({"field": key, "required": True, "value": None,
+                                        "reason": "案例要求的字段尚未填入可用内容。"})
+    status = _decide_status(verification, missing_information)
     result["status"] = status
     result["missing_information"] = missing_information
     result["summary"] = (
@@ -698,12 +765,11 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         f"校验 fail {verification.get('fail_count', 0)}，必填字段缺失 {len(missing_information)}。"
     )
     artifacts = []
-    for rel in ("manuscript.md", "sources_used.md", "claim_source_map.md", "change_log.md"):
+    for rel in ("manuscript.md", "sources_used.md", "claim_source_map.md", "change_log.md", "verification.json"):
         p = out_dir / rel
         if p.exists():
             artifacts.append({"path": str(p), "kind": "markdown"})
     result["artifacts"] = artifacts
-    result["primary_result"] = primary
     result["coverage"] = result.get("coverage", {})
 
     if status == "partial":

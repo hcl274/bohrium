@@ -8,10 +8,10 @@
 
 1. 编造文献/作者/年份/数字 → 只用素材，缺失标 `unknown`。
 2. 相关工作按年份逐篇罗列 → 分组矩阵（问题/方法/数据）+ `related_work_no_grouping` 校验。
-3. 空白凭空说"尚未研究" → 空白段必须含已引文献 `[N]`（`gap_without_citation` 校验）。
+3. 空白凭空说"尚未研究" → 空白段必须含已引文献，校验也会拦截常见无范围的绝对化空白写法。
 4. 贡献无锚点 → 每条贡献必须有 图/表/节/实验/结果/数据 锚点（`contributions_missing_anchor` 校验）。
 5. "近年来受到广泛关注"空转铺垫 → 禁用词表 + 校验拦截。
-6. 引用挂空/编号不一致 → 编号一致性 + 引用→论断映射校验（`citation_without_claim`）。
+6. 引用挂空/编号不一致 → 编号一致性 + 逐句核查引用与对应论断（`citation_occurrence_without_claim`）。
 
 ## 方法
 
@@ -29,6 +29,7 @@
   - `sources_used.md` 编号来源清单
   - `claim_source_map.md` 论断→来源映射
   - `change_log.md` 修改记录
+  - `verification.json` 终稿重新校验的报告
   - `result.json` 结构化结果（16 必填顶层字段 + `missing_information`；`evidence` 由 claim_map 逐条生成，`sources` 为逐条来源记录，`status` 由字段值与校验结果算出）
 
 ## 调用步骤

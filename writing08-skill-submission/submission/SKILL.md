@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.2.0
+version: 1.3.0
 license: MIT
 ---
 
@@ -35,6 +35,7 @@ license: MIT
 3. **写论断映射**：每条关于他人工作的论断写进 `work/claim_map.json`（见"论断映射 schema"）。
 4. **机械核验**：`python3 <skill_root>/scripts/intro.py check`。校验四段齐全且按序、每条 `[N]` 可回来源、相关工作有分组比较、空白段有引用、贡献有锚点、论断可映射、无空转铺垫。
 5. **只改 fail 项**：读 `work/verification.json` 的 `issues[]`，补引用/补分组/删空转/补锚点/补映射，重跑 check，直到 `fail_count=0` 且 `missing_information=[]`。
+5a. **限制研究空白的范围**：写明已审阅文献、具体设定或未覆盖场景，逐条核对依据。用已引文献支持针对该文献集合的陈述，避免推成整个领域没有研究。
 6. **无条件收尾**：`python3 <skill_root>/scripts/intro.py finalize`。组装 `manuscript.md` + `sources_used.md` + `claim_source_map.md` + `change_log.md` + `result.json`（`evidence` 由 claim_map 自动生成，`missing_information` 列出空必填字段，`status` 由字段算）。
 
 ### 逐段可执行模板（Agent 必须按此填，不允许泛化段落）
@@ -84,7 +85,7 @@ license: MIT
 }
 ```
 
-要求：每条关于他人工作的论断都要有一条 claim；`source_numbers` 可回 `sources_used`；`anchor` 定位到正文位置；`quote` 为空时不编造。
+要求：每个带引用的正文句子都要有对应映射。同一个编号在相关工作和研究空白重复使用时，两处都要登记。将正文句中的实际论断原样复制到 `claim`，可省略其中的编号。`source_numbers` 可回 `sources_used`；`anchor` 定位到正文位置；`quote` 为空时不编造。
 
 ## Validation
 
@@ -96,7 +97,7 @@ license: MIT
 4. **相关工作有分组比较**：相关工作段需同时命中比较词（`_GROUPING_HINTS`）和 ≥2 个不同路线/方法词（`_ROUTE_WORDS`），否则 `related_work_no_grouping`。
 5. **空白由引用推出**：研究空白段必须含至少一条 `[N]`（`gap_without_citation`）。
 6. **贡献有锚点**：贡献条目必须含 图/表/节/§/Fig/Table/Eq/实验/结果/数据 等锚点（`contributions_missing_anchor`）。
-7. **论断映射完整 + 逐字可核**：每条 claim 必须有 `source_numbers` 与 `anchor`；有全文语料时 `claim.quote` 做 NFKC 子串匹配（未命中记 warning，不误伤 paraphrase）。
+7. **论断映射完整 + 逐字可核**：每条 claim 必须有 `source_numbers` 与 `anchor`；有可读语料时对自称逐字引句的 `claim.quote` 做规范化子串核对，未命中须更正或留空并说明。语料命中仅代表文本存在，仍需对照具体文献核实转述。
 8. **必填字段自洽**：`finalize` 额外生成 `missing_information`（四段内容非空、每来源 title/authors/year 非空、claims 非空），`status=ok` 仅当 `fail_count=0` 且 `missing_information=[]`。
 
 ### 提交前自检清单
@@ -122,7 +123,7 @@ license: MIT
 | 贡献无锚点 | `contributions_missing_anchor` | 每条贡献补 图/表/节/实验/结果/数据 锚点 |
 | 空转铺垫 | `banned_phrase_in=*` | 删除禁用词，改成具体问题 + 来源 |
 | 必填元数据缺失 | `missing_information` 非空 | `status=partial`；逐项补 title/authors/year，或如实标 `unknown` 并记入 `uncertainty` |
-| 引用查不到原文 | 元数据缺失 / quote 未命中 | 元数据标 `unknown`，`pending_human` 注明；quote 未命中记 warning |
+| 引用查不到原文 | 元数据缺失 / quote 未命中 | 元数据标 `unknown`，`pending_human` 注明；quote 未命中报告问题 |
 | 引用格式冲突 | task_spec 为 author-year 类而正文用 `[N]` | `uncertainty` 提示按目标格式重新渲染 |
 
 ## 预算与断点

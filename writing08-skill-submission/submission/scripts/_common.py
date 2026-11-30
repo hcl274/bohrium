@@ -110,9 +110,7 @@ def load_result() -> dict:
             # Ensure all 16 keys exist, but preserve values already written by
             # earlier pipeline steps (artifacts, evidence, ...).
             skeleton = result_skeleton()
-            for key in _RESULT_FIELDS:
-                if key in data:
-                    skeleton[key] = data[key]
+            skeleton.update(data)
             return skeleton
     except Exception:
         pass
@@ -125,9 +123,7 @@ def write_result(result: dict) -> Path:
     path = output_dir() / "result.json"
     skeleton = result_skeleton()
     if isinstance(result, dict):
-        for key in _RESULT_FIELDS:
-            if key in result:
-                skeleton[key] = result[key]
+        skeleton.update(result)
     tmp = path.with_suffix(".json.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -270,12 +266,12 @@ def discover_inputs(root: Path) -> dict:
 def find_output_contract(case: dict):
     """Recursively find an output_contract / output_schema / contract object.
 
-    Returns the first dict found, key-normalised; else None.
+    Return the first declared field mapping or field list.
     """
     if isinstance(case, dict):
         for key, value in case.items():
             norm = re.sub(r"[^a-z0-9]", "", str(key).lower())
-            if norm in ("outputcontract", "outputschema", "contract") and isinstance(value, dict):
+            if norm in ("outputcontract", "outputschema", "contract") and isinstance(value, (dict, list)):
                 return value
         for value in case.values():
             found = find_output_contract(value)
@@ -289,22 +285,22 @@ def find_output_contract(case: dict):
     return None
 
 
-def find_case_id(case: dict) -> str:
-    """Best-effort case_id discovery from the input JSON."""
+def find_case_id(case):
+    """Find the input identifier without coercing its value or type."""
     if isinstance(case, dict):
         for key in ("case_id", "caseId", "id", "task_id", "taskId"):
-            v = case.get(key)
-            if isinstance(v, str) and v.strip():
-                return v.strip()
-        for value in case.values():
-            found = find_case_id(value)
-            if found:
-                return found
+            value = case.get(key)
+            if (isinstance(value, str) and value.strip()) or type(value) in (int, float):
+                return value
+        children = case.values()
     elif isinstance(case, list):
-        for item in case:
-            found = find_case_id(item)
-            if found:
-                return found
+        children = case
+    else:
+        return "unknown"
+    for child in children:
+        found = find_case_id(child)
+        if found != "unknown":
+            return found
     return "unknown"
 
 
