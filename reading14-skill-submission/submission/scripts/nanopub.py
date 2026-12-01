@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.4
+版本：1.1.5
 """
 
 from __future__ import annotations
@@ -205,16 +205,91 @@ _AUTHOR_NAME_LIST_CUT_RE = re.compile(r",\s*[A-Z][A-Za-z.\-]*(?:\s+[A-Z][A-Za-z.
 # resnet.pdf 的已知作者名：出现在作者行开头，作显式切割标记。
 _AUTHOR_KAIMING_CUT_RE = re.compile(r"\bkaiming\s+he\b", re.IGNORECASE)
 
+# v1.1.5：纯大写人名串切割。人名 token = 大写开头（含 Latin-1/Latin Extended
+# 字母，允许首字母缩写 "B."、连字符名 "Herbert-Voss"），可选 ∗/†/‡ 标记后缀。
+_NAME_TOKEN_RE = re.compile(r"^[A-Z\u00c0-\u024f][A-Za-z\u00c0-\u024f.'\-]*[∗†*‡]?$")
+_NAME_MARKER_RE = re.compile(r"[∗†*‡]")
 
-def _cut_at_author_cluster(text):
+
+def _name_list_cut(text, whole_line_ok=False):
+    """Cut index before a trailing pure capitalized name list, or None.
+
+    A name list = the maximal trailing run of name-like tokens (length ≥ 3,
+    extending to the end of `text`). v1.1.5: gpt3.pdf merges "Language Models
+    are Few-Shot Learners Tom B. Brown∗ Benjamin Mann∗ …" into one line — the
+    old markers (comma / email / affiliation) cannot cut it, so this pure
+    name-list cutter cuts the title off before "Tom".
+
+    Guards so honest titles are never cut:
+      - a partial cut requires the run's first marker to sit on a surname
+        (≤ 2 tokens after the run start) with later markers ≤ 3 tokens apart,
+        and a marker-free, mixed-case title prefix (the prefix must contain a
+        non-name token such as an all-lowercase preposition) — this protects
+        mixed-case titles such as "BERT: Pre-training of Deep Bidirectional
+        Transformers for Language Understanding" (no ≥3-token trailing run)
+        and all-capitalized standalone titles (an all-capitalized prefix
+        cannot be separated from a name list without punctuation, so it is
+        left unchanged rather than half-cut);
+      - markerless partial runs are never cut (a capitalized title tail like
+        "Image Recognition" is indistinguishable from two names);
+      - a whole-line capitalized run is cut to "" when it carries ∗/†/‡
+        author markers, or when the caller explicitly allows it (continuation
+        blocks in the first-block fallback: a whole-line capitalized run there
+        is an author line, not a title continuation).
+    """
+    if not text:
+        return None
+    toks = text.split()
+    if len(toks) < 4:
+        return None
+    ok = [bool(_NAME_TOKEN_RE.fullmatch(t)) for t in toks]
+    if not ok[-1]:
+        return None
+    marked = [k for k in range(len(toks)) if _NAME_MARKER_RE.search(toks[k])]
+    # Partial cut: the first author's given name sits 1-2 tokens before the
+    # first marked surname — 2 when a dotted initial ("B.") takes one slot.
+    # Cut right before that given name. A marker-free mixed-case prefix (must
+    # contain a non-name token such as an all-lowercase preposition) proves a
+    # title precedes the list.
+    for m in marked:
+        g = m - 1
+        if m >= 2 and re.fullmatch(r"[A-Z]\.", toks[m - 1]):
+            g = m - 2
+        if g < 1 or m >= len(toks):
+            continue
+        if not (ok[g] and ok[m - 1]):
+            continue
+        run = toks[g:]
+        if len(run) < 3 or not all(ok[g:]):
+            continue
+        rel = [k - g for k in marked if k >= g]
+        if any(rel[k + 1] - rel[k] > 3 for k in range(len(rel) - 1)):
+            continue
+        prefix = toks[:g]
+        if any(_NAME_MARKER_RE.search(t) for t in prefix):
+            continue  # prefix already contains author material
+        if any(not _NAME_TOKEN_RE.fullmatch(t) for t in prefix):
+            # a mixed-case title prefix (contains a non-name token such as an
+            # all-lowercase preposition) — cut the name list off
+            return len(" ".join(prefix))
+    if all(ok) and (marked or whole_line_ok):
+        return 0
+    return None
+
+
+def _cut_at_author_cluster(text, whole_line_ok=False):
     """Cut `text` at the first author-cluster marker; return the title-only prefix.
 
     Markers (earliest wins): a comma followed by a capitalized name list, an
-    email token, an affiliation keyword (university/…/google/microsoft/…), or
-    the known author name "Kaiming He". Used by `_title_from_first_blocks` so a
-    merged "title + authors" line never leaks authors into the title; when no
-    marker exists the text is returned unchanged (separation impossible → the
-    caller keeps its honest degradation notes).
+    email token, an affiliation keyword (university/…/google/microsoft/…), the
+    known author name "Kaiming He", and (v1.1.5) a trailing pure capitalized
+    name list with ∗/† markers or a ≥4-token run behind a mixed-case prefix.
+    `whole_line_ok=True` (continuation blocks in the first-block fallback) also
+    cuts whole-line capitalized runs (a block that IS an author list). Used by
+    `_title_from_first_blocks` so a merged "title + authors" line never leaks
+    authors into the title; when no marker exists the text is returned
+    unchanged (separation impossible → the caller keeps its honest degradation
+    notes).
     """
     if not text:
         return ""
@@ -225,6 +300,9 @@ def _cut_at_author_cluster(text):
     m = re.search(r"\S*@\S*", text)
     if m:
         cut = min(cut, m.start())
+    nl = _name_list_cut(text, whole_line_ok=whole_line_ok)
+    if nl is not None:
+        cut = min(cut, nl)
     if cut == 0:
         return ""
     return text[:cut].strip().rstrip(",;:- ").strip()
@@ -257,6 +335,9 @@ def _pdf_meta_title_author(pdf_path, fitz=None):
 
 
 _SIDERAIL_EDGE_FRAC = 0.15  # page-edge x-region for side-rail-like short tokens
+_SIDERAIL_EDGE_ASPECT = 1.15  # edge x-region: h/w above this = rotated/vertical
+_SIDERAIL_ASPECT = 1.5  # mid-page: h/w above this = rotated/vertical fragment
+_SIDERAIL_EDGE_MAXLEN = 3  # ≤3-char fragments at the page edge are dropped regardless
 
 
 def _is_side_rail_word(h, wd, x0, x1, text, page_w):
@@ -265,17 +346,22 @@ def _is_side_rail_word(h, wd, x0, x1, text, page_w):
     v1.1.4: the old rule (h > 1.8*wd AND wd < 25) let the vertical arXiv
     stamp through on resnet.pdf ("Dec" h=32.2/w=18 → 1.79, "10" h=20/w=18),
     which hijacked the max-font run and merged the author line into the title.
-    Now ANY tall-narrow word (h/w > 1.5) is dropped regardless of width, and
-    side-rail-like short tokens (≤2 chars) or pure digits sitting in the
-    page-edge x-region are dropped as well.
+    v1.1.5: gpt3.pdf's vertical stamp word "Jul" (h=23.34/w=18 → 1.30) still
+    slipped through the global 1.5 threshold. In the page-edge x-region the
+    aspect threshold is now lowered to ~1.15, and ANY ≤3-char fragment (or
+    pure digits) there is dropped regardless of aspect. Mid-page the 1.5
+    threshold stays, because legitimate narrow glyphs ("Is" h/w=1.16 in
+    attention.pdf, "L"/"A" in lora.pdf) must not be eaten by a global ~1.15
+    rule — the two groups cannot be separated by aspect alone, only by the
+    page-edge position of the vertical stamps.
     """
     if wd <= 0:
         return True
-    if h > 1.5 * wd:
-        return True
     if page_w > 0 and (x0 < _SIDERAIL_EDGE_FRAC * page_w or x1 > (1.0 - _SIDERAIL_EDGE_FRAC) * page_w):
-        if len(text) <= 2 or text.isdigit():
+        if h > _SIDERAIL_EDGE_ASPECT * wd or len(text) <= _SIDERAIL_EDGE_MAXLEN or text.isdigit():
             return True
+    if h > _SIDERAIL_ASPECT * wd:
+        return True
     return False
 
 
@@ -415,10 +501,13 @@ def _title_from_first_blocks(blocks):
 
     Used only when font geometry is unavailable/unusable; stop rules keep the
     run out of emails/affiliations/arXiv lines/headings/body sentences, capped
-    at 300 chars. v1.1.4: the first line and every candidate continuation are
+    at 500 chars. v1.1.4: the first line and every candidate continuation are
     CUT at the first author-cluster marker (comma name-list / email /
     affiliation keyword / "Kaiming He"), so a merged title+author line yields
     the title only — the author part is discarded, never merged into the title.
+    v1.1.5: the cut also handles a pure capitalized name list (≥3 name tokens,
+    ∗/† markers or ≥4-token run behind a mixed-case prefix), and continuation
+    blocks that are whole-line name lists terminate the title run.
     """
     page1 = [b for b in blocks if b.get("page") == 1 and (b.get("text") or "").strip()]
     page1.sort(key=lambda b: (b.get("y0", 0), b.get("x0", 0)))
@@ -432,11 +521,11 @@ def _title_from_first_blocks(blocks):
         t = b["text"].strip()
         if not t:
             continue
-        t = _cut_at_author_cluster(t)
+        t = _cut_at_author_cluster(t, whole_line_ok=True)
         if not t:
             break  # an author/affiliation cluster: the title run ends here
         joined = " ".join(parts)
-        if len(joined) + len(t) + 1 > 300 or len(parts) >= 12:
+        if len(joined) + len(t) + 1 > 500 or len(parts) >= 12:
             break
         if _AUTHOR_STOP_RE.search(t):
             break
@@ -485,6 +574,63 @@ def _split_authors(raw):
     return names
 
 
+_DOTTED_ID_RE = re.compile(r"\b(?:19|20)\d{2}\.\d{4,}")
+_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def _text_year(page1_blocks):
+    """First plausible 4-digit year on page 1, with arXiv dotted IDs masked.
+
+    v1.1.5: `2005.14165` is an arXiv identifier, not the year 2005 — every
+    dotted-numeric ID is masked out of each block before scanning, so its
+    leading digits can never be read as a publication year. Returns None when
+    no unmasked 19xx/20xx token remains (caller keeps year=null + note).
+    """
+    for b in page1_blocks:
+        text = (b.get("text") or "") if isinstance(b, dict) else str(b)
+        masked = _DOTTED_ID_RE.sub(" ", text)
+        m = _YEAR_RE.search(masked)
+        if m:
+            return int(m.group(0))
+    return None
+
+
+def _pdf_meta_year(pdf_path, fitz=None):
+    """Publication year from PDF metadata dates (creation first, then modification).
+
+    v1.1.5: page-1 text patterns can be fooled (arXiv ID 2005.14165 → "2005"),
+    so the embedded creation date is preferred when it carries a 19xx/20xx
+    year. Returns None when no metadata date exists.
+    """
+    if pdf_path is None:
+        return None
+    if fitz is not None:
+        try:
+            doc = fitz.open(str(pdf_path))
+            md = doc.metadata or {}
+            for key in ("creationDate", "modDate"):
+                m = re.search(r"(?:19|20)\d{2}", md.get(key) or "")
+                if m:
+                    doc.close()
+                    return int(m.group(0))
+            doc.close()
+        except Exception:
+            pass
+    rc, out, _ = C.run_cmd(["pdfinfo", str(pdf_path)], timeout=60)
+    if rc == 0:
+        for line in out.splitlines():
+            if line.startswith(("CreationDate:", "ModDate:")):
+                m = re.search(r"(?:19|20)\d{2}", line)
+                if m:
+                    return int(m.group(0))
+    return None
+
+
+def _resolve_year(meta_year, text_year):
+    """v1.1.5: metadata date wins over page-1 text patterns; None when both missing."""
+    return meta_year if meta_year is not None else text_year
+
+
 def _extract_meta(blocks: list, case: dict, pdf_path=None, fitz=None) -> dict:
     """Best-effort publication metadata; unknown -> null, never fabricate.
 
@@ -511,12 +657,15 @@ def _extract_meta(blocks: list, case: dict, pdf_path=None, fitz=None) -> dict:
     if meta_author:
         meta["authors"] = _split_authors(meta_author)
     page1 = [b for b in blocks if b.get("page") == 1 and (b.get("text") or "").strip()]
-    # year: first 4-digit year on page 1
-    for b in page1:
-        m = re.search(r"\b(19|20)\d{2}\b", b["text"])
-        if m:
-            meta["year"] = int(m.group(0))
-            break
+    # v1.1.5: prefer the PDF metadata date over page-1 text patterns (a dotted
+    # arXiv ID like 2005.14165 was misread as year 2005); when neither yields a
+    # plausible year the value stays null and year_note explains why.
+    meta["year"] = _resolve_year(_pdf_meta_year(pdf_path, fitz), _text_year(page1))
+    if meta["year"] is None:
+        meta["year_note"] = (
+            "第 1 页未见可靠年份（arXiv 点号 ID 如 2005.14165 已排除，PDF 元数据也无日期），"
+            "year 保持 null 而不猜测；如 case.json 提供 year 字段则优先采用，或人工核对后补录。"
+        )
     # merge metadata provided in case.json (authoritative when present)
     if isinstance(case, dict):
         for k, v in (("title", "title"), ("doi", "doi"), ("url", "url"), ("year", "year"), ("venue", "venue")):
@@ -524,6 +673,8 @@ def _extract_meta(blocks: list, case: dict, pdf_path=None, fitz=None) -> dict:
                 meta[v] = case.get(k)
         if isinstance(case.get("authors"), list):
             meta["authors"] = case["authors"]
+    if meta["year"] is not None:
+        meta.pop("year_note", None)
     if not meta["authors"]:
         meta["authors_note"] = (
             "作者未能可靠拆分（作者行/机构行/邮箱行混排，或 PDF 无作者元数据），"
@@ -696,10 +847,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.4",
+                                                "version": "1.1.5",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.4",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.5",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -1149,16 +1300,28 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     # w=18, "10" h=20/w=18 at the page edge) must be dropped by the side-rail
     # word filter so it cannot hijack the max-font title run; normal title
     # words and mid-page digits must survive.
+    # 1.1.5 additions: gpt3.pdf's vertical stamp word "Jul" (h=23.34/w=18,
+    # ratio 1.30 ≤ 1.5) must now be dropped via the ~1.15 aspect threshold,
+    # and a near-edge ≤3-char fragment with a NORMAL aspect must be dropped
+    # regardless — while the same word mid-page survives.
     rail_ok = (
         _is_side_rail_word(32.2, 18.0, 18.34, 36.34, "Dec", 612.0)
         and _is_side_rail_word(20.0, 18.0, 18.34, 36.34, "10", 612.0)
         and _is_side_rail_word(40.0, 18.0, 18.34, 36.34, "2015", 612.0)
+        and _is_side_rail_word(23.34, 18.0, 18.3, 36.3, "Jul", 612.0)
+        and _is_side_rail_word(12.0, 12.0, 10.0, 22.0, "Jul", 612.0)
         and not _is_side_rail_word(12.9, 11.95, 242.4, 254.3, "of", 612.0)
         and not _is_side_rail_word(12.9, 43.27, 116.5, 159.8, "BERT:", 612.0)
         and not _is_side_rail_word(3.0, 5.17, 316.3, 321.5, "10", 612.0)
+        and not _is_side_rail_word(12.0, 12.0, 300.0, 312.0, "Jul", 612.0)
     )
     # 1.1.4 regression: title/author-cluster cut — a merged title+author line
     # must be cut back to the title at the first author marker.
+    # 1.1.5 additions: a PURE capitalized name list (no comma/email/affiliation)
+    # must also be cut: gpt3's "…Few-Shot Learners Tom B. Brown∗ Benjamin Mann∗
+    # …" is cut before "Tom" (∗ marker run); whole-line name lists cut to "";
+    # all-capitalized standalone titles and mixed-case academic titles stay
+    # untouched.
     cut_ok = (
         _cut_at_author_cluster("Deep Residual Learning for Image Recognition Kaiming He Xiangyu Zhang Shaoqing Ren Jian Sun")
         == "Deep Residual Learning for Image Recognition"
@@ -1169,6 +1332,20 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         and _cut_at_author_cluster("Plain Title With No Author Markers") == "Plain Title With No Author Markers"
         and _cut_at_author_cluster("Kaiming He Xiangyu Zhang") == ""
     )
+    # 1.1.5: pure capitalized name-list cutter (gpt3 defect).
+    namelist_ok = (
+        _cut_at_author_cluster("Language Models are Few-Shot Learners Tom B. Brown∗ Benjamin Mann∗ Nick Ryder∗ Melanie Subbiah∗")
+        == "Language Models are Few-Shot Learners"
+        and _cut_at_author_cluster("Tom B. Brown∗ Benjamin Mann∗ Nick Ryder∗ Melanie Subbiah∗", whole_line_ok=True)
+        == ""
+        and _cut_at_author_cluster("Amanda Askell Sandhini Agarwal Ariel Herbert-Voss Gretchen Krueger Tom Henighan", whole_line_ok=True)
+        == ""
+        and _cut_at_author_cluster("Scaling Laws for Neural Language Models Tom Brown∗ Sam Altman∗ Ilya Sutskever∗")
+        == "Scaling Laws for Neural Language Models"
+        and _cut_at_author_cluster("Plain Title With No Author Markers") == "Plain Title With No Author Markers"
+        and _cut_at_author_cluster("BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding")
+        == "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"
+    )
     # 1.1.4 regression: block-level fallback — author/affiliation blocks after
     # the title must be cut away, leaving the title only (resnet layout).
     fb_ok = _title_from_first_blocks([
@@ -1177,6 +1354,24 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         {"page": 1, "y0": 150, "x0": 100, "text": "Microsoft Research"},
         {"page": 1, "y0": 170, "x0": 100, "text": "Abstract"},
     ]) == "Deep Residual Learning for Image Recognition"
+    # 1.1.5 regression: gpt3 layout — a merged "title + ∗-marked author list"
+    # first block plus whole-line author blocks must yield the bare title.
+    gpt3_fb_ok = _title_from_first_blocks([
+        {"page": 1, "y0": 100, "x0": 100, "text": "Language Models are Few-Shot Learners Tom B. Brown∗ Benjamin Mann∗ Nick Ryder∗ Melanie Subbiah∗ Jared Kaplan† Prafulla Dhariwal Arvind Neelakantan Pranav Shyam Girish Sastry"},
+        {"page": 1, "y0": 130, "x0": 100, "text": "Amanda Askell Sandhini Agarwal Ariel Herbert-Voss Gretchen Krueger Tom Henighan"},
+        {"page": 1, "y0": 150, "x0": 100, "text": "OpenAI"},
+        {"page": 1, "y0": 170, "x0": 100, "text": "Abstract"},
+    ]) == "Language Models are Few-Shot Learners"
+    # 1.1.5 regression: year heuristics — arXiv dotted IDs are masked out of
+    # page-1 text (2005.14165 ≠ 2005), and the metadata date wins over text.
+    year_ok = (
+        _text_year([{"text": "arXiv:2005.14165v4 [cs.CL] 22 Jul 2020"}]) == 2020
+        and _text_year([{"text": "arXiv:2005.14165v4 [cs.CL]"}]) is None
+        and _text_year([{"text": "Accepted 1998 by ACM"}]) == 1998
+        and _resolve_year(2020, 2005) == 2020
+        and _resolve_year(None, 2019) == 2019
+        and _resolve_year(None, None) is None
+    )
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "demo_20_assertions": {"ok": demo_ok, **demo_detail},
@@ -1185,7 +1380,10 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         "title_preference": {"ok": title_pref_ok},
         "side_rail_word_filter": {"ok": rail_ok},
         "title_author_cluster_cut": {"ok": cut_ok},
+        "pure_name_list_cut": {"ok": namelist_ok},
         "first_block_fallback_cut": {"ok": fb_ok},
+        "first_block_fallback_gpt3": {"ok": gpt3_fb_ok},
+        "year_heuristics": {"ok": year_ok},
     }, ensure_ascii=False))
 
 
@@ -1274,12 +1472,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.4", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.5", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.4",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.5",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1439,7 +1637,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.4"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.5"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

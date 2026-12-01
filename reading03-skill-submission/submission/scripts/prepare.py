@@ -250,6 +250,45 @@ def _split_words_into_lines(items: list, gutter: tuple | None,
     return lines
 
 
+def _looks_like_heading_line(text: str) -> bool:
+    """行文本是否像标题/章节头（用于单栏水印行的孤立性判定）。
+
+    字母间隔标题（"A Bstract"）折叠后再匹配；短全大写行（"ABSTRACT"）也算。
+    论文标题行（"Attention Is All You Need"）不匹配，保持普通正文行身份。
+    """
+    norm = C.collapse_letterspacing(text or "")
+    if _WORD_HEADING_RE.match(norm) or _REF_HEADER_RE.match(norm):
+        return True
+    if len(norm) <= 40 and _HEADING_RE.match(norm):
+        return True
+    compact = re.sub(r"\s+", "", norm)
+    return bool(len(compact) <= 40 and compact.isalpha() and compact.isupper())
+
+
+def _wm_line_isolated(lines: dict, keys: list, ki: int, page_w: float) -> bool:
+    """单栏文档里「纯水印行」（整行都是页边水印词）是否孤立。
+
+    孤立 = 前一行会 flush 段落（标题样/句尾标点/不存在）且后一行不会并入
+    （不存在或 ≥80 字符，与 build_segments 的并段条件一致）。孤立水印行保留
+    独立成段（与旧版段数一致，如 lora.pdf 首页的 "Oct"）；会并入相邻正文的
+    水印行整体丢弃（如 attention.pdf 首页 "2023" 混进标题-作者段）。
+    """
+    prev_text = ""
+    if ki > 0:
+        prev_items = [it for it in lines.get(keys[ki - 1], [])
+                      if not (it[2] <= 0.10 * page_w)]
+        prev_text = " ".join(it[4] for it in prev_items).strip()
+    next_text = ""
+    if ki + 1 < len(keys):
+        next_items = [it for it in lines.get(keys[ki + 1], [])
+                      if not (it[2] <= 0.10 * page_w)]
+        next_text = " ".join(it[4] for it in next_items).strip()
+    prev_flushes = (not prev_text
+                    or re.search(r"[.!?。！？]\s*$", prev_text)
+                    or _looks_like_heading_line(prev_text))
+    return prev_flushes and (not next_text or len(next_text) >= 80)
+
+
 def _blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
     blocks = []
     try:
@@ -303,16 +342,29 @@ def _blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
             lines = {}
             for (x0, y0, x1, y1, t) in ws:
                 lines.setdefault(round(y0 / 6.0), []).append((x0, y0, x1, y1, t))
+            keys = sorted(lines)
             bid = 0
-            for key in sorted(lines):
+            for ki, key in enumerate(keys):
                 items = lines[key]
-                # v1.3.4：双栏文档（检测到沟槽）里剔除页边水印词（arXiv 竖排水印
-                # "2019"/"24"/"[cs.CL]"/"arXiv:…"，x1 ≤ 10% 页宽；右侧对称），
-                # 防止 "2019 tion model called BERT…" 这类水印与正文混行；
-                # 单栏文档（无沟槽）不剔除，保持与旧版一致的块结构。
-                if gutter is not None and page_w > 0:
-                    items = [it for it in items
-                             if not (it[2] <= 0.10 * page_w or it[0] >= 0.90 * page_w)]
+                # 页边水印词剔除（arXiv 竖排水印 "2023"/"24"/"[cs.CL]"/"arXiv:…"）：
+                #  * 左侧水印（x1 ≤ 10% 页宽）：双栏文档自 v1.3.4 剔除；v1.3.5 起
+                #    单栏文档同样剔除——attention.pdf 首页 "2023"/"[cs.CL]" 混进
+                #    标题-作者段、打断作者提取；
+                #  * 右侧对称水印（x0 ≥ 90% 页宽）：仍只在双栏文档剔除——单栏文档
+                #    右侧常是浮动图/公式（LoRA 首页重参数化图），不得误删。
+                #  剔除后整行变空的「纯水印行」：会并入相邻正文段的一律丢弃；
+                #  孤立的（前后都不会并段）保留独立成段，保持与旧版一致的段数。
+                if page_w > 0:
+                    orig_text = " ".join(it[4] for it in items)
+                    stripped = [it for it in items
+                                if not (it[2] <= 0.10 * page_w
+                                        or (gutter is not None and it[0] >= 0.90 * page_w))]
+                    if stripped or gutter is not None:
+                        items = stripped
+                    elif not _wm_line_isolated(lines, keys, ki, page_w):
+                        items = stripped  # 纯水印行且会并入相邻正文段 → 丢弃
+                else:
+                    orig_text = ""
                 # y 桶内的词按沟槽再分行，避免左右两栏同行混排
                 for sub in _split_words_into_lines(items, gutter, col_edges=col_edges):
                     text = " ".join(it[4] for it in sub)
@@ -322,13 +374,19 @@ def _blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
                     if page_h > 0 and re.fullmatch(r"\d+", text.strip()) \
                             and min(it[1] for it in sub) > 0.9 * page_h:
                         continue
-                    blocks.append({
+                    b = {
                         "id": f"U{pno:04d}{bid:03d}", "page": pno,
                         "x0": min(it[0] for it in sub), "y0": min(it[1] for it in sub),
                         "x1": max(it[2] for it in sub), "y1": max(it[3] for it in sub),
                         "text": text.strip(), "type": "text", "col": 0,
                         "_two_col": gutter is not None,
-                    })
+                    }
+                    # 单栏页剔除水印词后行文本可能缩短（如 lora 首页 "[cs.CL]
+                    # expensive …" 82→74 字符）：若剔除前 ≥80 字符，保持旧版的
+                    # 「长行不并入前段」行为，段号结构不变（lora 仍 1012 段）。
+                    if gutter is None and orig_text and len(orig_text.strip()) >= 80:
+                        b["_wm_was_long"] = True
+                    blocks.append(b)
                     bid += 1
     except Exception:
         pass
@@ -479,6 +537,24 @@ _REF_AUTHOR_START_RE = re.compile(
     r"[A-Z][a-z]+(?:[-'’][A-Z][a-z]+)*[,.]\s"
 )
 _FORMULA_HINT_RE = re.compile(r"[=<>≤≥±×÷∫∑∏√∞∂∇≈≠]|\\[a-zA-Z]+")
+# 含数学符号的行仍可能是完整句散文（正文句）：
+#  * 句尾标点后续大写词（". Due to …"、". Even with …"）＝继续成句；
+#  * 常见散文功能词/动词（the/of/and/with/we/each…）。
+# 命中任一即视为散文句 → 不按纯公式块分类，照常参与 S7/S8/S9 核验。
+_FORMULA_PROSE_CONT_RE = re.compile(r"[.!?]\s+[A-Z]")
+_FORMULA_PROSE_WORD_RE = re.compile(
+    r"\b(?:the|of|and|or|this|that|these|those|with|for|each|their|our|its|"
+    r"his|her|is|are|was|were|has|have|had|we|they|due|from|into|such|also|"
+    r"using|used|use|during|instead)\b",
+    re.IGNORECASE,
+)
+
+
+def _formula_prose(text: str) -> bool:
+    """含数学符号的行是否是完整句散文（只判 prose，不判公式纯度）。"""
+    if _FORMULA_PROSE_CONT_RE.search(text or ""):
+        return True
+    return bool(_FORMULA_PROSE_WORD_RE.search(text or ""))
 
 
 def _has_letterspacing(text: str) -> bool:
@@ -547,7 +623,13 @@ def classify_blocks(blocks: list) -> list:
             # 首行按作者名单开头、后续行按文献条目特征判 ref，避免整区误归正文。
             b["type"] = "ref"
         elif text.count("=") >= 1 and len(text) < 160 and _FORMULA_HINT_RE.search(text):
-            b["type"] = "formula"
+            if _formula_prose(text):
+                # 含数学符号的完整句散文（∑/∈/→ 混排句）：改判正文（参与 S7/S8/S9
+                # 核验），但保持独立单元不并入相邻段落，段号结构与旧版一致。
+                b["type"] = "text"
+                b["_was_formula"] = True
+            else:
+                b["type"] = "formula"
         else:
             b["type"] = "text"
         i += 1
@@ -586,6 +668,14 @@ def build_segments(blocks: list, x_guard: bool = False) -> list:
     for b in blocks:
         t = b["type"]
         if t == "text":
+            if b.get("_was_formula"):
+                # 含数学符号的混排散文句（曾被公式规则命中，v1.3.5 改判正文）：
+                # 保持独立单元、不并入相邻段落，段号结构与旧版一致（bert/lora
+                # 段数不变），且类型为 text 后照常参与 S7/S8/S9 核验。
+                flush()
+                segments.append({"id": "", "page": b["page"], "col": b["col"],
+                                 "type": "text", "text": b["text"].strip()})
+                continue
             if _REF_MARKER_RE.match(b["text"].strip()):
                 # 正文中以 "[N]" 开头的行（引用标记恰好落在行首）：保持独立段
                 # 边界（前后都不合并），既避免与相邻行合并造成段号漂移，
@@ -595,7 +685,8 @@ def build_segments(blocks: list, x_guard: bool = False) -> list:
                                  "type": "text", "text": b["text"].strip()})
                 continue
             if buf is not None and buf["page"] == b["page"] and buf["col"] == b["col"] \
-                    and len(b["text"]) < 80 and not re.search(r"[.!?。！？]\s*$", buf["parts"][-1]) \
+                    and len(b["text"]) < 80 and not b.get("_wm_was_long") \
+                    and not re.search(r"[.!?。！？]\s*$", buf["parts"][-1]) \
                     and (not x_guard or (b["x0"] <= buf["x1"] + 6 and b["x1"] >= buf["x0"] - 6)):
                 buf["parts"].append(b["text"])
                 buf["x0"] = min(buf["x0"], b["x0"])
@@ -851,7 +942,8 @@ def _segments_from_text(text: str, page: int = 1) -> list:
         elif in_refs and (_REF_ENTRY_HINT_RE.search(p) or _REF_AUTHOR_START_RE.match(p)):
             # 参考文献区内不带 [N] 编号的条目：按作者名单开头/文献条目特征判 ref。
             seg_type = "ref"
-        elif p.count("=") >= 1 and len(p) < 160 and _FORMULA_HINT_RE.search(p):
+        elif p.count("=") >= 1 and len(p) < 160 and _FORMULA_HINT_RE.search(p) \
+                and not _formula_prose(p):
             seg_type = "formula"
         # 不截断段落：长段落按句子切分会导致段号与原文不对应，直接保留全文，
         # 由下游翻译/核验按真实段落处理（避免 2000 字截断造成漏译）。
@@ -1150,6 +1242,84 @@ def cmd_selftest() -> dict:
                                           for f in chk_mag_ok["failures"]),
             "unit_equiv_warning_present": any(w.startswith("unit_converted_equivalent=5 mg")
                                               for w in chk_mag_ok["warnings"]),
+        }
+
+        # --- 同后缀量级缩放收紧（v1.3.5）：×10^k 只允许跨不同量级后缀
+        # （36M↔0.036B，真实值不变）或量级词（175 billion↔1750 亿）；
+        # 同后缀改数（36M→360M）与裸数字缩放（36→360）必须捕获。
+        src_ss = "The model has 36M parameters and the corpus has 175 billion tokens."
+        zh_ss_bad = "该模型有 360M 参数，语料库有 1750 亿词元。"
+        chk_ss_bad = V4.check_segment(src_ss, zh_ss_bad, "text", has_basis=True)
+        ss_flags = [f for f in chk_ss_bad["failures"] if f.startswith("numbers_missing")]
+        zh_ss_ok = "该模型有 0.036B 参数，语料库有 1750 亿词元。"
+        chk_ss_ok = V4.check_segment(src_ss, zh_ss_ok, "text", has_basis=True)
+        chk_plain = V4.check_segment("The model has 36 layers.", "该模型有 360 层。",
+                                     "text", has_basis=True)
+        plain_flags = [f for f in chk_plain["failures"] if f.startswith("numbers_missing")]
+        results["magnitude_same_suffix"] = {
+            "caught_36M_to_360M": bool(ss_flags and any("36" in f for f in ss_flags)),
+            "legal_36M_to_0036B": not any(f.startswith("numbers_missing")
+                                          for f in chk_ss_ok["failures"]),
+            "legal_175billion_to_1750yi": not any(f.startswith("numbers_missing")
+                                                  for f in chk_ss_ok["failures"]),
+            "caught_plain_36_to_360": bool(plain_flags),
+        }
+
+        # --- 单元级：含数学符号（∑/∈/→）的完整句散文按正文分类（v1.3.5），
+        # 只有无成句散文的纯公式块才是 formula（不跳过 S7/S8/S9 核验）。 ---
+        segs_mix = _segments_from_text(
+            "1 Introduction\n\n"
+            "The sum ∑ i x i = y i maps each token x i ∈ R d to z i → Wx i .\n\n"
+            "y = Wx → z (2)\n")
+        mix_types = [s["type"] for s in segs_mix]
+        results["formula_prose_classification"] = {
+            "types": mix_types,
+            "ok": mix_types == ["heading", "text", "formula"],
+        }
+
+        # --- 单元级：标题块混入页边水印残片（2023/[cs.CL]）时作者提取不受干扰；
+        # 完全无法提取作者时必写诚实说明（v1.3.5，不再静默置空）。 ---
+        segs_wm = [{"id": "S0001-001", "page": 1, "col": 0, "type": "text",
+                    "text": ("Attention Is All You Need 2023 Ashish Vaswani ∗ Noam Shazeer ∗ "
+                             "Niki Parmar ∗ Jakob Uszkoreit ∗ Google Brain Google Brain "
+                             "avaswani@google.com noam@google.com [cs.CL] Illia Polosukhin ∗ "
+                             "illia.polosukhin@gmail.com")}]
+        wmeta = F._title_meta(segs_wm)
+        results["title_watermark_authors"] = {
+            "title": wmeta["title"],
+            "authors": wmeta["authors"],
+            "note": wmeta.get("note", ""),
+            "title_ok": wmeta["title"] == "Attention Is All You Need",
+            "authors_ok": ("Ashish Vaswani" in wmeta["authors"]
+                           and "Noam Shazeer" in wmeta["authors"]
+                           and "Illia Polosukhin" in wmeta["authors"]),
+        }
+        segs_noauth = [{"id": "S0001-001", "page": 1, "col": 0, "type": "text",
+                        "text": "Some Paper Title Without Authors"}]
+        nmeta = F._title_meta(segs_noauth)
+        results["title_noauthors_note"] = {
+            "authors_empty": nmeta["authors"] == "",
+            "note_present": bool(nmeta.get("note")),
+        }
+
+        # --- 单元级：8 作者完整提取（attention 标题块布局，含中间名缩写与 Łukasz） ---
+        segs_a8 = [{"id": "S0001-001", "page": 1, "col": 0, "type": "text",
+                    "text": ("Attention Is All You Need Ashish Vaswani ∗ Noam Shazeer ∗ "
+                             "Niki Parmar ∗ Jakob Uszkoreit ∗ Google Brain Google Brain "
+                             "Google Research Google Research avaswani@google.com noam@google.com "
+                             "nikip@google.com usz@google.com ∗ ∗ † ∗ Llion Jones Aidan N. Gomez "
+                             "Łukasz Kaiser Google Research University of Toronto Google Brain "
+                             "llion@google.com aidan@cs.toronto.edu lukaszkaiser@google.com "
+                             "Illia Polosukhin ∗ ‡ illia.polosukhin@gmail.com")}]
+        a8 = F._title_meta(segs_a8)
+        a8_clusters = [c.strip() for c in a8["authors"].split(",") if c.strip()]
+        results["title_eight_authors"] = {
+            "authors": a8["authors"],
+            "cluster_count": len(a8_clusters),
+            "ok": len(a8_clusters) == 8 and "Ashish Vaswani" in a8_clusters
+                  and "Aidan N. Gomez" in a8_clusters
+                  and "Łukasz Kaiser" in a8_clusters
+                  and "Illia Polosukhin" in a8_clusters,
         }
 
         # --- 单元级：字母间隔 References 标题开启参考文献区，区后条目判 ref ---

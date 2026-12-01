@@ -1,11 +1,11 @@
 {
   "skill": "scientific-pdf-evidence-extractor",
-  "version": "1.10.3",
+  "version": "1.10.4",
   "purpose": "方法边界与失效模式的机器可读特征记录：覆盖范围、已验证的正例/负例、已知降级与证据工件。用于评审复核，不包含平台正式案例、答案或得分。",
   "envelope": [
     {
       "axis": "pages",
-      "covered": "2 页合成双栏样张（benchmark）、2 页合成双栏样张（selftest）、真实论文 attention.pdf（arXiv:1706.03762v7，15 页单栏 + 首页旋转侧轨）、resnet.pdf（arXiv:1512.03385v1，12 页）、gpt3.pdf（arXiv:2005.14165，75 页含附录 A–H，端到端回归）",
+      "covered": "2 页合成双栏样张（benchmark）、2 页合成双栏样张（selftest）、真实论文 attention.pdf（arXiv:1706.03762v7，15 页单栏 + 首页旋转侧轨）、resnet.pdf（arXiv:1512.03385v1，12 页）、gpt3.pdf（arXiv:2005.14165，75 页含附录 A–H，端到端回归）、lora.pdf（arXiv:2106.09685v2，26 页双栏 + 首页通栏元数据/左宽栏正文/右浮图混合版式，端到端回归）",
       "outside": "未验证：超长文档（>100 页）与竖排（东亚竖排）版面"
     },
     {

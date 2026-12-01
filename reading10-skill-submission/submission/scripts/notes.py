@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.4）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.5）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.4"
+_VERSION = "1.3.5"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -428,6 +428,17 @@ def _title_case_line_ok(t: str, max_words: int = 8) -> bool:
     return _title_case_ok(t, max_words=max_words, min_words=1)
 
 
+def _short_table_token(w: str) -> bool:
+    """表格里的短数字/单位/单字母 token：纯数字（含 %/x 后缀）或单字母。
+    缩写词（NLI/GLUE）与 ≥2 字母单位不算——"3.8 NLI" 是真实章节标题，
+    表格行则多为 "1 N 1 M"、"1.7 M 60.6 88.0" 这类数字+单字母组合。"""
+    if not w:
+        return False
+    if re.fullmatch(r"\d[\d.,%xX]*", w):
+        return True
+    return len(w) == 1 and w.isalpha()
+
+
 def _is_heading(text: str) -> bool:
     """判别一行是否为标题。四类来源（先折叠字母间隔排版再匹配）：
 
@@ -452,8 +463,9 @@ def _is_heading(text: str) -> bool:
         # 编号标题
         if not _HEADING_NUMBER_RE.match(c):
             return False
-        # 年份/日期式句子开头（"1633. He learned …"）不是章节编号
-        if re.match(r"^\d{3,}\.\s", c):
+        # 年份/日期式句子开头（"1633. He learned …"、"2017). They were annotated …"）
+        # 不是章节编号
+        if re.match(r"^\d{3,}[\.\)]\s", c):
             return False
         # 小数开头的行（"0.65 Fine-Tune 0.88"）不是编号标题
         if re.match(r"^(?:0\.\d+|\d+\.\d{2,})(?![\d.])\s", c):
@@ -482,6 +494,24 @@ def _is_heading(text: str) -> bool:
             return False
         first = rest.split()[0]
         if not (first[0].isupper() or re.search(r"[\u4e00-\u9fff]", first)):
+            return False
+        rest_words = rest.split()
+        # 表格表头守卫：编号后全是短数字/单位/单字母 token 的行
+        # （"1 N 1 M"、"1.7 M 60.6 88.0"）不是标题
+        if all(_short_table_token(w) for w in rest_words):
+            return False
+        # 题注式行守卫："1. Question: Does BERT really need such" 冒号后是
+        # ≥3 词的长小写句流，是题注/问答条目而非章节标题
+        if ":" in rest and len(rest.split(":", 1)[1].split()) >= 3:
+            return False
+        # 表格单元格守卫：括号 + 短词的裸编号行（"76 BERTBASE (Left-to-Right)"）不是标题
+        if ("(" in rest or ")" in rest) and len(rest_words) <= 3:
+            return False
+        # 编号后小写词流 ≥3 个（"84 However, as expected, using only the M …"、
+        # "2017). They were annotated …" 碎片）是句子而非标题
+        lc_words = [w for w in rest_words
+                    if w[0].islower() and w.lower() not in _HEADING_EXEMPT_WORDS]
+        if len(lc_words) >= 3:
             return False
         return True
     if _HEADING_KEYWORD_RE.match(c):
@@ -588,6 +618,67 @@ def _looks_title_band(text: str) -> bool:
     return any(w[0].isupper() for w in words if w[0].isalpha())
 
 
+# pdftotext -layout 双栏并排行拆分的栏缝最小空白段（栏缝 ≥8 空格，
+# 单栏正文词间 1–2 空格、表格单元格间隙通常 <8，不误拆）
+_COL_GAP_RE = re.compile(r"[ \t]{8,}")
+
+
+def _split_column_gap(text: str):
+    """pdftotext -layout 把左栏标题与右栏正文并到同一行（"3     BERT" + 右栏文字）。
+    在最大空白段（栏缝）处拆成左右两个碎片；无 ≥8 空白段或任一侧为空返回 None。"""
+    t = text or ""
+    runs = list(_COL_GAP_RE.finditer(t))
+    if not runs:
+        return None
+    best = max(runs, key=lambda m: (m.end() - m.start(), -m.start()))
+    left = t[:best.start()].rstrip()
+    right = t[best.end():].lstrip()
+    if not left or not right:
+        return None
+    return left, right
+
+
+def _fragment_body_ok(text: str) -> bool:
+    """栏缝拆分后，标题碎片对侧是否像正文（而非目录页码/表格标签）：
+    ≥2 个字母且含小写开头的词（"Dataset MNLI SST-2" 全大写开头的表格头不算，
+    "to improve the robustness …" 算）；或以连字符结尾的断行正文/参考文献
+    作者行（"…Man-" 含 ≥2 字母也算）；纯页码（"3"/"43"）不含字母不算。"""
+    t = (text or "").strip()
+    if not t:
+        return False
+    alpha = [ch for ch in t if ch.isalpha()]
+    if len(alpha) < 2:
+        return False
+    if t.endswith("-"):
+        return True
+    return any(w and w[0].islower() for w in t.split())
+
+
+def _fragment_heading_ok(frag: str, sibling: str) -> bool:
+    """栏缝碎片是否可作章节标题：只接受「编号 + 标题」（如 "2 Related Work"、
+    "4 Experiments"）或「单个标题词」（如 "Abstract"/"References"）；
+    字母附录碎片（"A Details of …"，含目录条目）不作章节，避免目录页
+    "1 Introduction … 3" 这类补齐行被误切；对侧必须是正文（目录页码不算）。"""
+    frag = (frag or "").strip()
+    if not frag:
+        return False
+    c = _collapse_letterspacing(frag)
+    numbered = bool(re.match(r"^\d", c))
+    keyword_word = bool(_HEADING_KEYWORD_RE.match(c)) and len(c.split()) == 1
+    if not (numbered or keyword_word):
+        return False
+    if not _is_heading(frag):
+        return False
+    return _fragment_body_ok(sibling)
+
+
+def _appendix_fragment_ok(frag: str) -> bool:
+    """碎片折叠空白后是否像字母附录标题（仅用于 heading_uncertainty 提示，
+    不按章节切分）。"""
+    frag = re.sub(r"[ \t]+", " ", (frag or "").strip()).strip()
+    return bool(frag) and _is_appendix_letter_heading(frag)
+
+
 def detect_sections(blocks: list) -> list:
     """Group ordered blocks into sections separated by headings.
 
@@ -598,6 +689,12 @@ def detect_sections(blocks: list) -> list:
     满宽行守卫：当页面存在正文宽度（跨度 ≥60）时，占页面宽度 ≥85% 的行
     （正文行、目录行）不当作标题，避免目录里 "A Details of Common Crawl
     Filtering        " 之类的补齐行被误切成章节。
+
+    pdftotext -layout 双栏并排行：整行不满足 _is_heading 时先按栏缝
+    （最大空白段）拆成左右碎片，逐个以「编号 + 标题 / 单个标题词」规则
+    匹配（对侧必须是正文，目录页码行不匹配），使 "3     BERT" + 右栏正文
+    并成一行时左碎片 "3 BERT" 仍能切章；被拒绝的字母附录碎片写入
+    heading_uncertainty（不静默漏切）。
     """
     # 每页最大 x1 / 最小 x0（满宽行判定用）
     page_stats = {}
@@ -611,22 +708,51 @@ def detect_sections(blocks: list) -> list:
     seen_uncertain = set()
     cur = None
     for i, b in enumerate(blocks):
-        is_h = _is_heading(b["text"])
-        if is_h:
+        text = b["text"]
+        is_h = _is_heading(text)
+        head_text = text
+        from_fragment = False
+        frag_pair = None
+        if not is_h and b.get("layout"):
+            # pdftotext -layout 双栏并排行：先按栏缝拆分再逐碎片判标题
+            # （"3     BERT" + 右栏正文并成一行时整行不满足 _is_heading，
+            #   但左碎片 "3 BERT" 是真实标题）。
+            frag_pair = _split_column_gap(text)
+            if frag_pair:
+                left, right = frag_pair
+                for frag, sibling in ((left, right), (right, left)):
+                    if _fragment_heading_ok(frag, sibling):
+                        is_h = True
+                        head_text = frag
+                        from_fragment = True
+                        break
+        if is_h and not from_fragment:
             mx, mn = page_stats.get(b.get("page", 1), (0.0, 0.0))
             if (mx - mn) >= 60:
                 w = float(b.get("x1", 0) or 0) - float(b.get("x0", 0) or 0)
                 if w >= 0.85 * (mx - mn):
                     is_h = False  # 满宽行（正文/目录行）不是标题
+        if not is_h and frag_pair:
+            # 被拒绝的真实标题碎片（字母附录等）进入 heading_uncertainty，
+            # 不静默漏切；对侧须是正文，目录页 "A Details of … 43" 不进清单
+            left, right = frag_pair
+            for frag, sibling in ((left, right), (right, left)):
+                if _appendix_fragment_ok(frag) and _fragment_body_ok(sibling):
+                    frag_norm = re.sub(r"[ \t]+", " ", frag).strip()
+                    key = C.normalize_quote(frag_norm).lower()
+                    if key not in seen_uncertain:
+                        seen_uncertain.add(key)
+                        uncertain.append({"heading": frag_norm, "page": b["page"],
+                                          "reason": "column_gap_appendix_heading"})
         if is_h:
             if cur is not None:
                 sections.append(cur)
-            head_collapsed = _collapse_heading(b["text"])
+            head_collapsed = _collapse_heading(head_text)
             cur = {"id": "", "heading": _clean_heading(head_collapsed), "page": b["page"],
                    "block_ids": [], "blocks": [], "text": "", "char_count": 0,
                    "level": _heading_level(head_collapsed),
                    "is_core": bool(_CORE_HEADING.search(head_collapsed))
-                   and not _is_appendix_letter_heading(_clean_heading(b["text"]))}
+                   and not _is_appendix_letter_heading(_clean_heading(head_text))}
             continue
         if cur is None:
             # front matter before the first heading (title/authors/abstract)
@@ -942,12 +1068,45 @@ def _title_line_score(text: str, indent: float, line_end: float,
     return score
 
 
+def _title_merge_lines(t1: str, t2: str, gap: float, max_gap: float = 24.0) -> str | None:
+    """双行标题合并：首页顶部紧邻两行同为大标题行时合并为完整标题
+    （"BERT: Pre-training of Deep Bidirectional Transformers for" +
+    "Language Understanding"）。条件保守：
+
+    * 两行紧邻（layout 行距 12pt，gap ≤ 24）；
+    * 首行以字母结尾（断词 "-" 不合并，lora 标题 "…L AN -" 保持截断形态）、
+      ≥6 词（真正的标题首行；2 词短行与其后的作者行不合并）；
+    * 次行 1–3 词、Title Case、非作者行（"Jacob Devlin" 有前两条挡住）；
+    * 合并后 ≤120 字符（_title_line_score 的形态上限）。"""
+    t1 = (t1 or "").strip()
+    t2 = (t2 or "").strip()
+    if not t1 or not t2 or gap > max_gap:
+        return None
+    if _author_like(t1) or _author_like(t2):
+        return None
+    if not t1[-1].isalpha():
+        return None
+    if len(t1.split()) < 6:
+        return None
+    w2 = t2.split()
+    if not (1 <= len(w2) <= 3):
+        return None
+    merged = t1 + " " + t2
+    if len(merged) > 120:
+        return None
+    if not _title_case_ok(t2, max_words=3, min_words=1):
+        return None
+    if _TITLE_BAD_RE.search(merged) or _author_like(merged):
+        return None
+    return merged
+
+
 def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
     """fitz 路径：取前 2 页 span 行，按字号优先打分（论文标题通常是首页最大字），
     作者/单位行（多人名、†∗ 脚注、机构、邮箱）被 _title_line_score 排除；
-    首页顶部（y 小）额外加分。"""
-    cands = []
-    seen = set()
+    首页顶部（y 小）额外加分；首页同一文本块内紧邻的两行大字号行
+    （双行标题）按 _title_merge_lines 合并为完整标题。"""
+    raw_lines = []
     try:
         doc = fitz.open(str(pdf_path))
         try:
@@ -957,32 +1116,52 @@ def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
                     d = page.get_text("dict", sort=True)
                 except TypeError:  # 旧版 fitz 不支持 sort 参数
                     d = page.get_text("dict")
-                for blk in d.get("blocks", []):
+                for blk_idx, blk in enumerate(d.get("blocks", [])):
                     if blk.get("type") != 0:
                         continue
-                    blk_y = (blk.get("bbox") or [0, 0, 0, 0])[1]
                     for ln in blk.get("lines", []):
                         text = "".join(sp.get("text", "") for sp in ln.get("spans", [])).strip()
                         size = max((sp.get("size", 0) for sp in ln.get("spans", [])), default=0)
                         if not text or size <= 0:
                             continue
-                        score = _title_line_score(text, 0, 0, size)
-                        if score is None:
-                            continue
-                        key = C.normalize_quote(text).lower()
-                        if key in seen:
-                            continue
-                        seen.add(key)
                         y = float(ln.get("bbox", blk.get("bbox") or [0, 0, 0, 0])[1])
-                        if pno == 0:
-                            score += max(0.0, 20.0 - y / 6.0)  # 首页顶部优先
-                        cands.append({"text": text, "page": pno + 1,
-                                      "size": round(float(size), 1), "score": score,
-                                      "y": round(float(y), 1)})
+                        raw_lines.append({"text": text, "pno": pno, "y": y,
+                                          "size": round(float(size), 1),
+                                          "blk": blk_idx})
         finally:
             doc.close()
     except Exception:
         pass
+    cands = []
+    seen = set()
+    skip = set()
+    for idx, rl in enumerate(raw_lines):
+        if idx in skip:
+            continue
+        text = rl["text"]
+        y = rl["y"]
+        size = rl["size"]
+        # 同一文本块内紧邻大字号行 → 双行标题合并（line bbox 间距放宽到 32pt）
+        if rl["pno"] == 0 and idx + 1 < len(raw_lines):
+            nxt = raw_lines[idx + 1]
+            if nxt["pno"] == 0 and nxt["blk"] == rl["blk"] and size >= 12.0:
+                merged = _title_merge_lines(text, nxt["text"], nxt["y"] - y,
+                                            max_gap=32.0)
+                if merged and _title_line_score(merged, 0, 0, size) is not None:
+                    text = merged
+                    skip.add(idx + 1)
+        score = _title_line_score(text, 0, 0, size)
+        if score is None:
+            continue
+        key = C.normalize_quote(text).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if rl["pno"] == 0:
+            score += max(0.0, 20.0 - y / 6.0)  # 首页顶部优先
+        cands.append({"text": text, "page": rl["pno"] + 1,
+                      "size": size, "score": score,
+                      "y": round(float(y), 1)})
     cands.sort(key=lambda c: (-c["score"], c["page"]))
     return cands[:8]
 
@@ -991,7 +1170,9 @@ def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
     """pdftotext -layout 回退：在前几页的短行里按「居中程度 + 标题形态」打分。
     版权/许可行与作者/单位行被 _title_line_score 排除；页面右缘按页内最大 x1
     估计（页面确实有正文宽度时才启用），首页顶部（y 小）额外加分——论文标题
-    通常是首页最大字号的最上方一行；位于 Abstract 标题行之前的候选优先。"""
+    通常是首页最大字号的最上方一行；位于 Abstract 标题行之前的候选优先；
+    首页顶部紧邻的双行标题（"BERT: Pre-training of … for" + "Language
+    Understanding"）合并为一个候选，两半行不再单独竞争。"""
     abstract_y = None
     for b in blocks:
         if b.get("page", 99) > 1:
@@ -1011,6 +1192,31 @@ def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
             page_max_x1[p] = x1
         if x0 < page_min_x0.get(p, float("inf")):
             page_min_x0[p] = x0
+    # 首页双行标题合并预扫描：merge_map[首行 text] = {"merged","x0","x1","y0"}，
+    # merge_map[次行 text] = None（跳过，不单独成为候选）
+    merge_map = {}
+    prev_b = None
+    for b in blocks:
+        if b.get("page", 99) != 1:
+            break
+        t = (b.get("text") or "").strip()
+        if not t:
+            prev_b = None
+            continue
+        if prev_b is not None:
+            gap = float(b.get("y0", 0) or 0) - float(prev_b.get("y0", 0) or 0)
+            merged = _title_merge_lines(prev_b["text"], t, gap, max_gap=24.0)
+            if merged:
+                merge_map[prev_b["text"]] = {
+                    "merged": merged,
+                    "x0": float(prev_b.get("x0", 0) or 0),
+                    "x1": float(b.get("x1", 0) or 0),
+                    "y0": float(prev_b.get("y0", 0) or 0),
+                }
+                merge_map[t] = None
+                prev_b = None
+                continue
+        prev_b = b
     cands = []
     seen = set()
     for b in blocks:
@@ -1021,18 +1227,31 @@ def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
         span = page_max_x1.get(pno, 0) - page_min_x0.get(pno, 0)
         if span >= 60:
             page_width = page_max_x1.get(pno, 0) or None
-        score = _title_line_score(b["text"], b.get("x0", 0) or 0,
-                                  b.get("x1", 0) or 0, None, page_width)
+        mi = merge_map.get(b["text"], None)
+        if b["text"] in merge_map and mi is None:
+            continue  # 被合并的次行：不作为独立候选
+        if mi:
+            merged_score = _title_line_score(mi["merged"], mi["x0"], mi["x1"],
+                                             None, page_width)
+            if merged_score is None:
+                mi = None  # 合并后形态不合格 → 按原首行正常打分
+        text = mi["merged"] if mi else b["text"]
+        x0 = mi["x0"] if mi else (b.get("x0", 0) or 0)
+        x1 = mi["x1"] if mi else (b.get("x1", 0) or 0)
+        y = mi["y0"] if mi else float(b.get("y0", 0) or 0)
+        score = merged_score if mi else _title_line_score(b["text"], x0, x1,
+                                                          None, page_width)
         if score is None:
             continue
-        key = C.normalize_quote(b["text"]).lower()
+        key = C.normalize_quote(text).lower()
         if key in seen:
             continue
         seen.add(key)
-        y = float(b.get("y0", 0) or 0)
         if pno == 1:
             score += max(0.0, 20.0 - y / 6.0)  # 首页顶部优先
-        cands.append({"text": b["text"].strip(), "page": b["page"],
+            if mi:
+                score += 40.0  # 双行完整标题优先于任何单行候选
+        cands.append({"text": text.strip(), "page": b["page"],
                       "y": y, "score": round(score, 2)})
     if abstract_y is not None:
         cands.sort(key=lambda c: (0 if c["y"] < abstract_y else 1, -c["score"], c["page"]))
@@ -2385,6 +2604,112 @@ def cmd_selftest() -> None:
             "no_author_line_in_candidates": all(
                 "Kaplan" not in c["text"] and "Amanda" not in c["text"]
                 and "University" not in c["text"] for c in author_cands),
+        }
+
+        # --- pdftotext 双栏并排行拆分：栏缝处拆碎片再判标题（回归 1.3.5，bert.pdf）---
+        gap_blocks = [
+            {"id": "g1", "page": 2, "x0": 0, "y0": 0, "y1": 12, "x1": 105,
+             "text": "2     Related Work                                      to improve the robustness of text generation mod-",
+             "layout": True},
+            {"id": "g2", "page": 2, "x0": 0, "y0": 12, "y1": 24, "x1": 105,
+             "text": "Body line about related work approaches in detail.", "layout": True},
+            {"id": "g3", "page": 5, "x0": 0, "y0": 0, "y1": 12, "x1": 81,
+             "text": "Word Benchmark (Chelba et al., 2013) in order to             4        Experiments",
+             "layout": True},
+            {"id": "g4", "page": 5, "x0": 0, "y0": 12, "y1": 24, "x1": 81,
+             "text": "Experiment body text with numbers 80.5 and 93.2.", "layout": True},
+            {"id": "g5", "page": 10, "x0": 0, "y0": 0, "y1": 12, "x1": 108,
+             "text": "References                                                 Kevin Clark, Minh-Thang Luong, Christopher D Man-",
+             "layout": True},
+            {"id": "g6", "page": 1, "x0": 62, "y0": 0, "y1": 12, "x1": 141,
+             "text": "Abstract                           There are two existing strategies for apply-",
+             "layout": True},
+            # 目录补齐行：对侧是页码（无字母）→ 不拆成章节
+            {"id": "g7", "page": 2, "x0": 0, "y0": 24, "y1": 36, "x1": 121,
+             "text": "1   Introduction           3", "layout": True},
+        ]
+        _gap_secs, _gap_unc = detect_sections(gap_blocks)
+        _gap_heads = [s["heading"] for s in _gap_secs]
+        results["column_gap_split"] = {
+            "headings": _gap_heads,
+            "related_work_split": "2 Related Work" in _gap_heads,
+            "experiments_right_fragment": "4 Experiments" in _gap_heads,
+            "references_standalone_word": "References" in _gap_heads,
+            "abstract_standalone_word": "Abstract" in _gap_heads,
+            "toc_numbered_line_not_section": "1   Introduction           3" not in _gap_heads,
+            "toc_numbered_not_gap_uncertainty": not any(
+                u["reason"] == "column_gap_appendix_heading"
+                and "Introduction" in u["heading"] for u in _gap_unc),
+        }
+
+        # --- 表格/题注式假标题守卫（回归 1.3.5，bert.pdf 表格行）---
+        results["table_caption_guards"] = {
+            "table_header_1n1m_rejected": not _is_heading("1 N 1 M"),
+            "table_metrics_rejected": not _is_heading("1.7 M 60.6 88.0"),
+            "caption_question_rejected": not _is_heading("1. Question: Does BERT really need such"),
+            "table_cell_parens_rejected": not _is_heading("76 BERTBASE (Left-to-Right)"),
+            "year_paren_sentence_rejected": not _is_heading(
+                "2017). They were annotated with a score from 1"),
+            "lowercase_flow_numbered_rejected": not _is_heading(
+                "84 However, as expected, using only the M ASK strategy"),
+            "acronym_title_kept": _is_heading("3.8 NLI"),
+            "acronym_glue_kept": _is_heading("4.1 GLUE"),
+            "bert_heading_kept": _is_heading("3 BERT"),
+            "squad_heading_kept": _is_heading("4.2 SQuAD v1.1"),
+            "feature_based_kept": _is_heading("2.1 Unsupervised Feature-based Approaches"),
+        }
+
+        # --- 双行标题合并：两行大标题行合并为完整标题（回归 1.3.5，bert.pdf）---
+        ttl_merge_blocks = [
+            {"id": "M1", "page": 1, "x0": 51, "y0": 0, "y1": 12, "x1": 108,
+             "text": "BERT: Pre-training of Deep Bidirectional Transformers for", "layout": True},
+            {"id": "M2", "page": 1, "x0": 66, "y0": 12, "y1": 24, "x1": 88,
+             "text": "Language Understanding", "layout": True},
+            {"id": "M3", "page": 1, "x0": 53, "y0": 60, "y1": 72, "x1": 65,
+             "text": "Jacob Devlin", "layout": True},
+            {"id": "M4", "page": 1, "x0": 62, "y0": 72, "y1": 84, "x1": 106,
+             "text": "Ming-Wei Chang Kenton Lee Kristina Toutanova", "layout": True},
+            {"id": "M5", "page": 1, "x0": 69, "y0": 84, "y1": 96, "x1": 87,
+             "text": "Google AI Language", "layout": True},
+        ]
+        ttl_merge_cands = _title_candidates_blocks(ttl_merge_blocks)
+        ttl_nomerge_blocks = [
+            {"id": "N1", "page": 1, "x0": 30, "y0": 0, "y1": 12, "x1": 100,
+             "text": "L O RA: L OW-R ANK A DAPTATION OF L ARGE L AN -", "layout": True},
+            {"id": "N2", "page": 1, "x0": 40, "y0": 12, "y1": 24, "x1": 90,
+             "text": "GUAGE M ODELS", "layout": True},
+        ]
+        ttl_nomerge_cands = _title_candidates_blocks(ttl_nomerge_blocks)
+        results["two_line_title_merge"] = {
+            "title": ttl_merge_cands[0]["text"] if ttl_merge_cands else "",
+            "merged_full_title": (ttl_merge_cands[0]["text"] ==
+                                  "BERT: Pre-training of Deep Bidirectional Transformers "
+                                  "for Language Understanding") if ttl_merge_cands else False,
+            "second_line_not_standalone": all(
+                c["text"] != "Language Understanding" for c in ttl_merge_cands),
+            "author_lines_not_merged": all(
+                "Toutanova Google" not in c["text"] for c in ttl_merge_cands),
+            "broken_word_not_merged": (ttl_nomerge_cands[0]["text"] ==
+                                       "L O RA: L OW-R ANK A DAPTATION OF L ARGE L AN -")
+                                       if ttl_nomerge_cands else False,
+        }
+
+        # --- 被拒真实标题碎片进入 heading_uncertainty，目录页不误报（回归 1.3.5）---
+        app_frag_blocks = [
+            {"id": "f1", "page": 12, "x0": 2, "y0": 0, "y1": 12, "x1": 90,
+             "text": "man. 2018. Neural network acceptability judg-          A     Additional Details for BERT",
+             "layout": True},
+            {"id": "f2", "page": 2, "x0": 0, "y0": 12, "y1": 24, "x1": 121,
+             "text": "A Details of Common Crawl Filtering                43", "layout": True},
+        ]
+        _frag_secs, _frag_unc = detect_sections(app_frag_blocks)
+        _frag_heads = [u["heading"] for u in _frag_unc]
+        results["split_reject_uncertainty"] = {
+            "appendix_in_uncertainty": "A Additional Details for BERT" in _frag_heads,
+            "appendix_not_section": all(
+                "Additional Details" not in s["heading"] for s in _frag_secs),
+            "toc_appendix_not_in_uncertainty": all(
+                "Common Crawl" not in h for h in _frag_heads),
         }
 
         # --- C5 数值保真：数值排序 + 数值相等（6.0/9.5 不误报；颠倒仍报）---

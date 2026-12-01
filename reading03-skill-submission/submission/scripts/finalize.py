@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.4",
-    "prepare": "1.3.4",
-    "verify": "1.3.4",
-    "finalize": "1.3.4",
+    "_common": "1.3.5",
+    "prepare": "1.3.5",
+    "verify": "1.3.5",
+    "finalize": "1.3.5",
 }
 
 
@@ -65,8 +65,13 @@ _TITLE_FUNC_RE = re.compile(
     r"via|per|vs|over|under)$",
     re.IGNORECASE,
 )
-# 人名形状（首字母大写 + 其余小写，允许连字符），用于标题块中裁剪作者簇。
-_NAME_WORD_RE = re.compile(r"^[A-Z][a-z]+(?:-[A-Z][a-z]+)*$")
+# 人名形状（首字母大写 + 其余小写，允许连字符；含拉丁扩展字母如 Łukasz），
+# 用于标题块中裁剪作者簇。
+_NAME_WORD_RE = re.compile(
+    r"^[A-Z\u00C0-\u017F][a-z\u00DF-\u024F]+(?:-[A-Z\u00C0-\u017F][a-z\u00DF-\u024F]+)*$"
+)
+# 名字中间的首字母缩写（"Aidan N. Gomez" 的 N.）。
+_INITIAL_RE = re.compile(r"^[A-Z]\.$")
 # 作者标记（上标符号）：∗†‡§ 分隔作者，其后跟机构/邮箱。
 _AUTHOR_MARKER_RE = re.compile(r"[∗†‡§]")
 # 机构/单位关键词：标题块与作者合并在一行时，作者人名簇后常紧跟机构词
@@ -80,7 +85,15 @@ _AFFIL_WORDS = {
     "huawei", "stanford", "berkeley", "oxford", "cambridge", "princeton",
     "harvard", "yale", "cornell", "eth", "epfl", "nus", "ntu", "tsinghua",
     "peking", "fudan", "zhejiang", "sjtu", "ustc", "hku", "cuhk", "cmu", "mit",
+    "brain", "toronto",
 }
+# 页边竖排水印残片（arXiv 首页 "2023"/"[cs.CL]"/"arXiv:…"/月份/版本号数字）：
+# 标题块合并行里出现这些 token 时跳过，不打断作者簇解析（防 extraction 被水印截断）。
+_WATERMARK_TOKEN_RE = re.compile(
+    r"^(?:19|20)\d{2}$|^\[\S{1,30}\]$|^arXiv:[\w.\-/]+$|^\d{1,2}$|"
+    r"^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.?$",
+    re.IGNORECASE,
+)
 
 
 def _title_run_span(text: str):
@@ -224,6 +237,11 @@ def _trim_trailing_authors(run: str, tail: str) -> str:
     把 run 尾部的人名簇（首字母大写词）裁掉：要求剩余部分仍有 ≥3 个词、
     不以功能词结尾、且含有非人名形状的锚点词（全大写词/功能词等），
     否则宁可保留原 run（宁缺毋滥，不误裁正常标题）。
+
+    v1.3.5 兜底：run 全为人名形状（标题词也首字母大写，如水印被剔除后的
+    "Attention Is All You Need Ashish Vaswani"）且 tail 以「作者标记 + 人名簇」
+    开头时，按 tail 首个人名簇的大小裁剪尾部（剩余 ≥4 词且不以功能词结尾），
+    否则保持原 run。
     """
     if not _AUTHOR_MARKER_RE.search(tail or "") and "@" not in (tail or ""):
         return run
@@ -231,8 +249,24 @@ def _trim_trailing_authors(run: str, tail: str) -> str:
     k = len(tokens)
     while k > 0 and _NAME_WORD_RE.match(tokens[k - 1]):
         k -= 1
-    if k == len(tokens) or k < 3:
+    if k == len(tokens):
         return run
+    if k < 3:
+        m = re.match(
+            r"^\s*[∗†‡§]\s+((?:[A-Z\u00C0-\u017F][a-z\u00DF-\u024F]+\s+){0,2}"
+            r"[A-Z\u00C0-\u017F][a-z\u00DF-\u024F]+)",
+            tail or "",
+        )
+        if not (len(tokens) >= 5 and m):
+            return run
+        clen = len(m.group(1).split())
+        if len(tokens) - clen < 4:
+            return run
+        k = len(tokens) - clen
+        rest = tokens[:k]
+        if _TITLE_FUNC_RE.match(rest[-1]):
+            return run
+        return " ".join(rest)
     rest = tokens[:k]
     if _TITLE_FUNC_RE.match(rest[-1]):
         return run
@@ -245,30 +279,68 @@ def _extract_authors_from_tail(tail_tokens: list) -> str:
     """Marker-delimited personal-name clusters from a title-block tail.
 
     只取「由 ∗†‡§ 分隔、每个簇 ≤3 个人名形状词」的簇；遇到机构名/邮箱/花括号
-    等无法区分的内容即停止。提取不到的簇不猜测，诚实返回已确定部分。
+    等无法区分的内容时进入机构模式（跳过后缀直到作者标记或新的人名行）；
+    页边水印残片（2023/[cs.CL]/arXiv:…/月份/页码数字）直接跳过，不打断解析；
+    提取不到的簇不猜测，诚实返回已确定部分。
+
+    v1.3.5 增强：容忍中间名缩写（Aidan N. Gomez）、拉丁扩展字母（Łukasz Kaiser）；
+    人名簇过长时按「下一词是缩写 + 簇内已有缩写」信号切分（attention.pdf 的
+    第二作者行 Llion Jones | Aidan N. Gomez | Łukasz Kaiser），可完整取出 8 位作者。
     """
     authors = []
     cur = []
+    affil_mode = False
+    n = len(tail_tokens)
 
     def _flush():
         nonlocal cur
-        if cur and len(cur) <= 3:
+        if 1 <= len(cur) <= 3:
             authors.append(" ".join(cur))
         cur = []
 
-    for tok in tail_tokens:
-        t2 = tok.strip(".,;:()[]\"'")
+    for i, tok in enumerate(tail_tokens):
+        raw = tok.strip(",;:()[]\"'")  # 保留尾随句点：中间名缩写 "N." 不丢点
+        if not raw:
+            continue
+        if _INITIAL_RE.match(raw):
+            if not affil_mode:
+                cur.append(raw)
+            continue
+        t2 = raw.strip(".")
         if not t2:
             continue
+        if _WATERMARK_TOKEN_RE.match(t2):
+            continue  # 水印残片：跳过，不 flush 当前簇、不进入机构模式
         if t2 in ("∗", "*", "†", "‡", "§"):
             _flush()
+            affil_mode = False
             continue
-        if "{" in t2 or "@" in t2 or t2.startswith("http") or t2.startswith("("):
-            break
+        if "{" in tok or "@" in tok or tok.startswith("http") or tok.startswith("("):
+            _flush()
+            affil_mode = True  # 邮箱/花括号机构块之后是机构区，跳过直到标记或新人名行
+            continue
+        if t2.lower() in _AFFIL_WORDS:
+            _flush()
+            affil_mode = True
+            continue
+        prev_raw = tail_tokens[i - 1].strip(",;:()[]\"'") if i > 0 else ""
+        if affil_mode:
+            if _NAME_WORD_RE.match(t2) and not _NAME_WORD_RE.match(prev_raw):
+                affil_mode = False  # 机构区后新起的人名行（邮箱/标记等非人名 token 之后）
+                cur = [t2]
+            continue
         if _NAME_WORD_RE.match(t2):
-            cur.append(t2)
-        else:
-            break
+            nxt_raw = tail_tokens[i + 1].strip(",;:()[]\"'") if i + 1 < n else ""
+            if _INITIAL_RE.match(nxt_raw) and len(cur) >= 2:
+                _flush()  # "… Jones | Aidan N. Gomez"：缩写前的名字开启新簇
+                cur = [t2]
+            elif len(cur) >= 3 and any(_INITIAL_RE.match(c) for c in cur):
+                _flush()  # 簇已满 3 词且含缩写 → 后续名字开启新簇
+                cur = [t2]
+            else:
+                cur.append(t2)
+            continue
+        _flush()
     _flush()
     return ", ".join(authors)
 
@@ -329,7 +401,8 @@ def _title_meta(segments: list) -> dict:
                     return {"title": run, "authors": tail_authors,
                             "abstract": "",
                             "note": "标题块与作者合并在一行：authors 为标记分隔的可确定作者簇，完整名单请人工核对。"}
-                return {"title": run, "authors": "", "abstract": "", "note": ""}
+                return {"title": run, "authors": "", "abstract": "",
+                        "note": "标题块内未能可靠提取作者名单（authors 置空，完整名单请人工核对）。"}
     for s in candidates:
         t = s["text"].strip()
         collapsed = C.collapse_letterspacing(t)
@@ -337,7 +410,8 @@ def _title_meta(segments: list) -> dict:
             return {"title": collapsed[:200], "authors": "", "abstract": "",
                     "note": "标题块未识别出标题样式词串：title 取行首 200 字符（可能含作者/机构，请人工核对）。"}
     return {"title": segments[0]["text"][:200] if segments else "",
-            "authors": "", "abstract": "", "note": ""}
+            "authors": "", "abstract": "",
+            "note": "未找到可识别的标题块：authors 置空，标题与作者请人工核对。"}
 
 
 def _title_from(segments: list) -> str:

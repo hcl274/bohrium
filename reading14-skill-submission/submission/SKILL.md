@@ -1,7 +1,7 @@
 ---
 name: paper-to-nanopublication
 description: 把科研论文关键结论拆成可独立判断真假的断言（subject/predicate/object/conditions），逐条绑定最小充分证据片段（逐字 quote + 页码/段落定位）与来源元数据，输出三段式可机器读取结构（assertions/provenance/publication）。当任务涉及 Nanopublication、断言拆解、证据绑定、来源追溯、知识单元、结构化导出时使用。触发词：Nanopublication、断言、知识单元、证据绑定、来源元数据、nanopub、assertion。
-version: 1.1.4
+version: 1.1.5
 license: MIT
 ---
 
@@ -28,7 +28,7 @@ license: MIT
 ## Workflow
 
 1. **读输入与契约**：读 `/input/case.json` + `task.md`；逐条读 `result_schema.json` 顶层必填、`schema.json` 断言/证据 required_fields、`predicates.json` 词表、`confidence_rubric.md`、`assertion_rules.md`；定位材料文件（PDF/TXT/MD/DOCX/HTML/内嵌正文）与 `case_id`。
-2. **解析**：`python3 /skills/weekly-skill/scripts/nanopub.py extract`。切段（`segments.json`，含 `page`/`para`/`section`）、抽元数据（`publication.json`、`provenance.json`）、落早期 partial `result.json`。PDF 无文本层时记 `degradation`；长段落自动分段不截断，保证逐字 quote 可检索。标题优先取第 1 页**最大字号行的完整聚合**（多行标题合并、优先于被截断的首行/元数据标题）；作者无法与机构/邮箱行可靠拆分时保持 `authors=[]` 并在 `provenance.paper.authors_note` 说明，不编造。
+2. **解析**：`python3 /skills/weekly-skill/scripts/nanopub.py extract`。切段（`segments.json`，含 `page`/`para`/`section`）、抽元数据（`publication.json`、`provenance.json`）、落早期 partial `result.json`。PDF 无文本层时记 `degradation`；长段落自动分段不截断，保证逐字 quote 可检索。标题优先取第 1 页**最大字号行的完整聚合**（多行标题合并、优先于被截断的首行/元数据标题）；作者无法与机构/邮箱行可靠拆分时保持 `authors=[]` 并在 `provenance.paper.authors_note` 说明，不编造。年份优先取 PDF 元数据日期（CreationDate），其次第 1 页文本（arXiv 点号 ID 如 `2005.14165` 已排除），都拿不到时 `year=null` + `year_note`，绝不把 ID 读成年份。
 3. **看 schema 与词表**：`python3 /skills/weekly-skill/scripts/nanopub.py schema`。确认断言字段、受控谓词、置信度 rubric、拆解规则后再写断言。
 4. **分批写断言草稿**：按章节顺序写 `work/part_1.json`、`part_2.json`、…，每批 2–4 条断言；结构如下（两个键可含任意子集）：
 

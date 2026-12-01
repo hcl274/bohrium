@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 1.3.5
+
+- 单栏文档页边水印剔除（prepare.py）：arXiv 竖排水印词（"2023"/"24"/"[cs.CL]"/"arXiv:…"，x1≤10% 页宽）此前只在双栏文档剔除，v1.3.5 起单栏文档同样剔除——attention.pdf 首页 "2023"/"[cs.CL]" 不再混进标题-作者段打断作者提取；右侧对称水印（x0≥90%）仍只在双栏剔除（单栏右侧常是浮动图/公式，如 LoRA 首页重参数化图）。剔除后整行变空的纯水印行：会并入相邻正文段的一律丢弃，孤立的保留独立成段（lora 仍 1012 段、attention 仍 458 段，bert 仍 642 段）。
+- 作者提取加固（finalize.py）：标题块合并行的页边水印残片（年份/[cs.CL]/arXiv:…/月份/页码数字）直接跳过，不截断作者簇解析；`_extract_authors_from_tail` 容忍中间名缩写（"Aidan N. Gomez"）与拉丁扩展字母（"Łukasz Kaiser"），机构区（机构词/邮箱/花括号之后）跳过直到作者标记或新起的人名行；attention.pdf 标题块完整提取 8 位作者（Ashish Vaswani 等）。authors 无法提取时必写诚实说明（`document.notes`），不再静默置空。
+- 同后缀量级缩放逃逸修复（verify.py）：×10^k 缩放只在「数值缩放被不同量级后缀抵消、真实值不变」时合法——36M↔0.036B（×10^-3 数值、M→B ×10^3 量级）合法；36M→360M（同后缀 M 改数）与裸数字 36→360 必须捕获；量级词改写（175 billion↔1750 亿）不误报。新增 selftest 夹具：36M→360M 捕获、36M↔0.036B 不误报、175 billion↔1750 亿不误报、裸数字 36→360 捕获。
+- 公式误分类修复（prepare.py）：含数学符号（∑/∈/→ 等）的完整句散文不再判为公式段——命中「句尾标点+大写续句」或常见散文功能词（the/of/and/with/we/each…）即按正文分类，照常参与 S7/S8/S9 核验；只有无成句散文的纯公式块才是 formula（attention.pdf 上 26 处公式段中 15 处混排散文句改判 text，其中测试范围内 7 处："Encoder: The encoder is composed of…"、"d = d = d /h = 64. Due to…" 等）。改判段保持独立单元、不并入相邻段落，bert/lora/attention 段数与旧版一致。
+- 版本 1.3.4 → 1.3.5（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.4
 
 - 标题提取修复（finalize.py）：`_title_run_span` 不再把候选 run 硬截断为前 15 词（截断后验收被拒、落到后文误取 "Bidirectional Encoder Representations from"）；改为完整返回 run 后先做「行内作者簇裁剪」——当 run 与作者/机构/邮箱合并在同一行且 tail 带作者标记/邮箱/花括号时，在 run 内第一个机构关键词（Google/Microsoft/University 等）之前的连续人名簇处裁出标题前缀，用原始 token 重建（保留 "BERT:" 冒号等原文标点）；前缀须 ≥4 词、不以功能词结尾且含非人名锚点，否则宁可整 run 保留也不误裁；`_title_run_accepted` 追加邮箱/花括号尾随的合并行验收。bert.pdf（bbox 回退路径）`document.title` = "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"，作者名单无标记分隔无法可靠切分时 authors 置空并在 `document.notes` 说明。

@@ -347,7 +347,9 @@ def collapse_letterspacing(text: str) -> str:
         # "L OW" / "R EFERENCES"：单字母 + 全大写词（"A Survey" 不受影响）
         t = re.sub(r"(?<![A-Za-z0-9])([A-Za-z])\s+(?=[A-Z][A-Z]{1,}(?![A-Za-z]))", r"\1", t)
         # 连续单字母：R E F E R E N C E S -> REFERENCES
-        t = re.sub(r"([A-Za-z])\s+(?=[A-Za-z](?![A-Za-z]))", r"\1", t)
+        # 左侧字母前是「小写字母」时不折叠（"Aidan N." 是名字+中间名缩写，
+        # 不是字母间隔排版），其余（词首/大写字母间隔）照常折叠。
+        t = re.sub(r"(?<![a-z])([A-Za-z])\s+(?=[A-Za-z](?![A-Za-z]))", r"\1", t)
         # 字母间连字符空格：LOW - RANK / LAN - GUAGE -> LOW-RANK / LAN-GUAGE
         t = re.sub(r"([A-Za-z])\s*-\s*(?=[A-Za-z])", r"\1-", t)
     return t

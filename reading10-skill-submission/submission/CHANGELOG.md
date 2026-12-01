@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.5 (2026-12-01)
+
+修复（bert.pdf 16 页双栏 ACL 样式端到端发现，回归均通过 selftest 与 bert/lora/gpt3 extract 复跑）：
+
+- **pdftotext -layout 双栏并排行拆分**：两栏文本被 pdftotext 并成一行时（"3     BERT" + 右栏正文），整行既不满足 `_is_heading` 又被满宽行守卫拒绝，导致 2 Related Work / 3 BERT / 4 Experiments / 5 Ablation Studies / 5.1 全部被吞进 sec-002（32631 字符）。`detect_sections` 在满宽守卫前先按栏缝（最大空白段 ≥8 空格）拆成左右碎片，逐个以「编号 + 标题」（"2 Related Work"、"4 Experiments"）或「单个标题词」（"Abstract"/"References"）匹配，且**对侧必须是正文**（含小写词或以连字符结尾；目录页 "1   Introduction … 3" 的页码对侧不匹配，不误切章）。bert.pdf 恢复 2/2.1–2.3/3/3.1/3.2/4/4.1–4.3/5/5.1–5.3/6/References 等 19 节 + Front matter。
+- **假标题守卫**（`_is_heading` 编号分支）：① 表格表头行——编号后全是纯数字/单字母 token（"1 N 1 M"、"1.7 M 60.6 88.0"）不再成章（缩写词 "3.8 NLI"/"4.1 GLUE" 不受影响）；② 题注式行——冒号后 ≥3 词句流（"1. Question: Does BERT really need such"）拒绝；③ 表格单元格——括号 + ≤3 词（"76 BERTBASE (Left-to-Right)"）拒绝；④ 年份括注句首——"2017). They were annotated …" 与 "1633. …" 同类拒绝；⑤ 编号后 ≥3 个小写功能词外词（"84 However, as expected, …"）拒绝。bert.pdf 假标题 3→0。
+- **双行标题合并**：`_title_candidates_blocks`/`_title_candidates_fitz` 对首页顶部紧邻的两行大标题行合并为完整标题（"BERT: Pre-training of Deep Bidirectional Transformers for" + "Language Understanding"，合并候选加分优先；两半行不再单独竞争）。条件保守：首行以字母结尾（lora "…L AN -" 断词不合并）、≥6 词、非作者行，次行 1–3 词 Title Case 且非作者行。bert.pdf 标题由残缺的 "Language Understanding" 修正为完整标题。
+- **被拒真实标题碎片不静默漏切**：栏缝拆分后像字母附录标题的碎片（"A Additional Details for BERT"、"C Additional Ablation Studies"）虽然不切章，但对侧为正文时写入 `heading_uncertainty`（reason=column_gap_appendix_heading）；目录页附录条目（对侧是页码）不进清单。bert.pdf uncertainty 12→15（+3 条真实附录标题），gpt3 保持 2、lora 保持 12。
+- 其他：selftest 新增 4 组回归单测（column_gap_split/table_caption_guards/two_line_title_merge/split_reject_uncertainty），全部通过；lora/gpt3 extract 复跑与 v1.3.4 逐节一致（lora：核心 5 节、标题 L O RA…、A–H 非核心、无 0.65 式标题、uncertainty 12；gpt3：标题、A–H、0 条年份式假标题、uncertainty 2、8 Conclusion 4945 字符）；`result.json.runtime.script_versions.notes` 同步 1.3.5。
+
 ## 1.3.4 (2026-12-01)
 
 修复（lora.pdf 26 页字母间隔排版端到端发现，回归均通过 selftest 与 lora/gpt3 extract 复跑）：

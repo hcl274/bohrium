@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.10.4 (2026-12-01)
+
+修复（lora.pdf arXiv:2106.09685v2，26 页双栏 + 首页混合版式真实论文端到端测试发现，6 处）：
+
+- **表格单元格不再升级为章节**：分类前用 bbox 词坐标重建短单元格垂直 run（与表格检测同源），行/单元格块标记 `table_run` 后不再参与标题判定——8 个 "Method" 表头与 27 个 "1.7 M" 式 Table 15 数据单元格伪标题清零；字母附录标题、多词大写标题与编号真标题受显式保护，不因相邻表格被误降级。`_is_heading_text` 另加“编号后余文 ≤2 字符不是标题”守卫（"1.7 M"）。
+- **标题两行完整合并**：字母间距链先归一（`_collapse_letterspacing`："L O RA:"→"LORA:"、"L OW -R ANK"→"LOW-RANK"、"L AN -"→"LAN-"），标题取“最上方最大字号行”（消除浮点噪声导致的次行抢占），紧随的同字号同行续行按连字符接续合并（"Lan-"+"guage Models"→"Language Models"），大小写由正文语料恢复（LORA→LoRA、OF→of、LARGE→Large）。标题恢复为 "LoRA: Low-Rank Adaptation of Large Language Models"。
+- **作者区以 Abstract 为界**："A BSTRUCT" 经同一字母间距归一化识别为 Abstract 标题，作者循环在此停住；`{...}` 邮箱行归 affiliations、"(Version 2)" 版本戳剔除、长句行不再混入作者；8/8 作者全量保留，摘要正文回到 abstract 字段（此前为空）。
+- **参考文献区内的字母附录标题**：refs 结束判定对 `^[A-H] …` 行使用保留首字母的归一化（`_collapse_appendix`："A L ARGE …"→"A LARGE …"），附录 A 标题及首段正文不再吞入参考文献（64→62）；`_lettered_appendix_heading` 同步归一化，H（"L OW -R ANK M ATRICES"）恢复识别，A–H 共 8 个附录章节。
+- **多面板图合并为一图一条**：同一 "Figure N:" 题注上方的所有墨迹面板合并为单条记录（bbox 取并集，`panel_count` 标注面板数），无题注墨迹碎片不再输出为图条目。lora 图 50→8（Figure 1–8 全部带题注，Figure 1/2 无墨迹为 caption-only）。
+- **首页混合版式图注恢复**：左栏正文与右栏图注融合的行（"…only need Figure 1: Our reparametriza-"）按 ≥8pt 宽间距切分（正文交叉引用句词距 ~3pt 不受影响），连字符续行碎片（"…in ad- tion. We only train …"）同样切开并被题注拼接吸收；Figure 1 恢复，题注拼接去连字符（"reparametriza- tion"→"reparametrization"）。
+
+验证：selftest 双模式 pass；benchmark 倒置 12→0、字符保留率 1.0054、2 表网格、1 编号公式与 1.10.3 完全一致；gpt3.pdf（31/31 作者、A–H 8 附录、0 伪标题、22 表、143 参考文献、标题摘要不变；图 97→89 = 一题注一条，与论文 89 个不重复图编号一致）；resnet.pdf（14 表 / 7 图 / 0 伪标题 / 50 参考文献 / 13 章节）与 attention.pdf（24 章节 / 4 表 / 40 参考文献；Figure 1/2 左右面板各合并为一条，图 7→5）无回归。
+
 ## 1.10.3 (2026-12-01)
 
 修复（gpt3.pdf arXiv:2005.14165，75 页 + 附录 A–H 真实论文端到端测试发现，5 处）：

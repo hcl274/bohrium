@@ -145,6 +145,9 @@ def _num_tokens_with_ctx(text: str) -> list:
 
 
 _SCALE_WORD_CJK = ("亿", "万", "兆", "千", "百", "十")
+# 紧凑单位后缀字母的 10 的幂（K=1e3、M=1e6、G/B=1e9、T=1e12）：
+# ×10^k 缩放必须被「不同量级后缀」以 ×10^-k 抵消（真实值不变）才合法。
+_SUFFIX_MAG = {"K": 3, "M": 6, "G": 9, "B": 9, "T": 12}
 
 
 def _has_scale_word_after(after: str) -> bool:
@@ -180,7 +183,7 @@ def _num_token_set(text: str) -> set:
     return {_norm_num_text(m.group(0)) for m in _NUM_TOKEN_RE.finditer(norm)}
 
 
-def _scaled_in(value: str, zh_ctx: list, kind: str) -> bool:
+def _scaled_in(value: str, zh_ctx: list, kind: str, src_suffix: str | None = None) -> bool:
     """value ×10^k（k=±1..3）是否在译文数字集合中（量级词改写容忍）。
 
     v1.3.4 起收紧：缩放只在「译文候选数字与原文数字携带同类显式量级」时成立——
@@ -190,6 +193,10 @@ def _scaled_in(value: str, zh_ctx: list, kind: str) -> bool:
       kind == "word"：原文数字后带量级词（175 billion），候选也必须后带量级词
                       （175 billion ↔ 1750 亿 合法）；
     裸数字之间不做任何缩放（只按精确相等比较），避免 1000→1 之类改数被漏报。
+
+    v1.3.5 再收紧（同后缀逃逸）：kind == "unit" 时数值 ×10^k 必须被候选后缀的
+    量级差 ×10^-k 抵消（真实值不变）——36M ↔ 0.036B（×10^-3 数值、M→B ×10^3
+    量级）合法；36M → 360M（×10 数值、后缀仍是 M）非法，必须捕获。
     """
     try:
         v = Decimal(value)
@@ -204,8 +211,10 @@ def _scaled_in(value: str, zh_ctx: list, kind: str) -> bool:
             if not _num_equal(scaled, w):
                 continue
             if kind == "unit":
-                if after[:1] in "BKMG":
-                    return True
+                letter = (after or "").lstrip()[:1]
+                if letter in _SUFFIX_MAG and src_suffix in _SUFFIX_MAG:
+                    if _SUFFIX_MAG[letter] - _SUFFIX_MAG[src_suffix] == -k:
+                        return True
             elif kind == "word":
                 if _has_scale_word_after(after):
                     return True
@@ -387,7 +396,9 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
     # 175B→176B 这类紧凑数字也能被捕获，28.5↔28.4 照常捕获；
     # 单位等价换算的数值差由 S5b 记录，量级词改写（175 billion→1750 亿）不误报；
     # v1.3.4：×10^k 缩放要求译文候选同样携带同类显式量级（单位后缀/量级词），
-    # 单位后缀数字不得经缩放匹配裸数字（110M→120M 不再被 "SQuAD 1.1" 放行））
+    # 单位后缀数字不得经缩放匹配裸数字（110M→120M 不再被 "SQuAD 1.1" 放行）；
+    # v1.3.5：同后缀缩放非法——单位后缀数字 ×10^k 必须由「不同量级后缀」抵消
+    # （36M↔0.036B 合法；36M→360M 同后缀改数必须捕获；裸数字 36→360 照常捕获））
     zh_num_set = _num_token_set(zh)
     zh_num_ctx = _num_tokens_with_ctx(zh)
     missing_nums = []
@@ -401,7 +412,8 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
         mag_attached = end < len(src) and src[end] in "BKMG"
         if mag_after or mag_attached:
             kind = "unit" if mag_attached else "word"
-            if _scaled_in(tn, zh_num_ctx, kind):
+            src_suffix = src[end] if mag_attached else None
+            if _scaled_in(tn, zh_num_ctx, kind, src_suffix=src_suffix):
                 continue
         missing_nums.append(tok)
     if missing_nums:

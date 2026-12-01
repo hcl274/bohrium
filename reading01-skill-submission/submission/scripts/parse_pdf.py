@@ -313,6 +313,43 @@ def _word_gutter(words: list) -> float | None:
     return None
 
 
+def _split_caption_segments(items: list) -> list:
+    """Split a fused line at a mid-line caption start or a hyphenated splice.
+
+    On a mixed-layout first page the column gutter can be narrower than the
+    ordinary gap threshold, so the right column's caption fuses with the left
+    column's body ("...only need Figure 1: Our reparametriza-").  A caption
+    start sits at a clearly wide gap (>= 8pt) while a body cross-reference
+    ("...as shown in Figure 3.") keeps ordinary word spacing (~3pt), so the
+    gap is the discriminator.  The run after the break must read like a real
+    caption: label word + number + at least one following word.  A wide-gap
+    splice whose left word ends in a hyphen and whose right word starts
+    lowercase ("...in ad- tion. We only train ...") is the same column
+    fusion on a wrapped caption line and splits the same way.
+    """
+    out = []
+    start = 0
+    for i in range(1, len(items) - 2):
+        prev, cur = items[i - 1], items[i]
+        gap = cur[0] - prev[2]
+        if gap < 8.0:
+            continue
+        split_here = False
+        label = cur[4].strip().rstrip(".:,;")
+        num = items[i + 1][4].strip()
+        if (re.match(r"^(?:Fig(?:ure)?|Table)$", label, re.I)
+                and re.match(r"^\d", num)
+                and any(w[4].strip() for w in items[i + 2:])):
+            split_here = True
+        elif prev[4].rstrip().endswith("-") and cur[4][:1].islower():
+            split_here = True
+        if split_here:
+            out.append(items[start:i])
+            start = i
+    out.append(items[start:])
+    return out
+
+
 def _words_to_blocks(page: int, words: list, gutter: float | None = None) -> list:
     """Group bbox words into line blocks, splitting two-column lines at gutters."""
     # Group by y-center; use a tolerance derived from the median word height.
@@ -364,17 +401,18 @@ def _words_to_blocks(page: int, words: list, gutter: float | None = None) -> lis
         items = sorted(rows[key], key=lambda w: (w[0], w[1]))
         for seg in _split_line_at_gaps(items, gap_pt=18.0, gutter=gutter,
                                        gutter_gap=gutter_gap):
-            if not seg:
-                continue
-            text = " ".join(s[4] for s in seg)
-            if not text.strip():
-                continue
-            blocks.append({
-                "id": "", "page": page,
-                "x0": round(min(s[0] for s in seg), 1), "y0": round(min(s[1] for s in seg), 1),
-                "x1": round(max(s[2] for s in seg), 1), "y1": round(max(s[3] for s in seg), 1),
-                "text": text.strip(), "type": "text", "col": 0,
-            })
+            for sub in _split_caption_segments(seg):
+                if not sub:
+                    continue
+                text = " ".join(s[4] for s in sub)
+                if not text.strip():
+                    continue
+                blocks.append({
+                    "id": "", "page": page,
+                    "x0": round(min(s[0] for s in sub), 1), "y0": round(min(s[1] for s in sub), 1),
+                    "x1": round(max(s[2] for s in sub), 1), "y1": round(max(s[3] for s in sub), 1),
+                    "text": text.strip(), "type": "text", "col": 0,
+                })
     for w in rail:
         blocks.append({
             "id": "", "page": page,
@@ -893,6 +931,45 @@ _REF_MARKER_RE = re.compile(
 )
 
 
+def _collapse_letterspacing(text: str) -> str:
+    """Join isolated single-letter chains produced by letterspaced display type.
+
+    arXiv display type set with wide letter spacing extracts as "L O RA:",
+    "A BSTRACT", "L AN -".  Join each isolated capital letter to the word it
+    introduces (L O RA: -> LORA:, L OW -> LOW, -R ANK -> -RANK, A B -> AB),
+    repeatedly until stable.  This is applied ONLY to display-type candidates
+    (title lines, appendix/reference headings, the Abstract heading), never to
+    body prose, so ordinary word pairs such as "A Large" are unaffected.
+    """
+    prev = None
+    while prev != text:
+        prev = text
+        # Three-part chain: "L O RA:" -> "LORA:" (isolated letters + word).
+        text = re.sub(r"(?<![A-Za-z])([A-Z]) ([A-Z]) ([A-Z][A-Za-z0-9]*)", r"\1\2\3", text)
+        # Isolated letter + word: "L OW", "A DAPTATION", "-R ANK" -> joined.
+        text = re.sub(r"(?<![A-Za-z])([A-Z]) ([A-Z][A-Za-z0-9]*)", r"\1\2", text)
+        # Trailing pair of isolated letters: "A B" at a line end -> "AB".
+        text = re.sub(r"(?<![A-Za-z])([A-Z]) ([A-Z])(?![A-Za-z])", r"\1\2", text)
+        # Space before a hyphen belongs to the previous word: "LOW -RANK",
+        # "LAN -" -> "LOW-RANK", "LAN-".
+        text = re.sub(r"(?<=[A-Za-z])\s+-(?=[A-Za-z])", "-", text)
+        text = re.sub(r"(?<=[A-Za-z])\s+-$", "-", text)
+    return text
+
+
+def _collapse_appendix(text: str) -> str:
+    """Collapse letter-spacing but keep a leading appendix letter separate.
+
+    "A L ARGE L ANGUAGE ..." -> "A LARGE LANGUAGE ..." (the "A" is the
+    appendix number, not the first letter of a spaced-out word), while a
+    title line "L O RA:" still collapses fully via _collapse_letterspacing.
+    """
+    first, sep, rest = text.partition(" ")
+    if not sep:
+        return _collapse_letterspacing(text)
+    return first + sep + _collapse_letterspacing(rest)
+
+
 def _is_heading_text(text: str) -> bool:
     if not _HEADING_RE.match(text):
         return False
@@ -900,6 +977,11 @@ def _is_heading_text(text: str) -> bool:
     # numbered heading needs a Unicode letter after its numeric prefix.
     remainder = re.sub(r"^\d+(?:\.\d+)*[\.\)]?\s+", "", text, count=1)
     if not any(char.isalpha() for char in remainder):
+        return False
+    # A one-or-two-character remainder after the number is a table data cell
+    # ("1.7 M", "3.2 GB"), never a section title.  Real numbered headings
+    # carry a multi-character word ("4.1 Low-Rank Parametrized ...").
+    if len(remainder.strip()) <= 2:
         return False
     # "2015 classification competition..." and "10 ing residual functions..."
     # are wrapped body lines, not headings.  A real numbered heading starts
@@ -1170,10 +1252,11 @@ def _lettered_appendix_heading(b: dict, blocks: list, toc_numbers: dict,
     only one), and the font/companion guards handle the rest of the prose.
     """
     text = b["text"].strip()
-    m = _APPENDIX_HEADING_RE.match(text)
-    if not m or len(text) > 80 or re.search(r"[.!?。！？]", text):
+    norm = _collapse_appendix(text)
+    if (not (_APPENDIX_HEADING_RE.match(text) or _APPENDIX_HEADING_RE.match(norm))
+            or len(text) > 80 or re.search(r"[.!?。！？]", text)):
         return False
-    words = text.split()[1:]
+    words = norm.split()[1:]
     if sum(1 for w in words if w[:1].isupper() and w[:1].isalpha()) < 2:
         return False
     for other in toc_numbers.get(b["page"], []):
@@ -1253,13 +1336,17 @@ def classify_blocks(blocks: list) -> list:
             # Visualizations") ends the reference section.  Do not treat a
             # numbered sentence inside a reference ("23. Data can be found at
             # ...") as a heading; short figure-label tokens inside an appendix
-            # figure are text, not reference entries.
-            ends_refs = ((_is_heading_text(text) and len(text) <= 80
-                          and len(text.split()) <= 12
-                          and not re.search(r"[.!?。！？]$", text)
-                          and not _REF_MARKER_RE.match(text))
-                         or bool(_REF_END_APPENDIX_RE.match(text))
-                         or _ends_refs_heading(text, b.get("x0"), refs_base_x0))
+            # figure are text, not reference entries.  Letter-spacing is
+            # collapsed first so "A L ARGE L ANGUAGE M ODELS ..." reads as the
+            # lettered appendix heading it is.
+            norm = _collapse_appendix(text)
+            ends_refs = (not b.get("table_run") and (
+                (_is_heading_text(text) and len(text) <= 80
+                 and len(text.split()) <= 12
+                 and not re.search(r"[.!?。！？]$", text)
+                 and not _REF_MARKER_RE.match(text))
+                or bool(_REF_END_APPENDIX_RE.match(norm))
+                or _ends_refs_heading(norm, b.get("x0"), refs_base_x0)))
             if ends_refs:
                 t = "heading"
                 in_refs = False
@@ -1270,11 +1357,12 @@ def classify_blocks(blocks: list) -> list:
                 if _REF_MARKER_RE.match(text) or (text and text[0].isupper()
                                                   and not _REF_START_SKIP_RE.match(text)):
                     refs_base_x0 = b["x0"] if refs_base_x0 is None else min(refs_base_x0, b["x0"])
-        elif (_is_heading_text(text) and len(text) <= 80
+        elif (not b.get("table_run") and _is_heading_text(text) and len(text) <= 80
               and not _AFFIL_KEYWORDS.search(text)
               and not (";" in text and len(text.split()) > 8)):
             t = "heading"
-        elif _lettered_appendix_heading(b, blocks, toc_numbers, page_med_h):
+        elif (not b.get("table_run")
+              and _lettered_appendix_heading(b, blocks, toc_numbers, page_med_h)):
             # Lettered appendix sections ("A Details of Common Crawl
             # Filtering" ... "H Results on All Tasks for All Model Sizes").
             t = "heading"
@@ -1340,7 +1428,11 @@ def classify_blocks(blocks: list) -> list:
             current = other
             if re.search(r"[.!。！？]$", other["text"].strip()):
                 break
-        b["caption_full"] = " ".join(parts)
+        joined = " ".join(parts)
+        # A caption split mid-word ("reparametriza-" + "tion. ...") reads
+        # better dehyphenated; quotes stay verbatim in caption_blocks.
+        joined = re.sub(r"(?<=[a-z])-\s+(?=[a-z])", "", joined)
+        b["caption_full"] = joined
         b["caption_blocks"] = caption_blocks
     return blocks
 
@@ -1839,6 +1931,103 @@ def _rescue_run(cap: dict, rows: list, cap_boxes: list, split_gap: float,
                 len(cells) == 1 and len(cells[0][4]) <= 60):
             expanded.append((key, ws2, cells))
     return expanded if len(expanded) >= 3 else None
+
+
+def _table_run_regions(pdf_path: Path) -> list:
+    """Rectangles of short-cell vertical runs, detected from bbox words.
+
+    Mirrors the run-detection step of `_detect_tables_bbox` (rows of >=2 short
+    cells within a tight vertical band) so that classification can refuse
+    heading status to table cells ("Method" header cells, "1.7 M" data cells)
+    *before* the semantic pass runs.  Returns [(page, x0, y0, x1, y1), ...].
+    """
+    regions = []
+    try:
+        pages, _ = _parse_bbox_words(pdf_path)
+    except Exception:
+        return regions
+    split_gap = 8.0
+    for page in sorted(pages):
+        words = pages[page]
+        if len(words) < 4:
+            continue
+        rows = _bbox_rows(words)
+        heights = [w[3] - w[1] for w in words if w[3] > w[1]]
+        line_h = _median(heights) or 8.0
+        cand = []
+        for key, ws in rows:
+            if _caption_line_start(ws, split_gap):
+                continue
+            cells = _split_cells(ws, split_gap)
+            if len(cells) >= 2 and _cells_short(cells):
+                cand.append((key, ws, cells))
+        runs = []
+        cur = []
+        prev_key = None
+        max_gap = max(line_h * 3.2, 12.0)
+        for key, ws, cells in cand:
+            if cur and prev_key is not None and (key - prev_key) > max_gap:
+                runs.append(cur)
+                cur = []
+            cur.append((key, ws, cells))
+            prev_key = key
+        if cur:
+            runs.append(cur)
+        for run in runs:
+            if len(run) < 2:
+                continue
+            regions.append((page,
+                            min(w[0] for _, ws, _ in run for w in ws),
+                            min(w[1] for _, ws, _ in run for w in ws),
+                            max(w[2] for _, ws, _ in run for w in ws),
+                            max(w[3] for _, ws, _ in run for w in ws)))
+    return regions
+
+
+def _mark_table_run_blocks(pdf_path: Path, blocks: list) -> int:
+    """Flag blocks that sit inside a detected table-cell run (`table_run`).
+
+    Only short, cell-like blocks fully contained in a run rectangle are
+    flagged: a full-width body line or a heading that merely passes through
+    the run's y-range is left alone.  Blocks that read like real headings
+    (lettered appendix titles, numbered headings with a real title word,
+    multi-word capitalized lines) are never flagged, even inside a run, so a
+    section title is never demoted by an adjacent table — only bare cell
+    words such as "Method" or data cells such as "1.7 M" are.
+    """
+    regions = _table_run_regions(pdf_path)
+    if not regions:
+        return 0
+    by_page = {}
+    for page, x0, y0, x1, y1 in regions:
+        by_page.setdefault(page, []).append((x0, y0, x1, y1))
+    marks = 0
+    for b in blocks:
+        text = b.get("text", "").strip()
+        if not text or len(text) > 40 or b.get("type") not in (None, "text"):
+            continue
+        norm = _collapse_appendix(text)
+        if _APPENDIX_HEADING_RE.match(norm) or _REF_END_APPENDIX_RE.match(norm):
+            continue  # lettered appendix heading
+        numbered = re.match(r"^\d+(?:\.\d+)*[\.\)]?\s+(.+)$", norm)
+        if numbered and len(numbered.group(1).strip()) > 2:
+            continue  # numbered heading with a real title word
+        tokens = [w for w in norm.split() if any(c.isalpha() for c in w)]
+        if (len(tokens) >= 3
+                and sum(1 for w in tokens if w[:1].isupper()) >= 2):
+            continue  # multi-word capitalized title line
+        for rx0, ry0, rx1, ry1 in by_page.get(b["page"], []):
+            if not (rx0 - 4 <= b["x0"] and b["x1"] <= rx1 + 4):
+                continue
+            cy = (b["y0"] + b["y1"]) / 2.0
+            if not (ry0 - 2 <= cy <= ry1 + 2):
+                continue
+            if not re.search(r"[A-Za-z\u4e00-\u9fff]", text) and not re.search(r"\d", text):
+                continue
+            b["table_run"] = True
+            marks += 1
+            break
+    return marks
 
 
 def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
@@ -2401,43 +2590,61 @@ def _extract_figures(pdf_path: Path, blocks: list, tables: list | None = None) -
             if not inside:
                 kept.append(f)
         figures = kept
-    # Attach only Figure captions (never Table captions) to a detected graphic.
-    # Lettered appendix captions ("Figure G.20: ...") count as figures even
-    # though their text-box artwork has no raster strokes.
+    # One figure per "Figure N:" caption.  Every ink fragment sitting just
+    # above the caption (within 150pt, horizontally overlapping) is a panel of
+    # that figure — a diagram whose encoder/decoder panels were extracted as
+    # separate components, or the panels of a multi-panel figure — and they
+    # merge into ONE entry whose bbox is their union.  Captionless ink
+    # fragments are panel remnants/table rules, not figures, and are not
+    # emitted.  Lettered appendix captions ("Figure G.20: ...") count as
+    # figures even though their text-box artwork has no raster strokes.
     captions = [b for b in blocks if b["type"] == "caption"
                 and re.match(r"^(?:Fig(?:ure)?\.?\s*(?:[A-Z]\.)?\d+|图\s*\d+)",
                              b["text"], re.I)]
-    attached = set()
-    for cap in captions:
-        # Every ink fragment sitting just above the caption (within 150pt,
-        # horizontally overlapping) is part of that figure: a diagram whose
-        # encoder/decoder panels were extracted as separate components, or the
-        # two panels of Figure 2, all belong to the same caption instead of
-        # leaving captionless "figures" behind.
-        for f in figures:
-            if f["page"] != cap["page"] or not f.get("bbox") or f.get("caption"):
+    panels = {cap["id"]: [] for cap in captions}
+    for f in figures:
+        if not f.get("bbox"):
+            continue
+        for cap in captions:
+            if f["page"] != cap["page"]:
                 continue
             if not (f["bbox"][3] <= cap["y0"] and cap["y0"] - f["bbox"][3] <= 150):
                 continue
             if min(f["bbox"][2], cap["x1"]) - max(f["bbox"][0], cap["x0"]) <= 0:
                 continue
-            f["caption"] = cap.get("caption_full", cap["text"])
-            f["caption_block"] = cap["id"]
-            f["caption_blocks"] = cap.get("caption_blocks", [cap["id"]])
-            attached.add(cap["id"])
-    # A caption is real extracted evidence even when the vector/raster region
-    # was not detected (appendix text-box figures have no ink at 72 dpi).
-    # Emit a page-level caption-only record with a null bbox — never invent
-    # an image region the render did not find.
+            panels[cap["id"]].append(f)
+            break
+    out = []
     for cap in captions:
-        if cap["id"] not in attached:
-            figures.append({"id": f"FC{cap['page']:02d}-{len(figures)+1}",
-                            "page": cap["page"], "bbox": None,
-                            "block": cap["id"], "caption": cap.get("caption_full", cap["text"]),
-                            "caption_block": cap["id"], "caption_blocks": cap.get("caption_blocks", [cap["id"]]),
-                            "method": "caption-only", "kind": "caption-only",
-                            "confidence": "low"})
-    return figures
+        parts = sorted(panels[cap["id"]], key=lambda f: (f["bbox"][1], f["bbox"][0]))
+        caption = cap.get("caption_full", cap["text"])
+        if parts:
+            x0 = min(f["bbox"][0] for f in parts)
+            y0 = min(f["bbox"][1] for f in parts)
+            x1 = max(f["bbox"][2] for f in parts)
+            y1 = max(f["bbox"][3] for f in parts)
+            out.append({
+                "id": f"F{cap['page']:02d}-{len(out)+1}", "page": cap["page"],
+                "bbox": [round(v, 1) for v in (x0, y0, x1, y1)],
+                "block": cap["id"],
+                "method": parts[0].get("method", "render-ink"),
+                "caption": caption, "caption_block": cap["id"],
+                "caption_blocks": cap.get("caption_blocks", [cap["id"]]),
+                "panel_blocks": [f.get("block") for f in parts],
+                "panel_count": len(parts),
+            })
+        else:
+            # A caption is real extracted evidence even when the vector/raster
+            # region was not detected (appendix text-box figures have no ink at
+            # 72 dpi).  Emit a page-level caption-only record with a null bbox
+            # — never invent an image region the render did not find.
+            out.append({"id": f"FC{cap['page']:02d}-{len(out)+1}",
+                        "page": cap["page"], "bbox": None,
+                        "block": cap["id"], "caption": caption,
+                        "caption_block": cap["id"], "caption_blocks": cap.get("caption_blocks", [cap["id"]]),
+                        "method": "caption-only", "kind": "caption-only",
+                        "confidence": "low"})
+    return out
 
 
 def _extract_formulas(blocks: list) -> list:
@@ -2602,14 +2809,59 @@ _AFFIL_KEYWORDS = re.compile(
 )
 
 
+_TITLE_STOPWORDS = {
+    "of", "and", "or", "the", "a", "an", "in", "on", "for", "with", "to",
+    "by", "at", "from", "is", "are", "as", "vs", "via", "into", "than",
+}
+
+
+def _title_case_from_body(title: str, blocks: list) -> str:
+    """Recover display-type casing from the paper's own body text.
+
+    Letterspaced small-caps titles extract all-caps ("LORA: LOW-RANK ...").
+    For every all-caps title token the page-1 body is searched for the same
+    word (case-insensitive): a dominant mixed-case variant (LoRA, Low-Rank) is
+    adopted verbatim; otherwise the token is title-cased (large -> Large) or
+    lower-cased for stopwords (OF -> of).  No external knowledge is used and
+    ordinary titles without letterspacing are returned unchanged.
+    """
+    corpus = " \n ".join(b.get("text", "") for b in blocks if b.get("page") == 1)
+
+    def title_part(word: str) -> str:
+        return "-".join(p[:1].upper() + p[1:] for p in word.split("-") if p)
+
+    for token in sorted(set(re.findall(r"[A-Za-z][A-Za-z'\-]*", title)),
+                        key=len, reverse=True):
+        if not token.isupper() or len(token) <= 1:
+            continue
+        core = token.lower()
+        if core in _TITLE_STOPWORDS:
+            title = re.sub(rf"\b{re.escape(token)}\b", core, title)
+            continue
+        counts = {}
+        for m in re.finditer(rf"\b{re.escape(token)}\b", corpus, re.IGNORECASE):
+            variant = m.group(0)
+            counts[variant] = counts.get(variant, 0) + 1
+        if counts:
+            best = max(counts, key=counts.get)
+            mixed = any(c.islower() for c in best) and any(c.isupper() for c in best)
+            rep = best if mixed else title_part(best)
+        else:
+            rep = title_part(core)
+        title = re.sub(rf"\b{re.escape(token)}\b", rep, title)
+    return title
+
+
 def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
     """Extract title/authors/affiliations/abstract from page 1.
 
-    The title is chosen as the *tallest* text block in the top of the page
-    (font-size proxy), which is far more robust than "first line longer than
-    8 chars" when a journal banner or running header sits above the title.
-    Margin chrome (e.g. arXiv's rotated side rail) is excluded, so the rail
-    can never be picked as title/authors/abstract.
+    The title is the topmost of the largest-font text lines above the Abstract
+    heading (font-size proxy); its continuation lines — same large font, same
+    left edge, directly below — are merged with hyphen-aware joining, after
+    letter-spacing chains are collapsed ("L O RA:" -> "LORA:", "LAN -" +
+    "GUAGE ..." -> "LANGUAGE ...").  Casing is then restored from the body
+    text.  Margin chrome (e.g. arXiv's rotated side rail) is excluded, so the
+    rail can never be picked as title/authors/abstract.
     """
     page1 = [b for b in blocks if b["page"] == 1 and not b.get("chrome")]
     page1 = sorted(page1, key=lambda b: (b["y0"], b["x0"]))
@@ -2623,28 +2875,59 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
     abstract = ""
     title_y0 = None
     title_y1 = None
-    title_block = ""
+    title_blocks = []
     author_blocks, affil_blocks, abstract_blocks = [], [], []
 
-    # Title: tallest non-caption text/heading block in the top region.  When an
-    # Abstract heading exists, only blocks above it are title material (figure
-    # tick labels below it are not); pure numbers and e-mail lines are never
-    # titles.
+    def _abstract_match(text: str) -> bool:
+        return bool(re.match(r"^Abstract(?:\s*$|\s*[:.]\s*)",
+                             _collapse_letterspacing(text), re.IGNORECASE))
+
+    # Title: topmost large-font line(s) above the Abstract heading.  Pure
+    # numbers, e-mail lines, captions and version stamps are never titles.
     cut = None
     for b in page1:
-        if re.match(r"^Abstract(?:\s*$|\s*[:.]\s*)", b["text"].strip(), re.IGNORECASE):
+        if _abstract_match(b["text"].strip()):
             cut = b["y0"]
             break
     cand = page1 if cut is None else [b for b in page1 if b["y0"] < cut]
     top = [b for b in cand if b["type"] in ("text", "heading")
            and not _CAPTION_RE.match(b["text"].strip()) and len(b["text"].strip()) > 3
-           and not b["text"].strip().isdigit() and "@" not in b["text"]]
+           and not b["text"].strip().isdigit() and "@" not in b["text"]
+           and not re.match(r"^\(Version\s|^\(v\d", b["text"].strip(), re.I)]
     if top:
-        tb = max(top, key=lambda b: ((b["y1"] - b["y0"]), len(b["text"])))
+        max_h = max(b["y1"] - b["y0"] for b in top)
+        title_cands = sorted(
+            [b for b in top if (b["y1"] - b["y0"]) >= max_h - 1.0],
+            key=lambda b: (b["y0"], b["x0"]))
+        tb = title_cands[0]  # topmost large line, not the float-noise "tallest"
+        lines = [_collapse_letterspacing(tb["text"].strip())]
+        title_blocks = [tb.get("id", "")]
+        prev = tb
+        for b2 in title_cands[1:]:
+            if b2["y0"] <= prev["y0"]:
+                continue
+            if b2["y0"] - prev["y1"] > (prev["y1"] - prev["y0"]) + 6:
+                continue  # not a directly adjacent continuation line
+            if abs(b2["x0"] - tb["x0"]) > 60:
+                continue
+            lines.append(_collapse_letterspacing(b2["text"].strip()))
+            title_blocks.append(b2.get("id", ""))
+            prev = b2
+        title = ""
+        for ln in lines:
+            if not title:
+                title = ln
+            else:
+                trimmed = title.rstrip()
+                if trimmed.endswith("-"):
+                    title = trimmed[:-1] + ln  # "Lan-" + "guage ..." -> "Language ..."
+                else:
+                    title = trimmed + " " + ln
+        title = re.sub(r"(?<=[A-Za-z])\s+-\s*(?=[A-Za-z])", "-", title)
+        title = re.sub(r"\s+-\s*$", "-", title)
         if (tb["y1"] - tb["y0"]) >= 6:
-            title = tb["text"].strip()
-            title_y0, title_y1 = tb["y0"], tb["y1"]
-            title_block = tb.get("id", "")
+            title_y0, title_y1 = tb["y0"], prev["y1"]
+        title = _title_case_from_body(title, blocks)
 
     # Authors/affiliations: between the title and the Abstract heading.
     # Lone footnote markers (∗ † ‡) between the names are layout noise, not
@@ -2655,8 +2938,8 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
         t = b["text"].strip()
         if not t:
             continue
-        if re.match(r"^Abstract(?:\s*$|\s*[:.]\s*)", t, re.IGNORECASE):
-            break
+        if _abstract_match(t):
+            break  # the Abstract heading bounds the metadata region
         if title_y0 is not None and b["y0"] <= title_y1 and not past_title:
             continue  # still inside the title block(s)
         if title_y0 is not None and b["y0"] > title_y1:
@@ -2667,12 +2950,15 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
             continue
         if not re.search(r"[A-Za-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", t):
             continue  # numeric tick labels / footnote markers are not authors
-        if _AFFIL_KEYWORDS.search(t):
+        if re.match(r"^\(Version\s|^\(v\d", t, re.I):
+            continue  # arXiv version stamp is not an author or an affiliation
+        if _AFFIL_KEYWORDS.search(t) or t.startswith("{"):
             affil_lines.append(t)
             affil_blocks.append(b.get("id", ""))
-        else:
+        elif len(t.split()) <= 8 and not re.search(r"[.!?。！？]\s*$", t):
             author_lines.append(t)
             author_blocks.append(b.get("id", ""))
+        # Long sentence-like lines are abstract/body text, never authors.
     # Keep every author line (papers with 30+ authors such as GPT-3 have one
     # block per name); a generous character bound guards against pathological
     # pages without dropping real names.  No fabrication: the text comes from
@@ -2685,7 +2971,7 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
     abstract_col = None
     for b in page1:
         t = b["text"].strip()
-        if re.match(r"^Abstract(?:\s*$|\s*[:.]\s*)", t, re.IGNORECASE):
+        if _abstract_match(t):
             abstract_col = b.get("col", 0)
             continue
         if abstract_col is not None and b.get("col", 0) == abstract_col:
@@ -2699,7 +2985,7 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
                 if len(abstract) > 1800:
                     break
     locators = {
-        "title": {"page": 1 if title else None, "blocks": [title_block] if title_block else []},
+        "title": {"page": 1 if title else None, "blocks": [b for b in title_blocks if b]},
         "authors": {"page": 1 if authors else None, "blocks": [b for b in author_blocks if b]},
         "affiliations": {"page": 1 if affiliations else None, "blocks": [b for b in affil_blocks if b]},
         "abstract": {"page": 1 if abstract else None, "blocks": [b for b in abstract_blocks if b]},
@@ -2922,6 +3208,7 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
     #    structurally excluded from the footnote heuristic.
     rail_marks = _mark_side_rails(blocks, page_dims)
     blocks = assign_columns(blocks)
+    _mark_table_run_blocks(pdf_path, blocks)
     blocks = classify_blocks(blocks)
     figure_label_marks = _mark_figure_labels(blocks)
     chrome_counts = mark_chrome(blocks, page_dims)

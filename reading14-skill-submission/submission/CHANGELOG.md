@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.5（2026-12-01）
+
+修复（gpt3.pdf 真实论文测试发现）：
+
+- **标题不再吞入作者行（gpt3 模式）**：两个根因逐一修复。(i) 竖排 arXiv 水印词 "Jul"（h=23.34/w=18，比值 1.30 ≤ 1.5）穿透 1.1.4 的侧栏过滤、劫持最大字号行选择，字体聚合返回空后落入首块兜底。现在页缘 x 区（左右 15%）**高窄比值阈值降到 ~1.15**、且 **≤3 字符碎片无条件丢弃**（不再仅限 ≤2 字符/纯数字），gpt3 水印的 "Jul"/"22"/"2020"/"arXiv:2005.14165v4"/"[cs.CL]" 全部被剔除，最大字号行回到真实标题；页中保持 1.5 阈值以保护合法窄字形（attention.pdf 标题 "Is" 比值 1.16、lora.pdf 的 "L"/"A"）不被误删。(ii) 首块兜底对**纯大写人名串**（无逗号/邮箱/机构标记）无法切割："…Few-Shot Learners Tom B. Brown∗ Benjamin Mann∗ …" 被 300 字符上限截停在人名列表中间。新增纯人名串切割器：≥3 个连续人名 token（大写开头，允许缩写 "B."、连字符名、∗/†/‡ 标记后缀）构成的尾部串按「首个标记姓氏前 1-2 token 为名（缩写 "B." 多占一格）、标记间距 ≤3、前缀混合大小写且无标记」规则切割到标题为止；续接块整体为人名串时直接终止标题串（`whole_line_ok`）；**首块兜底上限 300 → 500 字符**。全大写独立标题（"Plain Title With No Author Markers"）与混合大小写标题（BERT 全标题）不受影响。
+- **年份不再把 arXiv ID 读成年份**：`2005.14165` 曾被 `\b(19|20)\d{2}\b` 读成 year=2005。现在页 1 扫描前先把点号数字 ID（`\d{4}\.\d{4,}`）从每个块中掩掉；并**优先采用 PDF 元数据日期年份**（fitz creationDate/modDate → pdfinfo CreationDate/ModDate）；两者都拿不到时 year 保持 null 并写 `year_note` 说明（不再输出错误年份）；case.json 的 year 仍为最高优先级。
+- selftest 新增回归组：侧栏过滤器 gpt3 "Jul" 用例（比值 1.30、页缘正常比例 ≤3 字符碎片丢弃、页中 3 字符词保留）、纯人名串切割（∗ 标记串、整行作者块、全大写标题保护、BERT 全标题保护）、gpt3 首块兜底版式、年份启发式（点号 ID 掩码 / 元数据优先 / 无年份 null）。
+- 版本 1.1.4 → 1.1.5（SKILL.md frontmatter、脚本工具版本、README、example_result.json）。
+
+验证：gpt3.pdf extract 得到 "Language Models are Few-Shot Learners"（无作者尾巴）、year=2020（非 2005）、authors=[] + authors_note；selftest 7/7 + 20 条样例回归 + v1.1.3 三组 + v1.1.4 三组 + 新增 v1.1.5 组全部通过；demo 合成/真实 PDF 两路径 exit 0；resnet/bert/attention 标题、连字符双向匹配不回归。
+
 ## 1.1.4（2026-12-01）
 
 修复（resnet.pdf 无 PyMuPDF 环境测试发现）：

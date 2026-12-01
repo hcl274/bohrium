@@ -9,10 +9,10 @@
 
 | 赛题 | 目录 | Skill 版本 | 最近官方出分（仅供参考） |
 |---|---|---|---|
-| 阅读01｜文献文档解析 | `reading01-skill-submission/submission` | 1.10.3 | 60.6667 |
-| 阅读03｜文献翻译 | `reading03-skill-submission/submission` | 1.3.4 | 72.3333（历史最高 76.0） |
-| 阅读10｜文献总结与结构化笔记 | `reading10-skill-submission/submission` | 1.3.4 | 76.3333 |
-| 阅读14｜Nanopublication | `reading14-skill-submission/submission` | 1.1.4 | 66.3333（历史最高 66.3333） |
+| 阅读01｜文献文档解析 | `reading01-skill-submission/submission` | 1.10.4 | 60.6667 |
+| 阅读03｜文献翻译 | `reading03-skill-submission/submission` | 1.3.5 | 72.3333（历史最高 76.0） |
+| 阅读10｜文献总结与结构化笔记 | `reading10-skill-submission/submission` | 1.3.5 | 76.3333 |
+| 阅读14｜Nanopublication | `reading14-skill-submission/submission` | 1.1.5 | 66.3333（历史最高 66.3333） |
 | 阅读15｜文献知识图谱构建 | `reading15-skill-submission/submission` | 1.1.2 | 61.0 |
 | 写作02｜学术语言润色 | `writing02-skill-submission/submission` | 1.3.3 | 71.0 |
 | 写作04｜参考文献与引用管理 | `writing04-skill-submission/submission` | 1.4.3 | 64.3333 |
