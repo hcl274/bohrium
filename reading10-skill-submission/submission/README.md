@@ -55,3 +55,7 @@ python3 scripts/notes.py selftest    # 端到端 + 空输入负例回归（不�
 ## 示例
 
 见 `examples/example_result.json`（示意输出，仅说明接口，非正式案例结果）。
+
+## 终稿证据核验
+
+`finalize` 重新核验当前章节笔记和知识点。带页码的引文必须出现在指定页，带章节的引文还须出现在指定章节。PDF 页码核验依赖本次 `extract` 生成的逐页文本索引。旧工作目录可重跑 `extract` 补齐索引。案例使用数值型 `case_id` 时保留原始类型。

@@ -41,7 +41,7 @@
   "errors": [],
   "degradations": [],
   "changes": [{"where": "sources", "message": "每节点/边独立绑定 source_id + paragraph_id（JATS 段落 ID，非 PDF 页码）"}],
-  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {"graph.py": "1.0.0"}},
+  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {"graph.py": "1.1.0"}},
   "output_contract": {},
   "missing_information": []
 }

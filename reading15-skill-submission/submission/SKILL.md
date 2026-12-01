@@ -1,7 +1,7 @@
 ---
 name: papers-to-knowledge-graph
 description: 从两篇科研论文（JATS 段落 JSON 输入）抽取实体与关系、绑定证据（source_id + paragraph_id + 逐字 quote）、支持真实查询，输出可复核的知识图谱（nodes/edges/alignments/queries），含跨篇实体对齐与冲突保留。当任务涉及知识图谱构建、实体关系抽取、别名归一、来源绑定、图谱查询、增量更新时使用。触发词：知识图谱、实体关系、图谱、knowledge graph、graph、entity、relation。
-version: 1.0.0
+version: 1.1.0
 license: MIT
 ---
 
@@ -51,6 +51,8 @@ license: MIT
 7. **无条件收尾**：`python3 /skills/weekly-skill/scripts/graph.py finalize`。合并 `part_*.json`，组装 `graph.json` + `annotations.jsonl` + `result.json`，按下方规则定 `ok/partial/failed` 并写 `missing_information`。finalize 会重算结构校验与覆盖率，即使漏跑 check 也给出诚实状态。
 
 ## Validation（脚本实际执行的检查）
+
+终稿会重新校验现有图谱。查询与结构化对齐证据必须回到可识别的论文与段落，边必须声明方向及证据强度。同一论文段落标识若对应冲突文本，该位置无法单独核实引文。运行时保留原始案例 ID，按实际契约补齐可核验的产物。
 
 1. **必填字段非空**：节点查 `id/name/type/source_id/paragraph_id/quote`，边查 `id/source/target/relation/source_id/paragraph_id/quote`，查询查 `id/question/results`，对齐查 `node_a/node_b/kind/basis`；任一为空记 `missing_<字段>`。
 2. **id 唯一**：节点/边 `id` 重复记 `duplicate_id`。

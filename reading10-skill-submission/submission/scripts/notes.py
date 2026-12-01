@@ -321,7 +321,13 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
         C.write_result(result)
         return {"meta": meta, "sections": [], "blocks": [], "full_text": ""}
 
+    page_text = {}
+    for block in blocks:
+        page_text.setdefault(str(block["page"]), []).append(block["text"])
+    if kind in ("text", "embedded"):
+        page_text["1"] = [full_text]
     index = {
+        "page_text": {page: "\n".join(texts) for page, texts in page_text.items()},
         "meta": meta,
         "sections": sections,
         "heading_uncertainty": heading_uncertainty,
@@ -451,7 +457,7 @@ def _anchor_state(anchor: str, sections: list, full_text: str, pages: list | Non
     m = re.search(r"\bp(\d+)\b", anchor, re.IGNORECASE)
     if m:
         page_no = int(m.group(1))
-        if pages and 1 <= page_no <= max(pages):
+        if pages and page_no in pages:
             return "verified_page"
         return "not_found"
     # §Heading ¶N form：用去编号后的标题词匹配，避免 `1 Methods` 对不上 `§Methods`
@@ -465,10 +471,34 @@ def _anchor_state(anchor: str, sections: list, full_text: str, pages: list | Non
     return "verified_inline"
 
 
+def _evidence_check(evidence: dict, sections: list, full_text: str, index: dict, section_id=None) -> dict:
+    quote = C.normalize_quote(evidence.get("quote", ""))
+    anchor = evidence.get("anchor", "")
+    quote_ok = bool(quote) and quote in full_text
+    state = _anchor_state(anchor, sections, full_text, index.get("pages"))
+    if state != "not_found" and quote_ok:
+        page = re.search(r"\bp(\d+)\b", anchor, re.I)
+        heading = re.search(r"§([^¶]+)", anchor)
+        page_text = index.get("page_text", {})
+        if page and (page_text and quote not in C.normalize_quote(page_text.get(str(int(page[1])), ""))):
+            state = "not_found"
+        if heading:
+            expected = _heading_label(heading[1]).casefold()
+            heading_sections = [section for section in sections
+                                if _heading_label(section["heading"]).casefold() == expected]
+            if not any(quote in C.normalize_quote(section["text"]) for section in heading_sections):
+                state = "not_found"
+        if section_id is not None:
+            if not any(section["id"] == section_id and quote in C.normalize_quote(section["text"])
+                       for section in sections):
+                state = "not_found"
+    return {"quote_ok": quote_ok, "anchor": anchor, "anchor_state": state,
+            "verified": quote_ok and state != "not_found"}
+
+
 def cmd_check(wk_dir: Path, result: dict) -> dict:
     idx = C.read_json(wk_dir / "sections.json", {})
     sections = idx.get("sections", [])
-    pages = idx.get("pages", [])
     full_text = C.normalize_quote(
         (Path(C.output_dir()) / "extracted_text.md").read_text(encoding="utf-8")
         if (Path(C.output_dir()) / "extracted_text.md").exists()
@@ -483,21 +513,23 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     verified_citations = 0
     quote_not_found_count = 0
     anchor_not_found_count = 0
+    def record(item, section_id=None):
+        nonlocal verified_citations, quote_not_found_count, anchor_not_found_count
+        check = _evidence_check(item, sections, full_text, idx, section_id)
+        if check["verified"]:
+            verified_citations += 1
+        if not check["quote_ok"]:
+            quote_not_found_count += 1
+        if check["anchor_state"] == "not_found":
+            anchor_not_found_count += 1
+        checks.append({"section": section_id, "knowledge_id": item.get("id") if section_id is None else None,
+                       **check})
+
     for sn in section_notes:
-        evs = sn.get("evidence", []) or []
-        for e in evs:
-            quote = e.get("quote", "")
-            q = C.normalize_quote(quote)
-            quote_ok = bool(q) and q in full_text
-            state = _anchor_state(e.get("anchor", ""), sections, full_text, pages)
-            if quote_ok and state != "not_found":
-                verified_citations += 1
-            if not quote_ok:
-                quote_not_found_count += 1
-            elif state == "not_found":
-                anchor_not_found_count += 1
-            checks.append({"section": sn.get("id"), "quote_ok": quote_ok,
-                           "anchor": e.get("anchor", ""), "anchor_state": state})
+        for evidence in sn.get("evidence", []) or []:
+            record(evidence, sn.get("id"))
+    for point in knowledge:
+        record(point)
 
     # coverage（核心章节为主，同时给规范化的 required/done/rate/missing/notes）
     core_sections = [s for s in sections if s.get("is_core")]
@@ -736,33 +768,13 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     idx = C.read_json(wk_dir / "sections.json", {})
     sections = idx.get("sections", [])
     notes = _load_notes(wk_dir)
-    verification = C.read_json(wk_dir / "verification.json", {})
-    verify_missing = not verification
-
+    verification = cmd_check(wk_dir, result)
     full_text = C.normalize_quote(
-        (Path(C.output_dir()) / "extracted_text.md").read_text(encoding="utf-8")
-        if (Path(C.output_dir()) / "extracted_text.md").exists()
-        else "\n".join(s.get("text", "") for s in sections)
+        (out_dir / "extracted_text.md").read_text(encoding="utf-8")
+        if (out_dir / "extracted_text.md").exists()
+        else "\n".join(section.get("text", "") for section in sections)
     )
-
-    # finalize 不依赖 check：verification.json 缺失时从 notes 直接算基础覆盖率。
-    if verify_missing:
-        noted_ids = {sn.get("id") for sn in notes.get("section_notes", [])}
-        core_sections = [s for s in sections if s.get("is_core")]
-        core_noted = sum(1 for s in core_sections if s["id"] in noted_ids)
-        verification = {
-            "checks": [], "check_summary": [], "verified_citations": 0,
-            "quote_not_found_count": 0, "anchor_not_found_count": 0, "fail_count": 0,
-            "core_sections_total": len(core_sections),
-            "core_sections_noted": core_noted,
-            "core_coverage": round(core_noted / len(core_sections), 3) if core_sections else None,
-            "noted_sections": len(noted_ids),
-            "paper_card_fields": [], "paper_card_missing": [],
-            "knowledge_points": len(notes.get("knowledge_points", [])),
-        }
-
-    status, missing_info = _decide_status(verification, sections, notes,
-                                          verify_missing=verify_missing)
+    status, missing_info = _decide_status(verification, sections, notes)
     md = _build_notes_md(sections, notes)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -801,14 +813,13 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
             quote = e.get("quote", "")
             if not quote:
                 continue
-            q = C.normalize_quote(quote)
             evidence.append({
                 "id": f"E{len(evidence) + 1}",
                 "claim": (sn.get("heading", "") + ": " + (e.get("claim", ""))).strip(),
                 "quote": quote[:200],
                 "locator": f"{sn.get('id')} {e.get('anchor', '')}".strip(),
                 "kind": "direct",
-                "verified": bool(q) and q in full_text,
+                "verified": _evidence_check(e, sections, full_text, idx, sn.get("id"))["verified"],
             })
 
     artifacts = []
@@ -820,6 +831,17 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
     result["output_contract"] = contract if contract else result.get("output_contract", {})
+    fields = contract if isinstance(contract, list) else []
+    if isinstance(contract, dict):
+        properties = contract.get("properties")
+        fields = list(properties) if isinstance(properties, dict) else contract.get("fields", list(contract))
+    if isinstance(fields, list):
+        values = {"notes_path": "notes.md", "notes": md, "paper_card": paper_card,
+                  "section_notes": notes.get("section_notes", []), "knowledge_points": notes.get("knowledge_points", []),
+                  "knowledge_path": "knowledge.jsonl", "evidence": evidence}
+        for field in fields:
+            if isinstance(field, str) and field in values:
+                result[field] = values[field]
     result["status"] = status
     result["summary"] = (
         f"结构化笔记：{verification.get('noted_sections', 0)} 节已笔记，"
@@ -839,15 +861,12 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     }
     result["missing_information"] = missing_info
     result["runtime"]["script_versions"] = {
-        "_common": "1.1.0", "notes": "1.2.0",
+        "_common": "1.1.0", "notes": "1.3.0",
     }
     result.setdefault("changes", []).append({
         "step": "finalize", "at": C._now(),
         "summary": "组装 notes.md / knowledge.jsonl / result.json 并做状态判定。",
     })
-    if verify_missing:
-        result.setdefault("uncertainty", []).append(
-            "未找到 verification.json，逐字 quote/锚点机械校验未执行；status 因此不判 ok（见 missing_information），正式交付前请运行 check。")
     if status == "partial":
         result.setdefault("uncertainty", []).append("部分章节未笔记或引文校验未通过，详见 verification.json。")
         if verification.get("paper_card_missing"):

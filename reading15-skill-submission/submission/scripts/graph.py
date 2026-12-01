@@ -192,10 +192,10 @@ def _read_material_files(in_dir: Path) -> list:
             if isinstance(d, (dict, list)):
                 _find_paragraphs(d, paragraphs, "")
 
-    # dedupe by (source_id, paragraph_id, text prefix)
+    # Deduplicate identical records while retaining ambiguous conflicting anchors.
     seen, unique = set(), []
     for para in paragraphs:
-        key = (para["source_id"], para["paragraph_id"], para["text"][:80])
+        key = (para["source_id"], para["paragraph_id"], para["text"])
         if key not in seen:
             seen.add(key)
             unique.append(para)
@@ -284,7 +284,13 @@ def _build_para_map(corpus: dict):
     for s in corpus.get("paragraphs", []):
         if not isinstance(s, dict):
             continue
-        para_map[(s.get("source_id"), s.get("paragraph_id"))] = C.normalize_quote(s.get("text", ""))
+        key = (s.get("source_id"), s.get("paragraph_id"))
+        text = C.normalize_quote(s.get("text", ""))
+        if key in para_map and para_map[key] != text:
+            # A source/paragraph pair must uniquely identify its content.
+            para_map[key] = ""
+        else:
+            para_map[key] = text
     return para_map
 
 
@@ -294,7 +300,8 @@ def _quote_ok(q: str, sid, pid, para_map: dict) -> bool:
     key = (sid, pid)
     if key not in para_map:
         return False
-    return C.normalize_quote(q) in para_map[key]
+    quote = C.normalize_quote(q)
+    return bool(quote and quote in para_map[key])
 
 
 def _validate(graph: dict, corpus: dict, vocab: dict):
@@ -370,7 +377,7 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
             q = e.get("quote")
             if sid and pid and q and (sid, pid) in para_map and not _quote_ok(q, sid, pid, para_map):
                 problems.append("bad_quote_or_misattributed")
-        check_item(e, "edge", ("id", "source", "target", "relation", "source_id", "paragraph_id", "quote"),
+        check_item(e, "edge", ("id", "source", "target", "relation", "direction", "source_id", "paragraph_id", "quote", "evidence_strength"),
                    problems, edge_extras)
 
     for a in alignments:
@@ -391,7 +398,7 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
             ev = a.get("evidence")
             if isinstance(ev, dict):
                 q, sid, pid = ev.get("quote"), ev.get("source_id"), ev.get("paragraph_id")
-                if q and sid and pid and (sid, pid) in para_map and not _quote_ok(q, sid, pid, para_map):
+                if any((q, sid, pid)) and not (sid and pid and _quote_ok(q, sid, pid, para_map)):
                     problems.append("bad_quote_or_misattributed")
         check_item(a, "alignment", ("node_a", "node_b", "kind", "basis"), problems, align_extras,
                    item_id=f"{a.get('node_a')}|{a.get('node_b')}")
@@ -411,7 +418,7 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
             for ev in (q.get("evidence") or []):
                 if isinstance(ev, dict):
                     eq, sid, pid = ev.get("quote"), ev.get("source_id"), ev.get("paragraph_id")
-                    if eq and sid and pid and (sid, pid) in para_map and not _quote_ok(eq, sid, pid, para_map):
+                    if not (sid and pid and _quote_ok(eq, sid, pid, para_map)):
                         problems.append("query_evidence_bad_quote_or_misattributed")
         check_item(q, "query", ("id", "question", "results"), problems, query_extras)
 
@@ -655,9 +662,7 @@ def _decide_status(verification: dict, coverage: dict, missing: list) -> str:
 
 def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> None:
     graph = _load_graph(wk_dir)
-    verification = C.read_json(wk_dir / "verification.json", {})
-    if not verification or verification.get("node_count") != len(graph.get("nodes", [])):
-        verification = _run_check(wk_dir, skill_root)
+    verification = _run_check(wk_dir, skill_root)
     coverage = _coverage_of(graph, verification.get("checks", []), verification.get("source_count", 0))
     missing = _missing_information(graph, verification, verification.get("source_count", 0))
     status = _decide_status(verification, coverage, missing)
@@ -732,7 +737,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
             break
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
-    result["output_contract"] = contract if contract else result.get("output_contract", {})
+    result["output_contract"] = contract if contract is not None else {}
     result["status"] = status
     result["missing_information"] = missing
     result["summary"] = (
@@ -757,7 +762,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         "warn_count": verification.get("warn_count", 0),
         "warnings": verification.get("warnings", []),
     }
-    result["runtime"]["script_versions"] = {"graph.py": "1.0.0"}
+    result["runtime"]["script_versions"] = {"graph.py": "1.1.0"}
     result.setdefault("changes", []).append({
         "where": "sources", "message": "每节点/边独立绑定 source_id + paragraph_id（JATS 段落 ID，非 PDF 页码）",
     })
@@ -765,6 +770,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         result.setdefault("uncertainty", []).append("存在结构校验失败项或覆盖率缺口，详见 verification/coverage。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效图谱，需人工确认材料与抽取执行是否正常。")
+    C.fill_contract(result, {**primary, "graph": graph, "knowledge_graph": graph})
+    status = result["status"]
     C.write_result(result)
     print(json.dumps({"status": status, "nodes": len(graph.get("nodes", [])),
                       "edges": len(graph.get("edges", [])), "queries": len(graph.get("queries", [])),

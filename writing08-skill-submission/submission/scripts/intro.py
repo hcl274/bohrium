@@ -227,6 +227,35 @@ def _find_task_spec(case: dict) -> dict:
 # prep
 # ---------------------------------------------------------------------------
 
+def _requested_sections(case, task):
+    """Use explicit section requests; keep the four-part default for full manuscripts."""
+    names = {name for name, _ in _SECTION_MARKERS}
+    aliases = {"introduction": "background", "research_background": "background",
+               "research_gap": "gap", "contribution": "contributions",
+               "研究背景": "background", "相关工作": "related_work",
+               "研究空白": "gap", "贡献": "contributions"}
+    declared = case.get("required_sections") if isinstance(case, dict) else None
+    if not declared:
+        match = re.search(r"(?im)^\s*(?:[-*]\s*)?(?:required sections|指定章节|必写章节)\s*[:：]\s*([^\n]+)", task)
+        declared = re.split(r"[,，、;；/]", match[1]) if match else None
+    if isinstance(declared, str):
+        declared = re.split(r"[,，、;；/]", declared)
+    if not isinstance(declared, list):
+        contract = C.find_output_contract(case)
+        if isinstance(contract, dict):
+            properties = contract.get("properties", contract)
+            fields = contract.get("required", list(properties)) if isinstance(properties, dict) else []
+            declared = contract.get("fields", fields)
+        else:
+            declared = contract
+        if not isinstance(declared, list) or any(field in declared for field in ("manuscript", "text", "manuscript_path")):
+            return []
+        declared = [item for item in declared if isinstance(item, str) and item in (names | aliases.keys())]
+    normalized = [re.sub(r"[\s-]+", "_", str(item).strip().lower()) for item in declared]
+    sections = [aliases.get(item, item) for item in normalized]
+    return list(dict.fromkeys(sections)) if all(item in names for item in sections) else []
+
+
 def _read_corpus_files(in_dir: Path) -> dict:
     """Read text by relative path, preserving file and line boundaries."""
     parts = {}
@@ -363,13 +392,14 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
     disc = C.discover_inputs(in_dir)
     case = {}
     if disc["case_json"]:
-        case = C.read_json(in_dir / disc["case_json"][0], {}) or {}
+        case = C.read_json(Path(disc["case_json"][0]), {}) or {}
     task_spec = _find_task_spec(case)
-    if not task_spec.get("citation_format") and disc["task_md"]:
-        task = C.read_text(Path(disc["task_md"][0]))
+    task = C.read_text(Path(disc["task_md"][0])) if disc["task_md"] else ""
+    if not task_spec.get("citation_format"):
         match = re.search(r"(?im)^\s*(?:[-*]\s*)?(?:citation (?:format|style)|引用格式|引文格式)\s*[:：]\s*([^\n]+)", task)
         if match:
             task_spec["citation_format"] = match[1].strip()
+    task_spec["required_sections"] = _requested_sections(case, task)
     C.write_json(wk_dir / "task_spec.json", task_spec)
     starter_path = wk_dir / "starter_draft.md"
     early_path = C.output_dir() / "starter_draft.md"
@@ -495,7 +525,7 @@ _BOUNDED_GAP = re.compile(
 # ---------------------------------------------------------------------------
 
 def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "",
-                source_documents=None, citation_format="") -> dict:
+                source_documents=None, citation_format="", required_sections=None) -> dict:
     text = manuscript.get("text", "")
     style = str(citation_format or "").lower()
     author_year = bool(re.search(r"author|apa|harvard|著者|年份|authoryear", style))
@@ -525,11 +555,12 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         issues.extend(f"author_year_unresolved={label}" for label in sorted(unresolved))
 
     # 1) 四段齐全 + 按 背景<相关工作<空白<贡献 顺序承接
-    canonical = [name for name, _ in _SECTION_MARKERS if name in spans]
-    for name, _ in _SECTION_MARKERS:
+    targets = required_sections or [name for name, _ in _SECTION_MARKERS]
+    canonical = [name for name in targets if name in spans]
+    for name in targets:
         if name not in spans:
             issues.append(f"missing_section={name}")
-    present_order = list(spans)
+    present_order = [name for name in spans if name in targets]
     if present_order and present_order != canonical:
         issues.append(f"section_order_wrong={','.join(present_order)}")
 
@@ -546,13 +577,16 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
             if re.search(r"(20\d\d|19\d\d|达到|实现|表明|发现|achieve|report|propose|show)", st):
                 issues.append(f"unsourced_claim_in={st[:40]}")
 
-    # 4) 相关工作必须有"分组比较"信号（题面"分得清"）：比较词 + ≥2 个不同路线/方法词
+    # 4) 有两项以上有效来源时，检查相关工作是否按路线比较。
     if "related_work" in spans:
         rw = spans["related_work"]
         has_grouping = bool(_GROUPING_HINTS.search(rw))
         has_multi_route = len(set(_ROUTE_WORDS.findall(rw))) >= 2
         if not has_grouping or not has_multi_route:
-            issues.append("related_work_no_grouping")
+            if sum(1 for n in references(rw) if 1 <= n <= n_sources) < 2:
+                warnings.append("related_work_comparison_needs_multiple_sources")
+            else:
+                issues.append("related_work_no_grouping")
 
     # 5) 研究空白必须由已引文献推出（题面"说得实"）——空白段至少含一条引用
     if "gap" in spans:
@@ -562,8 +596,6 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         for statement in _split_statements(spans["gap"]):
             if _ABSOLUTE_GAP.search(statement) and not _BOUNDED_GAP.search(statement):
                 issues.append(f"gap_overclaims_literature={statement[:80]}")
-    else:
-        issues.append("missing_section=gap")
 
     # 6) 贡献条目必须可对照正文锚点（题面"对得上"）
     if "contributions" in spans:
@@ -571,8 +603,6 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         unanchored = [s[:30] for s in items if not _ANCHOR_HINTS.search(s)]
         if items and len(unanchored) == len(items):
             issues.append(f"contributions_missing_anchor={unanchored[0]}")
-    else:
-        issues.append("missing_section=contributions")
 
     # 7) 论断—来源映射完整性
     claims = claim_map.get("claims", [])
@@ -633,7 +663,11 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
             if statement in gap_statements:
                 for n in sorted(refs):
                     if (j, n) not in grounded_occurrences:
-                        issues.append(f"gap_citation_missing_source_excerpt=[{n}] {statement[:80]}")
+                        message = f"gap_citation_missing_source_excerpt=[{n}] {statement[:80]}"
+                        if source_documents.get(str(n)):
+                            issues.append(message)
+                        else:
+                            warnings.append(message)
     for c in citations:
         if c not in claimed_numbers:
             issues.append(f"citation_without_claim={c}")
@@ -653,6 +687,8 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         "claim_count": len(claims), "issues": issues[:40], "warnings": warnings[:20],
         "fail_count": len(issues), "warn_count": len(warnings),
         "sections_found": sorted(spans.keys()),
+        "required_sections": targets,
+        "cited_source_numbers": citations,
         "evidence_checks": evidence_checks,
     }
     return verification
@@ -670,7 +706,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     claim_map = C.read_json(wk_dir / "claim_map.json", {})
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, corpus_text,
-                               sources_data.get("source_documents"), task_spec.get("citation_format", ""))
+                               sources_data.get("source_documents"), task_spec.get("citation_format", ""),
+                               task_spec.get("required_sections"))
     _add_alignment_check(verification, manuscript.get("text", ""), wk_dir, sources_data,
                          task_spec.get("citation_format", ""))
     C.write_json(wk_dir / "verification.json", verification)
@@ -738,7 +775,8 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     quote_bad = any("claim_1_quote_not_found" in w for w in q_bad["issues"])
 
     expect_bad = ["citation_without_source", "unsourced_claim", "banned_phrase",
-                  "gap_without_citation", "contributions_missing_anchor", "related_work_no_grouping"]
+                  "gap_without_citation", "contributions_missing_anchor"]
+    single_source_advisory = "related_work_comparison_needs_multiple_sources" in bad["warnings"]
     caught = [e for e in expect_bad if any(e in x for x in bad["issues"])]
     missed = [e for e in expect_bad if e not in caught]
     missing_caught = any("missing_section" in x for x in missing_sec["issues"])
@@ -757,12 +795,13 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     print(json.dumps({
         "bad_fixture": {"fail_count": bad["fail_count"], "caught": caught, "missed": missed},
         "missing_section_fixture": {"caught": missing_caught},
+        "single_source_comparison_advisory": single_source_advisory,
         "good_fixture": {"fail_count": good["fail_count"], "warn_count": good["warn_count"]},
         "quote_match_fixture": {"found_ok": quote_ok, "missing_flagged": quote_bad},
         "status_fixture": {"complete_status": complete_status,
                            "missing_meta_status": meta_status,
                            "status_ok": status_ok, "status_downgrade": status_downgrade},
-        "selftest_pass": bool(not missed and missing_caught and good["fail_count"] == 0
+        "selftest_pass": bool(not missed and missing_caught and single_source_advisory and good["fail_count"] == 0
                               and quote_ok and quote_bad
                               and status_ok and status_downgrade),
     }, ensure_ascii=False))
@@ -796,7 +835,8 @@ def cmd_map(wk_dir: Path, out_dir: Path) -> str:
 # finalize
 # ---------------------------------------------------------------------------
 
-def _build_missing_information(sources: list, manuscript: dict, claim_map: dict) -> list:
+def _build_missing_information(sources: list, manuscript: dict, claim_map: dict,
+                               required_sections=None, cited_numbers=None) -> list:
     """List required answer fields that are empty and why (never silently dropped).
 
     Required fields for this topic (task.md "完成标准" + "必要字段"): the four
@@ -816,7 +856,7 @@ def _build_missing_information(sources: list, manuscript: dict, claim_map: dict)
         "background": "研究背景", "related_work": "相关工作",
         "gap": "研究空白", "contributions": "贡献",
     }
-    for name in ("background", "related_work", "gap", "contributions"):
+    for name in required_sections or ("background", "related_work", "gap", "contributions"):
         if name not in spans:
             missing.append({"field": f"section:{name}", "required": True, "value": None,
                             "reason": f"段落缺失：未找到「{section_labels[name]}」标题"})
@@ -827,11 +867,13 @@ def _build_missing_information(sources: list, manuscript: dict, claim_map: dict)
                             "reason": f"「{section_labels[name]}」段落内容为空或过短"})
     for s in sources:
         num = s.get("number")
+        if cited_numbers is not None and num not in cited_numbers:
+            continue
         for key, label in (("title", "标题"), ("authors", "作者"), ("year", "年份")):
             if not str(s.get(key, "") or "").strip():
                 missing.append({"field": f"source[{num}].{key}", "required": True, "value": None,
                                 "reason": f"来源 [{num}] 缺少必要元数据字段 {label}"})
-    if not claim_map.get("claims"):
+    if not claim_map.get("claims") and (cited_numbers is None or cited_numbers):
         missing.append({"field": "claims", "required": True, "value": None,
                         "reason": "无论断—来源映射（claim_map.claims 为空）"})
     return missing
@@ -923,7 +965,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         manuscript = {**manuscript, "text": text}
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""),
-                               sources_data.get("source_documents"), task_spec.get("citation_format", ""))
+                               sources_data.get("source_documents"), task_spec.get("citation_format", ""),
+                               task_spec.get("required_sections"))
     _add_alignment_check(verification, text, wk_dir, sources_data, task_spec.get("citation_format", ""))
     alignment = verification["gap_response_alignment"]
     verification["partial_draft"] = fallback
@@ -931,7 +974,10 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         verification["issues"].append("starter_draft_requires_review")
         verification["fail_count"] += 1
     C.write_json(wk_dir / "verification.json", verification)
-    missing_information = _build_missing_information(sources, manuscript, claim_map)
+    missing_information = _build_missing_information(
+        sources, manuscript, claim_map, verification["required_sections"],
+        verification["cited_source_numbers"],
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     manuscript_path = out_dir / "manuscript.md"
     if text:
@@ -1004,7 +1050,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     disc = C.discover_inputs(C.input_dir())
     case = {}
     if disc["case_json"]:
-        case = C.read_json(C.input_dir() / disc["case_json"][0], {}) or {}
+        case = C.read_json(Path(disc["case_json"][0]), {}) or {}
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
     result["output_contract"] = contract if contract is not None else result.get("output_contract", {})

@@ -28,6 +28,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import math
 import os
@@ -77,6 +79,13 @@ def page_count(pdf_path: Path) -> int:
         m = re.search(r"^Pages:\s+(\d+)", out, re.M)
         if m:
             return int(m.group(1))
+    fitz = _try_import_fitz()
+    if fitz:
+        try:
+            with fitz.open(pdf_path) as document:
+                return len(document)
+        except (OSError, ValueError, RuntimeError):
+            pass
     return 0
 
 
@@ -1841,7 +1850,29 @@ def write_extracted_chrome(blocks: list, out_path: Path) -> str:
     return text
 
 
-def _ocr_pdf(pdf_path: Path, out_dir: Path, result: dict) -> list:
+def _ocr_line_blocks(tsv: str, page: int, dpi: int) -> list:
+    words_by_line = {}
+    for row in csv.DictReader(io.StringIO(tsv), delimiter="\t"):
+        text = (row.get("text") or "").strip()
+        if row.get("level") != "5" or not text:
+            continue
+        try:
+            left, top, width, height = (int(row[k]) for k in ("left", "top", "width", "height"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        key = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
+        words_by_line.setdefault(key, []).append((text, left, top, left + width, top + height))
+    scale = 72 / dpi
+    return [
+        {"id": f"U{page:04d}{i:03d}", "page": page,
+         "x0": min(w[1] for w in words) * scale, "y0": min(w[2] for w in words) * scale,
+         "x1": max(w[3] for w in words) * scale, "y1": max(w[4] for w in words) * scale,
+         "text": " ".join(w[0] for w in words), "type": "text", "col": 0, "ocr": True}
+        for i, words in enumerate(words_by_line.values())
+    ]
+
+
+def _ocr_pdf(pdf_path: Path, result: dict, pages: list[int]) -> list:
     """OCR a scanned (no-text-layer) PDF with pdftoppm + tesseract.
 
     Returns blocks in the same shape as the extraction ladder. If tesseract or
@@ -1862,36 +1893,32 @@ def _ocr_pdf(pdf_path: Path, out_dir: Path, result: dict) -> list:
     try:
         with tempfile.TemporaryDirectory(prefix="ocr") as td:
             td = Path(td)
-            rc, _, err = C.run_cmd(
-                [pdftoppm, "-png", "-r", "300", str(pdf_path), str(td / "page")], timeout=900)
-            if rc != 0:
-                C.record_degradation(result, f"pdftoppm render failed for OCR: {err[:120]}", "parse.ocr")
-                return blocks
-            langs = []
-            for cand in ("eng+chi_sim", "eng", "chi_sim"):
-                rc2, out2, _ = C.run_cmd([tess, "--list-langs"], timeout=60)
-                if rc2 == 0 and all(l in out2 for l in cand.split("+")):
-                    langs = cand.split("+")
+            deadline = time.monotonic() + 180
+            rc, installed, _ = C.run_cmd([tess, "--list-langs"], timeout=10)
+            choices = set(installed.splitlines()) if rc == 0 else set()
+            languages = "+".join(code for code in ("eng", "chi_sim") if code in choices) or "eng"
+            for page in pages:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     break
-            if not langs:
-                langs = ["eng"]
-            for png in sorted(td.glob("page-*.png")):
-                page = int(re.sub(r"\D", "", png.stem.split("-")[-1]) or 0)
-                if page <= 0:
+                stem = td / f"page-{page}"
+                rc, _, err = C.run_cmd(
+                    [pdftoppm, "-f", str(page), "-l", str(page), "-singlefile", "-png", "-r", "300",
+                     str(pdf_path), str(stem)], timeout=min(30, remaining))
+                if rc != 0:
+                    C.record_error(result, f"OCR rendering failed on physical page {page}: {err[:120]}", "parse.ocr")
                     continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
                 rc3, out3, err3 = C.run_cmd(
-                    [tess, str(png), "-", "-l", "+".join(langs), "--psm", "1"], timeout=300)
-                if rc3 != 0 or not out3.strip():
+                    [tess, str(stem.with_suffix(".png")), "-", "-l", languages, "--psm", "1", "tsv"],
+                    timeout=min(60, remaining))
+                page_blocks = _ocr_line_blocks(out3, page, 300) if rc3 == 0 else []
+                if not page_blocks:
                     C.record_error(result, f"OCR failed or returned no text on physical page {page}: "
                                            f"rc={rc3}; {err3.strip()[:200]}", "parse.ocr")
-                if rc3 == 0 and out3.strip():
-                    for li, line in enumerate(out3.splitlines()):
-                        if line.strip():
-                            blocks.append({
-                                "id": f"U{page:04d}{li:03d}", "page": page,
-                                "x0": 0, "y0": li * 12, "x1": 0, "y1": li * 12 + 12,
-                                "text": line.strip(), "type": "text", "col": 0, "ocr": True,
-                            })
+                blocks.extend(page_blocks)
             if blocks:
                 C.record_degradation(result, "scanned PDF processed via OCR; confidence is lower than a native text layer", "parse.ocr")
     except Exception as exc:
@@ -1913,12 +1940,15 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
     }
     blocks = extract_blocks(pdf_path)
     meta["text_backend"] = _LAST_TEXT_BACKEND
-    if not blocks:
-        # Scanned or image-only PDF: run OCR automatically rather than leaving
-        # the agent to hand-roll it (which the base agent can also do).
-        blocks = _ocr_pdf(pdf_path, out_dir, result)
-        if blocks:
-            meta["ocr"] = True
+    native_pages = {block["page"] for block in blocks if block.get("text", "").strip()}
+    requested_ocr = sorted(set(range(1, meta["pages"] + 1)) - native_pages)
+    if requested_ocr:
+        ocr_blocks = _ocr_pdf(pdf_path, result, requested_ocr)
+        blocks.extend(ocr_blocks)
+        meta["ocr"] = bool(ocr_blocks)
+    meta["native_pages"] = sorted(native_pages)
+    meta["ocr_pages"] = sorted({block["page"] for block in blocks if block.get("ocr")})
+    meta["unreadable_pages"] = sorted(set(requested_ocr) - set(meta["ocr_pages"]))
     blocks = assign_columns(blocks)
     page_dims = get_page_dims(pdf_path)
     chrome_counts = mark_chrome(blocks, page_dims)
@@ -1961,7 +1991,8 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
         "id": f"S{len(result['sources'])+1}",
         "file": str(pdf_path), "kind": "pdf", "pages": meta["pages"],
         "readable": bool(blocks), "text_layer": meta["text_layer"],
-        "ocr": meta["ocr"],
+        "ocr": meta["ocr"], "native_pages": meta["native_pages"],
+        "ocr_pages": meta["ocr_pages"], "unreadable_pages": meta["unreadable_pages"],
     })
     result["runtime"]["elapsed_seconds"] = round(time.time() - started, 1)
     if not blocks:

@@ -164,6 +164,8 @@ def _find_material(in_dir: Path):
     for rel in disc["files"]:
         p = in_dir / rel
         low = p.name.lower()
+        if rel in disc["task_md"] or low in {"task.md", "task.txt", "instructions.md", "instructions.txt"}:
+            continue
         if low.endswith((".txt", ".md", ".markdown")):
             return "text", p, C.read_text(p)
         if low.endswith((".html", ".htm")):
@@ -268,11 +270,11 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     C.write_json(wk_dir / "segments.json", {"meta": meta, "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
-    C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.0.0",
+    C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case)}",
+                                                "version": "1.1.0",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.0.0",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.0",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -371,16 +373,45 @@ def _quote_support_missing(assertion: dict, qn: str) -> bool:
     return False
 
 
-def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set, max_page: int):
+def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set,
+                      max_page: int, paragraphs=None):
     """Return (checks, warnings). Each check: {id, kind, pass, problems}."""
     ev_ids = {e.get("id") for e in evidence if isinstance(e, dict)}
+    duplicate_eids = set()
+    seen_eids = set()
+    for e in evidence:
+        if isinstance(e, dict) and e.get("id"):
+            eid = e["id"]
+            if eid in seen_eids:
+                duplicate_eids.add(eid)
+            seen_eids.add(eid)
+
+    def locator_problem(loc):
+        if not isinstance(loc, dict):
+            return "invalid_locator"
+        page, paragraph = loc.get("page"), loc.get("paragraph")
+        if type(page) is not int or not 1 <= page <= max_page:
+            return f"wrong_page={page}"
+        if type(paragraph) is not int or paragraph < 1:
+            return "missing_paragraph"
+        if paragraphs is not None and (page, paragraph) not in paragraphs:
+            return f"unknown_paragraph={page}:{paragraph}"
+        return None
+
     ev_quote_ok = {}
     ev_quote_norm = {}
     for e in evidence:
         if not isinstance(e, dict):
             continue
         q = C.normalize_quote(e.get("quote", ""))
-        ev_quote_ok[e.get("id")] = bool(q) and q in full_text
+        loc = e.get("locator") or {}
+        problem = locator_problem(loc)
+        matched_text = full_text
+        if paragraphs is not None and not problem:
+            matched_text = paragraphs[(loc["page"], loc["paragraph"])]
+        ev_quote_ok[e.get("id")] = bool(
+            q and not problem and q in matched_text and e.get("id") not in duplicate_eids
+        )
         ev_quote_norm[e.get("id")] = q
     checks = []
     warnings = []
@@ -429,12 +460,9 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
                         "hint": "quote 未覆盖 subject/object 关键 token，请确认该片段能独立支撑断言",
                     })
                     warned_support.add(eid)
-        loc = a.get("locator") or {}
-        pg = loc.get("page")
-        if isinstance(pg, int) and (pg < 1 or pg > max_page):
-            problems.append(f"wrong_page={pg}")
-        if not loc.get("paragraph"):
-            problems.append("missing_paragraph")
+        problem = locator_problem(a.get("locator") or {})
+        if problem:
+            problems.append(problem)
         checks.append({"id": aid, "kind": "assertion", "pass": not problems, "problems": problems})
 
     for e in evidence:
@@ -445,6 +473,8 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
         for f in ("id", "quote", "locator"):
             if not e.get(f):
                 problems.append(f"missing_{f}")
+        if eid in duplicate_eids:
+            problems.append("duplicate_id")
         if eid and not ev_quote_ok.get(eid):
             problems.append(f"bad_quote={eid}")
         qn = C.normalize_quote(e.get("quote", ""))
@@ -453,12 +483,9 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
                 warnings.append({"id": eid, "problem": "quote_too_short", "hint": "可能不足以支撑该断言，请用能独立支撑断言的最小原文片段"})
             elif len(qn) > 400:
                 warnings.append({"id": eid, "problem": "quote_too_long", "hint": "疑似非最小充分片段，请收缩到支撑该断言的最小原文范围"})
-        loc = e.get("locator") or {}
-        pg = loc.get("page")
-        if isinstance(pg, int) and (pg < 1 or pg > max_page):
-            problems.append(f"wrong_page={pg}")
-        if not loc.get("paragraph"):
-            problems.append("missing_paragraph")
+        problem = locator_problem(e.get("locator") or {})
+        if problem:
+            problems.append(problem)
         checks.append({"id": eid, "kind": "evidence", "pass": not problems, "problems": problems})
 
     return checks, warnings
@@ -514,7 +541,8 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
     data = _load_assertions(wk_dir)
     assertions = data.get("assertions", [])
     evidence = data.get("evidence", [])
-    checks, warnings = _validate_objects(assertions, evidence, full_text, vocab, max_page)
+    paragraphs = {(seg["page"], seg["para"]): C.normalize_quote(seg["text"]) for seg in segments}
+    checks, warnings = _validate_objects(assertions, evidence, full_text, vocab, max_page, paragraphs)
     fail_count = sum(1 for c in checks if not c["pass"])
     dedup = _dedup_check(assertions)
     verification = {
@@ -659,10 +687,7 @@ def _decide_status(verification: dict, coverage: dict, missing: list) -> str:
 
 def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> None:
     data = _load_assertions(wk_dir)
-    verification = C.read_json(wk_dir / "verification.json", {})
-    # Recompute if absent or stale (agent may skip check).
-    if not verification or verification.get("assertion_count") != len(data.get("assertions", [])):
-        verification = _run_check(wk_dir, skill_root)
+    verification = _run_check(wk_dir, skill_root)
     provenance = C.read_json(out_dir / "provenance.json", {})
     publication = C.read_json(out_dir / "publication.json", {})
     coverage = _coverage_of(
@@ -702,7 +727,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     for e in data.get("evidence", []):
         if not isinstance(e, dict):
             continue
-        loc = e.get("locator") or {}
+        loc = e.get("locator")
+        loc = loc if isinstance(loc, dict) else {}
         locator_str = f"page {loc.get('page', '?')}, paragraph {loc.get('paragraph', '?')}"
         evidence_out.append({
             "id": e.get("id"),
@@ -716,7 +742,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     case = _read_case(C.input_dir())
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
-    result["output_contract"] = contract if contract else result.get("output_contract", {})
+    result["output_contract"] = contract if contract is not None else {}
     result["status"] = status
     result["missing_information"] = missing
     result["summary"] = (
@@ -740,7 +766,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         "warn_count": verification.get("warn_count", 0),
         "warnings": verification.get("warnings", []),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.0.0"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.0"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):
@@ -752,6 +778,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         result.setdefault("uncertainty", []).append("存在结构校验失败项或覆盖率缺口，详见 verification/coverage。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效断言，需人工确认材料与抽取执行是否正常。")
+    C.fill_contract(result, {**primary, "nanopublication": primary})
+    status = result["status"]
     C.write_result(result)
     print(json.dumps({"status": status, "assertions": len(assertions),
                       "evidence": len(data.get("evidence", [])),

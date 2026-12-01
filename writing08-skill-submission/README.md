@@ -1,6 +1,10 @@
 # 写作08｜引言与相关工作写作
 
-**v1.7.0** 补充素材摘录初稿，保留 v1.6.0 的跨文献比较与终稿核验。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+**v1.8.0** 按案例要求核验章节与引文。评测包在 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。 [官方题面](https://play.bohrium.com/challenge/product-arena-04-4b82ad21/guide)
+
+## v1.8.0 验证
+
+同一自建案例只要求 Related Work，提供一条有原文的引用和一条缺元数据的未用条目。旧版因缺全文其余章节、单篇比较和未用条目元数据输出 `partial`。新版以实际章节要求和所用引文核验，保留单篇材料的比较限制提示，直接运行 `finalize` 即可交付 `ok`。全文仍默认核验四部分；缺引文或引句与来源不符仍会标错。内置自检通过。
 
 ## v1.7.0 验证
 

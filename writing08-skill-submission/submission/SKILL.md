@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.7.0
+version: 1.8.0
 license: MIT
 ---
 
@@ -31,12 +31,14 @@ license: MIT
 ### 编号步骤（脚本 + Agent 写作 + 机械核验）
 
 1. **建来源库**：`python3 <skill_root>/scripts/intro.py prep`。发现并解析素材，建立逐条来源记录（编号/标题/作者/年份/venue/DOI），同时从 `case.json` 提取目标期刊/语言/引用格式到 `work/task_spec.json`。
-2. **写四段稿**：按下面"逐段可执行模板"写 `work/manuscript.json`（`{"text":"…","source":"…"}`）。
+2. **写案例要求的稿件**：全篇任务按下面"逐段可执行模板"写 `work/manuscript.json`（`{"text":"…","source":"…"}`）。
 3. **写论断映射**：每条关于他人工作的论断写进 `work/claim_map.json`（见"论断映射 schema"）。
-4. **机械核验**：`python3 <skill_root>/scripts/intro.py check`。校验四段齐全且按序、每条 `[N]` 可回来源、相关工作有分组比较、空白段有引用、贡献有锚点、论断可映射、无空转铺垫。
+4. **可选预检**：`python3 <skill_root>/scripts/intro.py check`。校验四段齐全且按序、每条 `[N]` 可回来源、相关工作有分组比较、空白段有引用、贡献有锚点、论断可映射、无空转铺垫。
 5. **只改 fail 项**：读 `work/verification.json` 的 `issues[]`，补引用/补分组/删空转/补锚点/补映射，重跑 check，直到 `fail_count=0` 且 `missing_information=[]`。
 5a. **限制研究空白的范围**：写明已审阅文献、具体设定或未覆盖场景，逐条核对依据。用已引文献支持针对该文献集合的陈述，避免推成整个领域没有研究。
-6. **无条件收尾**：`python3 <skill_root>/scripts/intro.py finalize`。组装 `manuscript.md` + `sources_used.md` + `claim_source_map.md` + `change_log.md` + `result.json`（`evidence` 由 claim_map 自动生成，`missing_information` 列出空必填字段，`status` 由字段算）。
+6. **收尾并核验终稿**：`python3 <skill_root>/scripts/intro.py finalize`。组装 `manuscript.md` + `sources_used.md` + `claim_source_map.md` + `change_log.md` + `result.json`（`evidence` 由 claim_map 自动生成，`missing_information` 列出空必填字段，`status` 由字段算）。
+
+案例明确在 `required_sections` 或任务的「必写章节」中指定部分章节时，仅检查这些章节是否齐全。全文任务仍检查四段。没有必须单独运行 `check` 的依赖，`finalize` 会读取并核验当前稿件。仅被引用的来源缺元数据时记为缺口。原文不可获得时保留告警，有原文但引句错误或引用无对应论断仍须修正。
 
 ### 逐段可执行模板（Agent 必须按此填，不允许泛化段落）
 

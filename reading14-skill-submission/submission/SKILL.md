@@ -1,7 +1,7 @@
 ---
 name: paper-to-nanopublication
 description: 把科研论文关键结论拆成可独立判断真假的断言（subject/predicate/object/conditions），逐条绑定最小充分证据片段（逐字 quote + 页码定位）与来源元数据，输出三段式可机器读取结构（assertions/provenance/publication）。当任务涉及 Nanopublication、断言拆解、证据绑定、来源追溯、知识单元、结构化导出时使用。触发词：Nanopublication、断言、知识单元、证据绑定、来源元数据、nanopub、assertion。
-version: 1.0.0
+version: 1.1.0
 license: MIT
 ---
 
@@ -42,6 +42,8 @@ license: MIT
 7. **无条件收尾**：`python3 /skills/weekly-skill/scripts/nanopub.py finalize`。合并 `part_*.json`，组装三段式 + `result.json`，按下方规则定 `ok/partial/failed` 并写 `missing_information`。finalize 会重算结构校验与覆盖率，即使漏跑 check 也给出诚实状态。
 
 ## Validation（脚本实际执行的检查）
+
+终稿会重新校验当前断言与证据。证据引文必须出现在指定页与段落，重复证据 ID 不能用于证明断言。运行时保留原始案例 ID，按实际契约补齐已产出的字段，未能核验的必填字段列入缺失清单。
 
 1. **必填字段非空**：断言查 `id/subject/predicate/object/evidence_ids/locator`，证据查 `id/quote/locator`；任一为空记 `missing_<字段>` 并判 fail。
 2. **id 唯一 + 去重**：断言/证据 `id` 重复记 `duplicate_id`；`subject+predicate+object` 相同的断言按 `dedup_rules.md` 分组（`dedup_check`）。

@@ -371,6 +371,11 @@ def _build_missing_information(parsed: dict, missing: list) -> list:
             "field": "pdf", "required": True, "value": None,
             "reason": "材料缺失：未发现输入 PDF",
         })
+    for page in parsed.get("source", {}).get("unreadable_pages", []):
+        out.append({
+            "field": f"document.pages.{page}", "required": True, "value": None,
+            "reason": f"第 {page} 个物理页未提取到文字，需复核是否为空白或 OCR 未成功。",
+        })
     for m in missing:
         out.append({
             "field": m, "required": True, "value": None,
@@ -705,6 +710,8 @@ def _declared_unavailable(value) -> str:
 
 def _absence_search_ok(item: dict, parsed: dict, corpus: str, chrome_corpus: str) -> bool:
     """Verify only the declared literal search, never a semantic proof of absence."""
+    if parsed.get("source", {}).get("unreadable_pages"):
+        return False
     terms = item.get("search_terms")
     if (not isinstance(terms, list) or not terms or item.get("quote")
             or not str(item.get("search_scope", "")).strip()
@@ -1161,6 +1168,8 @@ def main():
         "pages": src.get("pages", 0), "readable": bool(parsed.get("blocks")),
         "text_layer": src.get("text_layer", False), "ocr": src.get("ocr", False),
         "text_backend": src.get("text_backend", "unknown"),
+        "native_pages": src.get("native_pages", []), "ocr_pages": src.get("ocr_pages", []),
+        "unreadable_pages": src.get("unreadable_pages", []),
     }]
 
     result["coverage"] = _build_coverage(parsed)

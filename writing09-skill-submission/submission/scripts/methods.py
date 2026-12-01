@@ -353,20 +353,6 @@ def _line_at(lines, ln):
     return lines[ln - 1].strip() if 0 < ln <= len(lines) else ""
 
 
-def _metric_scope(key, raw):
-    """从指标名/所在行推断阶段，并保留 baseline 对照作用域。"""
-    kl = str(key).lower()
-    pairs = (("baseline", "baseline"), ("val", "val"), ("valid", "val"),
-             ("eval", "val"), ("dev", "val"), ("test", "test"), ("train", "train"))
-    for tag, canon in pairs:
-        if kl.startswith(tag):
-            return canon
-    for tag, canon in pairs:
-        if re.search(rf"\b{tag}_", raw, re.I):
-            return canon
-    return "general"
-
-
 def extract_log(rel, text, F):
     lines = text.splitlines()
     for ln, raw in enumerate(lines, 1):
@@ -404,14 +390,12 @@ def extract_log(rel, text, F):
             is_split = bool(re.search(r"(?:data[\s_-]*)?split[\s_-]*$|(?:数据)?(?:划分|分割)[\s_-]*$", prefix, re.I))
             key = "split_seed" if is_split else "seed"
             F.add(rel, ln, "seed", key, int(mm.group(1)), quote=raw, path=key)
-        # 指标（loss / f1 / accuracy / ...）
-        for key in ("train_loss", "val_loss", "test_loss", "loss",
-                    "macro_f1", "micro_f1", "f1", "accuracy", "acc", "auc", "bleu", "rouge"):
-            for mm in re.finditer(rf"(?<![A-Za-z0-9]){key}[=\s:]+([-+]?\d*\.?\d+(?:e[-+]?\d+)?)", raw, re.I):
-                if key == "f1" and raw[max(0, mm.start() - 6):mm.start()].lower() in ("macro_", "micro_"):
-                    continue
-                v = _scalar(mm.group(1))
-                F.add(rel, ln, "metric", key.lower(), v, quote=raw, scope=_metric_scope(key, raw))
+        # Keep the metric's explicit phase and literal percent suffix intact.
+        for match in _LOG_METRIC_RE.finditer(raw):
+            phase, metric = match.group("phase", "name")
+            key = _metric_key(metric)
+            scope = canon_scope(phase)
+            F.add(rel, ln, "metric", key, _scalar(match["val"]), quote=raw, scope=scope)
         # Namespace(...) 参数行
         if "Namespace(" in raw:
             for mm in re.finditer(r"([A-Za-z_][\w]*)=([^,)]+)", raw):
@@ -722,6 +706,38 @@ _PROSE_PARAM_PRE_RE = re.compile(
 _PROSE_PARAM_POST_RE = re.compile(
     r"(?P<val>" + _PROSE_NUM + r")[ \t]*(?:个|次|轮)?[ \t]*(?P<name>" +
     _prose_alt(_PROSE_PARAM_POST_NAMES) + r")", re.I)
+
+
+_METRIC_NAMES = {
+    "accuracy": "accuracy", "accuracy score": "accuracy", "accuracy_score": "accuracy",
+    "acc": "accuracy", "准确率": "accuracy",
+    "precision": "precision", "精确率": "precision",
+    "recall": "recall", "召回率": "recall",
+    "macro f1": "macro_f1", "macro_f1": "macro_f1", "macro-f1": "macro_f1",
+    "micro f1": "micro_f1", "micro_f1": "micro_f1", "micro-f1": "micro_f1",
+    "f1": "f1", "f1 score": "f1", "f1_score": "f1",
+    "auc": "auc", "auroc": "auroc", "loss": "loss", "损失": "loss",
+    "bleu": "bleu", "rouge": "rouge",
+}
+_METRIC_PHASE = r"train|training|val|valid|validation|test|testing|dev|eval|evaluation|baseline"
+_METRIC_NAME_RE = "|".join(re.escape(name) for name in sorted(_METRIC_NAMES, key=len, reverse=True))
+_LOG_METRIC_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:(?P<phase>" + _METRIC_PHASE + r")[ _-])?"
+    r"(?P<name>" + _METRIC_NAME_RE + r")(?![A-Za-z0-9_])[=: \t]+(?P<val>" + _PROSE_NUM + r")", re.I)
+_PROSE_METRIC_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:(?P<phase>" + _METRIC_PHASE + r")[ _-])?"
+    r"(?P<name>" + _METRIC_NAME_RE + r")(?![A-Za-z0-9_])" + _PROSE_CONN + r"(?P<val>" + _PROSE_NUM + r")", re.I)
+_METRIC_PHASE_PREFIX = re.compile(r"^(?:" + _METRIC_PHASE + r")_")
+
+
+def _metric_key(key):
+    return _METRIC_NAMES.get(key.lower(), _canon_key(key))
+
+
+def _fact_metric_key(fact):
+    key = _METRIC_PHASE_PREFIX.sub("", _canon_key(fact["key"]))
+    return _metric_key(key)
+
 
 
 def _prose_param_matches(line):
@@ -1366,9 +1382,14 @@ def analyze_draft(draft, facts, conflicts, gaps):
                 if fkey in claimed_keys:
                     semantic_hits.append(f)
             hits = semantic_hits
+        metric_claim = next((match for match in _PROSE_METRIC_RE.finditer(line)
+                             if match.start("val") == pn["col"]), None)
+        metric_key = _metric_key(metric_claim["name"]) if metric_claim else None
+        if metric_key:
+            hits = [fact for fact in hits if _fact_metric_key(fact) == metric_key]
         if not hits:
             detail = ("、".join(sorted({_canon_key(pm["key"]) for pm in claimed_params}))
-                      if claimed_params else "")
+                      if claimed_params else metric_key or "")
             message = (f"正文数值 {pn['token']} 的参数语义 {detail} 无对应材料来源。"
                        if detail else f"正文数值 {pn['token']} 无材料来源。")
             issues.append({"code": "N01", "line": pn["line"], "token": pn["token"],
@@ -1376,7 +1397,8 @@ def analyze_draft(draft, facts, conflicts, gaps):
             fact_map.append({"line": pn["line"], "token": pn["token"],
                              "type": "number", "fact": None})
             continue
-        pscope = _scope_from_context(line, pn.get("col", 0))
+        phase = metric_claim["phase"] if metric_claim else None
+        pscope = canon_scope(phase) if phase else _scope_from_context(line, pn["col"])
         # Prefer facts in the claimed condition, while allowing an unscoped
         # executed log/CLI value to support that condition.  This prevents an
         # unrelated same-valued parameter in another split from causing X01.
@@ -2212,7 +2234,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.6.0"},
+        "script_versions": {"methods.py": "2.7.0"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -2247,6 +2269,12 @@ def cmd_selftest(wk_dir, result):
             {"id": "F2", "kind": "log", "key": "lr", "value": 0.0002, "file": "r.log", "line": 1, "scope": "train"}], "C1"),
         ("percent_equiv_ok", "准确率为 80%。", [{"id": "F1", "kind": "metric", "key": "acc", "value": 0.8,
                                                 "file": "r.log", "line": 1, "scope": "test"}], "NONE"),
+        ("different_metric_same_ratio", "测试准确率为 80%。", [
+            {"id": "F1", "kind": "metric", "key": "macro_f1", "value": 0.8,
+             "file": "r.log", "line": 1, "scope": "test"}], "N01"),
+        ("accuracy_alias_ratio", "测试准确率为 80%。", [
+            {"id": "F1", "kind": "metric", "key": "acc", "value": "80%",
+             "file": "r.log", "line": 1, "scope": "test"}], "NONE"),
         ("cross_condition", "测试集准确率为 95.1。", [{"id": "F1", "kind": "metric", "key": "acc", "value": 95.1,
                                                       "file": "r.log", "line": 1, "scope": "train"}], "X01"),
         ("ambiguous_scope", "准确率为 95.1。", [

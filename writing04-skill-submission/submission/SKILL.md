@@ -1,7 +1,7 @@
 ---
 name: citation-management
 description: 从稿件与文献库（BibTeX/RIS/JSON）出发，完成引用提取（数值 [N] 与 LaTeX \cite{key}）、确定性去重、按正文首次出现顺序的编号同步、论断级引用重定位（把段末整段引用落到具体论断句并产出 citation_placement 映射）、格式转换（GB/T 7714/APA）与正文—文献一致性核验，交付可继续编辑的稿件与同步文献表（manuscript.md/bibliography.csv/ledger.csv/dedup_report.md/citation_placement.json）。当任务涉及参考文献、引用管理、编号更新、文献去重、格式转换、引用核验时使用。触发词：参考文献、引用、citation、reference、bibliography、去重、编号、重定位、GB/T 7714、APA。不适用：纯写作/润色、以及需要联网检索或原文全文核验的任务（本 Skill 离线，不承诺联网核验）。
-version: 1.3.0
+version: 1.4.0
 license: MIT
 ---
 
@@ -26,7 +26,7 @@ license: MIT
 
 1. **读契约与输入**：读 `case.json`/`task.md` 的 `output_contract` 与 `citation_style`/`style`，确定必填字段与目标规范（缺省 GB/T 7714）；`_find_manuscript` 发现稿件（排除 `task.md`/`README`，`.docx` 用 python-docx 抽文本），`_load_bibliography` 解析 `.bib/.ris/.json` 文献库。
 2. **解析**：`python3 /skills/weekly-skill/scripts/cite.py prepare`。提取正文引用（数值 `[N]` 或 LaTeX `\cite{key}`，按首次出现顺序）与文献条目，写 `work/citations.json` + `work/bibliography.json`，并落盘早期 partial result。
-3. **去重**：`python3 /skills/weekly-skill/scripts/cite.py dedup`。按 `resources/dedup_rules.md` 确定性合并：DOI 相同 / 题名归一相同 → 合并并给 `basis`+`evidence`；作者+年份+题名前缀相同 → 仅候选，写入 `pending_human`，不误合并。
+3. **去重**：`python3 /skills/weekly-skill/scripts/cite.py dedup`。按 `resources/dedup_rules.md` 确定性合并：DOI 相同 / 题名、作者、年份相符且无 DOI 冲突 → 合并并给 `basis`+`evidence`；作者+年份+题名前缀相同 → 仅候选，写入 `pending_human`，不误合并。
 4. **编号同步**：`python3 /skills/weekly-skill/scripts/cite.py renumber`。数值制按正文首次出现顺序重排文末列表并改写正文 `[N]`（一句多引/区间引用都处理）；LaTeX 保留 `\cite{key}` 源码、按首次出现同步文末列表；缺条目 key 记 `key_without_entry`。
 5. **论断级引用重定位**：`python3 /skills/weekly-skill/scripts/cite.py place`（**必须在 renumber 之后执行**）。识别「段末整段引用」与「无引用论断句」，按同句优先 → 关键词最近邻 → 位置兜底把 `[N]` 落到具体论断句；随后再按首次出现重排；不确定（无目标/多句一引/引用多于论断句）标 `needs_review` 并保持原位。
 6. **机械核验**：`python3 /skills/weekly-skill/scripts/cite.py check`。跑 `## Validation` 里的全部检查；读 `verification.json` 的 `issues[]`，只改 fail 项后重跑 check。
@@ -37,7 +37,7 @@ license: MIT
 
 1. **引用有对应条目**：每个正文 `[N]` 数值在 `1..len(entries)` 内（否则 `citation_without_entry=N` fail）；LaTeX `\cite{key}` 的每个 key 在文献库中存在（否则 `key_without_entry=key` fail）。
 2. **编号连续无缺口**：已引用集合 `1..max` 无缺失（否则 `number_gap=[...]` fail）；重定位后仍按首次出现重排，编号不被关键词匹配打乱。
-3. **无未合并重复**：`_find_duplicates` 的强判据组（DOI/题名归一相同）必须已合并（否则 `duplicate_entries=N` fail）；候选组只进 `pending_human`。
+3. **无未合并重复**：`_find_duplicates` 的强判据组（DOI 相同，或题名、作者、年份相符且无 DOI 冲突）必须已合并（否则 `duplicate_entries=N` fail）；候选组只进 `pending_human`。
 4. **DOI 格式**：存在 DOI 的条目用 `^10\.\d{4,9}/[-._;()/:+a-zA-Z0-9]+$` 校验，非法记 `malformed_doi` warning（DOI 缺失不算失败，但标 `unknown` 不编造）。
 5. **条目内部一致性（warning）**：年份非 4 位数字记 `year_format_anomaly`；缺作者记 `missing_authors`。
 6. **论断级引用核验**：读 `citation_placement.json`，`relocated` 计入 checks、`needs_review` 计入 warnings；重定位后仍无引用的论断句记 `uncited_claim_sentences` warning。

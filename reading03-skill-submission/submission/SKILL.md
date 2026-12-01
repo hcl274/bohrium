@@ -1,7 +1,7 @@
 ---
 name: paper-to-bilingual-translation
 description: 将科研文献（PDF/TXT/DOCX/HTML 或 case.json 内嵌正文）翻译成段落级、可核验的中英双语对照，含术语表锁定、长文分段续译与机械核验。当任务涉及文献翻译、论文翻译、术语一致性、双语对照、译文核验、段号对齐时使用。触发词：翻译、translate、文献翻译、双语对照、术语表、glossary、paper translation。
-version: 1.2.0
+version: 1.3.0
 license: MIT
 ---
 
@@ -114,3 +114,5 @@ python3 /skills/weekly-skill/scripts/finalize.py
 - `scripts/_common.py` 路径、17 字段骨架、输入发现、quote 归一化等共享工具
 - `resources/result_schema.json` result.json 字段契约（17 顶层字段，与脚本实际输出一致）
 - `examples/example_result.json` 最小示意输出（标注为示例）
+
+交付前的 `finalize.py` 会重新核验当前译文，而非沿用旧报告。重复段号、数字或引用漏失、可直接识别的数量单位错配，以及锁定术语漏用，均在报告中定位到受影响段落。译成中文文字的单位由 Agent 根据上下文核对。

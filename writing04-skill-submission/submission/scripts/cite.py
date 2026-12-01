@@ -337,6 +337,9 @@ def cmd_prepare(in_dir: Path, wk_dir: Path, result: dict) -> dict:
         "unique_numbers": sorted({n for c in citations for n in c["numbers"]}),
     })
     C.write_json(wk_dir / "bibliography.json", {"entries": entries, "count": len(entries)})
+    C.write_json(wk_dir / "manuscript.json", {"text": text, "source": str(path), "style": style})
+    for name in ("dedup.json", "ledger.json", "citation_placement.json", "verification.json"):
+        (wk_dir / name).unlink(missing_ok=True)
     total_markers = len(citations) + len(key_citations)
     result.setdefault("sources", []).append({
         "id": f"S{len(result['sources']) + 1}", "file": str(path), "kind": kind,
@@ -372,21 +375,37 @@ def _find_duplicates(entries: list) -> dict:
     """Return {'strong': [...], 'candidate': [...]} duplicate groups."""
     strong_groups, candidate_groups = [], []
     by_doi, by_title = {}, {}
-    for i, e in enumerate(entries):
-        doi = (e.get("doi") or "").strip().lower()
-        title = _norm_title(e.get("title", ""))
-        if doi:
+    for i, entry in enumerate(entries):
+        doi = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "",
+                     (entry.get("doi") or "").strip(), flags=re.I).lower()
+        title = _norm_title(entry.get("title", ""))
+        if doi and _DOI_RE.fullmatch(doi):
             by_doi.setdefault(doi, []).append(i)
         if title:
             by_title.setdefault(title, []).append(i)
-    seen = set()
-    for key, idxs in list(by_doi.items()) + list(by_title.items()):
-        idxs = sorted(set(idxs))
-        if len(idxs) > 1 and tuple(idxs) not in seen:
-            seen.add(tuple(idxs))
-            basis = "doi" if key in by_doi else "title_normalized"
-            strong_groups.append({"basis": basis, "entry_indices": idxs,
-                                  "keys": [entries[i].get("key") for i in idxs]})
+    doi_members = {idx for group in by_doi.values() if len(group) > 1 for idx in group}
+
+    def add(groups, indices, basis):
+        groups.append({"basis": basis, "entry_indices": indices,
+                       "keys": [entries[i].get("key") for i in indices]})
+
+    for indices in by_doi.values():
+        if len(indices) > 1:
+            add(strong_groups, indices, "doi")
+    for indices in by_title.values():
+        if len(indices) < 2:
+            continue
+        if any(set(indices) <= set(group["entry_indices"]) for group in strong_groups):
+            continue
+        # A title can be reused by a different article or by a different version.
+        authors = [_norm_authors(entries[i].get("authors", "")) for i in indices]
+        years = [str(entries[i].get("year") or "") for i in indices]
+        dois = {doi for doi, members in by_doi.items() if any(i in members for i in indices)}
+        corroborated = all(authors) and len(set(authors)) == 1 and all(years) and len(set(years)) == 1
+        if corroborated and len(dois) <= 1 and doi_members.isdisjoint(indices):
+            add(strong_groups, indices, "title_authors_year")
+        else:
+            add(candidate_groups, indices, "same_title_metadata_conflict_or_incomplete")
     # candidate: authors + year + title prefix (same author, same year, similar title)
     cand_seen = set()
     for i in range(len(entries)):
@@ -440,6 +459,10 @@ def _merge_entries(entries: list, groups: list) -> tuple:
 def cmd_dedup(wk_dir: Path, result: dict) -> dict:
     bib_data = C.read_json(wk_dir / "bibliography.json", {})
     entries = bib_data.get("entries", [])
+    if "deduplicated" in bib_data or bib_data.get("renumbered"):
+        previous = C.read_json(wk_dir / "dedup.json", {})
+        return {"merges": previous.get("merges", []), "entries": entries,
+                "canonical_of": previous.get("canonical_of", list(range(len(entries))))}
     groups = _find_duplicates(entries)
     merged, canonical_of = _merge_entries(entries, groups["strong"])
     merges = []
@@ -470,7 +493,7 @@ def cmd_dedup(wk_dir: Path, result: dict) -> dict:
                                   "merged_keys": m["merged_keys"], "basis": m["basis"]})
     if groups["candidate"]:
         result.setdefault("pending_human", []).append(
-            f"{len(groups['candidate'])} 组作者+年份+题名前缀相同但未自动合并，需人工确认是否同一文献。"
+            f"{len(groups['candidate'])} 组可能重复但未自动合并，需人工确认是否同一文献。"
         )
     C.write_result(result)
     print(json.dumps({"merged_groups": len(merges), "candidates": len(groups["candidate"]),
@@ -506,16 +529,33 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
     dedup_data = C.read_json(wk_dir / "dedup.json", {})
     canonical_of = dedup_data.get("canonical_of", list(range(len(entries))))
     original_keys = dedup_data.get("original_keys", [])
+    if bib_data.get("renumbered"):
+        previous = C.read_json(wk_dir / "ledger.json", {})
+        return {"ledger": previous.get("changes", []), "entries": entries,
+                "canon_to_new": previous.get("canon_to_new", {})}
     manuscript_text = C.read_json(wk_dir / "manuscript.json", {}).get("text", "")
     if not manuscript_text:
         manuscript_text = (citations_data.get("manuscript") and
                            C.read_text(Path(citations_data["manuscript"]))) or ""
     style = C.read_json(wk_dir / "manuscript.json", {}).get("style", "gb_t_7714")
 
-    # old number (1-based) -> canonical original index (1-based)
-    old_to_canonical = {}
-    for old in range(1, len(canonical_of) + 1):
-        old_to_canonical[old] = canonical_of[old - 1] + 1  # canonical_of is 0-based -> 1-based
+    # Translate original canonical indexes to positions in the compacted bibliography.
+    compacted_positions = {canonical: i for i, canonical in enumerate(sorted(set(canonical_of)), 1)}
+    old_to_canonical = {i: compacted_positions[canonical] for i, canonical in enumerate(canonical_of, 1)}
+    key_aliases = {
+        _norm_key(key): entries[old_to_canonical[i] - 1].get("key", key)
+        for i, key in enumerate(original_keys, 1)
+        if i in old_to_canonical and 1 <= old_to_canonical[i] <= len(entries)
+    }
+
+    def rewrite_keys(match):
+        keys = [key.strip() for key in match.group(1).split(",")]
+        mapped = [key_aliases.get(_norm_key(key), key) for key in keys]
+        if mapped == keys:
+            return match.group()
+        body_start = match.start(1) - match.start()
+        return match.group()[:body_start] + ",".join(dict.fromkeys(mapped)) + "}"
+
 
     if key_citations and not citations:
         # --- author-key (LaTeX \cite{key}) path: reorder list, keep keys valid ---
@@ -525,7 +565,8 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
         marker_changes = []
         for c in key_citations:
             for key in c["keys"]:
-                idx = key_to_index.get(_norm_key(key))
+                mapped_key = key_aliases.get(_norm_key(key), key)
+                idx = key_to_index.get(_norm_key(mapped_key))
                 if idx is None:
                     marker_changes.append({"original_key": key, "old_number": "",
                                            "new_number": "", "action": "key_without_entry",
@@ -535,7 +576,7 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
                     seen.add(idx)
                     first_seen.append(idx)
                 marker_changes.append({"original_key": key, "old_number": key,
-                                       "new_number": "", "action": "key_cited",
+                                       "new_number": mapped_key, "action": "key_cited" if mapped_key == key else "rewrite_merged_key",
                                        "note": "保留 LaTeX 引用键，文末列表按首次出现顺序同步"})
         for idx in range(1, len(entries) + 1):
             if idx not in seen:
@@ -546,7 +587,7 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
                          "note": "文末列表按正文首次出现顺序重排"}
                         for new, idx in enumerate(first_seen, start=1)]
         ledger = entry_ledger + marker_changes
-        C.write_json(wk_dir / "manuscript.json", {"text": manuscript_text,
+        C.write_json(wk_dir / "manuscript.json", {"text": _CITE_KEY_RE.sub(rewrite_keys, manuscript_text),
                                                   "source": citations_data.get("manuscript", ""),
                                                   "style": style})
         C.write_json(wk_dir / "bibliography.json", {"entries": ordered, "count": len(ordered),
@@ -567,8 +608,8 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
     seen = set()
     for c in citations:
         for old in c["numbers"]:
-            canon = old_to_canonical.get(old, old)
-            if canon not in seen:
+            canon = old_to_canonical.get(old)
+            if canon is not None and canon not in seen:
                 seen.add(canon)
                 first_seen.append(canon)
     for canon in range(1, len(entries) + 1):
@@ -583,16 +624,16 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
         new_marker = _rebuild_marker(nums, old_to_canonical, canon_to_new)
         for old in nums:
             old_key = original_keys[old - 1] if 1 <= old <= len(original_keys) else f"idx{old}"
-            canon = old_to_canonical.get(old, old)
+            canon = old_to_canonical.get(old)
             marker_changes.append({
                 "original_key": old_key, "old_number": old,
-                "new_number": canon_to_new.get(canon, canon),
-                "action": "renumber_marker",
+                "new_number": canon_to_new.get(canon, old),
+                "action": "renumber_marker" if canon else "citation_without_entry",
                 "note": f"正文标记 [{old}] -> 新编号（按首次出现顺序）",
             })
         return new_marker
 
-    renumbered_text = _NUM_CITE_RE.sub(repl, manuscript_text)
+    renumbered_text = _NUM_CITE_RE.sub(repl, _CITE_KEY_RE.sub(rewrite_keys, manuscript_text))
 
     ordered = [entries[canon - 1] for canon in first_seen if 1 <= canon <= len(entries)]
     entry_ledger = []
@@ -1134,13 +1175,16 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
             if num < 1 or num > n_entries:
                 issues.append(f"citation_without_entry={num}")
     # author-key markers (\cite{key})
-    key_citations = citations_data.get("key_citations", [])
-    if key_citations and not citations:
-        keys_known = {_norm_key(e.get("key", "")) for e in entries}
-        for c in key_citations:
-            for key in c["keys"]:
-                if _norm_key(key) not in keys_known:
-                    issues.append(f"key_without_entry={key}")
+    key_citations = extract_key_citations(manuscript.get("text", "")) if manuscript.get("text") else citations_data.get("key_citations", [])
+    keys_known = {_norm_key(e.get("key", "")): i for i, e in enumerate(entries, 1)}
+    key_numbers = set()
+    for marker in key_citations:
+        for key in marker["keys"]:
+            number = keys_known.get(_norm_key(key))
+            if number is None:
+                issues.append(f"key_without_entry={key}")
+            else:
+                key_numbers.add(number)
     # numbering continuity among cited set
     if cited:
         mx = max(cited)
@@ -1181,15 +1225,9 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         if placement_summary.get("relocated"):
             checks.append(f"placement_relocated={placement_summary['relocated']}")
 
-    if key_citations and not citations:
-        cited = {_norm_key(e.get("key", "")): True for e in entries
-                 for c in key_citations for key in c["keys"] if _norm_key(key) == _norm_key(e.get("key", ""))}
-        cited_unique = len(cited)
-        uncited = [i for i in range(1, n_entries + 1)
-                   if _norm_key(entries[i - 1].get("key", "")) not in cited]
-    else:
-        cited_unique = len(cited)
-        uncited = [i for i in range(1, n_entries + 1) if i not in cited]
+    cited.update(key_numbers)
+    cited_unique = len(cited)
+    uncited = [i for i in range(1, n_entries + 1) if i not in cited]
 
     verification = {
         "citation_count": len(citations) + (len(key_citations) if key_citations else 0),
@@ -1418,7 +1456,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     entries = bib_data.get("entries", [])
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
     manuscript_text = manuscript.get("text", "")
-    verification = C.read_json(wk_dir / "verification.json", {})
+    verification = cmd_check(wk_dir, result)
     styles = C.read_json(skill_root / "resources" / "styles.json", {})
     style = manuscript.get("style", "gb_t_7714")
     dedup = C.read_json(wk_dir / "dedup.json", {}).get("merges", [])
@@ -1428,6 +1466,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     out_dir.mkdir(parents=True, exist_ok=True)
     if manuscript_text:
         (out_dir / "manuscript.md").write_text(manuscript_text, encoding="utf-8")
+    else:
+        (out_dir / "manuscript.md").unlink(missing_ok=True)
     # bibliography.csv
     with open(out_dir / "bibliography.csv", "w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=["number", "key", "authors", "year", "title", "venue", "volume", "pages", "doi", "formatted"])
@@ -1520,6 +1560,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
                 json.dumps(placement, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
             pass
+    else:
+        (out_dir / "citation_placement.json").unlink(missing_ok=True)
     artifacts = []
     for rel, desc in (("manuscript.md", "可继续编辑的稿件（编号已同步）"),
                       ("bibliography.csv", "同步文献表（含格式转换结果）"),

@@ -33,12 +33,13 @@ import time
 from pathlib import Path
 
 import _common as C
+from verify import verify_current
 
 _SCRIPT_VERSIONS = {
     "_common": "1.1.0",
     "prepare": "1.1.0",
-    "verify": "1.1.0",
-    "finalize": "1.2.0",
+    "verify": "1.3.0",
+    "finalize": "1.3.0",
 }
 
 
@@ -109,77 +110,46 @@ def build_glossary_csv(glossary: list, path: Path) -> str:
     return str(path)
 
 
-_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
-_CITE_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
-_UNIT_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*("
-    r"m/s|km/h|g/L|mg/L|mol/L|kW·h|kWh|W/m2|W/m²|J/kg|N·m|mPa·s|mm/s|cm/s|"
-    r"%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|µg|mol|mM|μM|µm|mL|L|°C|C|K|"
-    r"Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|V|mV|A|mA|W|kW|N|J|M|G|T|bit|byte|B"
-    r")\b",
-    re.IGNORECASE,
-)
+
+def _locked_term_evidence(term, segments_by_id):
+    evidence = term.get("evidence") or {}
+    unit = segments_by_id.get(evidence.get("id"))
+    quote = C.normalize_quote(evidence.get("quote") or "")
+    return bool(unit and quote and evidence.get("page") in (None, unit["page"])
+                and quote in C.normalize_quote(unit["text"]))
 
 
-def _key_tokens_missing(src: str, zh: str) -> list:
-    """原文段中应被译文保留的关键标记（数字/引用/单位），在译文中缺失者。
-
-    避免 evidence.verified 变成「自指恒真」：这里做的是原文→译文的交叉校验，
-    而不是把原文自身 join 成 corpus 后自匹配。
-    """
-    missing = [t for t in _NUM_RE.findall(src or "") if t not in (zh or "")]
-    missing += [t for t in _CITE_RE.findall(src or "") if t not in (zh or "")]
-    zh_low = (zh or "").lower()
-    missing += [u for u in _UNIT_RE.findall(src or "") if u.lower() not in zh_low]
-    return missing
-
-
-def build_evidence(segments: list, tid_map: dict, glossary: list, max_evidence: int = 40) -> list:
-    """每条证据：claim + 逐字 quote + locator + kind + verified（可复核契约）。
-
-    verified 同时要求：
-      1) 证据 quote 能在原文 corpus 中逐字检索命中（防拼接/改写）；
-      2) 原文同段的数字/引用标记/单位关键 token 在译文中保留（防翻译漏改）。
-    """
+def build_evidence(segments, tid_map, glossary, verification, max_evidence=40):
+    """Report source locations and the same mechanical checks as the final status."""
     evidence = []
-    corpus = C.normalize_quote("\n".join(s["text"] for s in segments))
-    for s in segments:
-        t = tid_map.get(s["id"], {})
-        zh = (t.get("zh") or "").strip()
-        if not zh or zh.startswith("〔待补") or zh.startswith("〔未译"):
+    checks_by_id = {check["id"]: check for check in verification["checks"]}
+    segments_by_id = {s["id"]: s for s in segments}
+    for term in glossary:
+        if term.get("status") != "locked" or not term.get("target"):
             continue
-        quote = s["text"][:200]
-        q = C.normalize_quote(quote)
-        quote_found = bool(q) and q in corpus
-        missing = _key_tokens_missing(s["text"], zh)
-        token_ok = not missing
-        claim = f"段落 {s['id']} 的译文已产出，且原文同段数字/引用/单位关键标记在译文中保留"
-        if missing:
-            claim += f"（缺失 {missing[:4]}）"
+        ev = term.get("evidence") or {}
         evidence.append({
             "id": f"E{len(evidence) + 1}",
-            "claim": claim,
-            "quote": quote,
-            "locator": f"segment {s['id']}, page {s['page']}",
-            "kind": "direct",
-            "verified": bool(quote_found and token_ok),
+            "claim": f"术语 {term['source']} → {term['target']}（锁定译名）",
+            "quote": (ev.get("quote") or "")[:200],
+            "locator": f"segment {ev.get('id', '')}, page {ev.get('page', '')}",
+            "kind": "direct", "verified": _locked_term_evidence(term, segments_by_id),
         })
-        if len(evidence) >= max_evidence:
-            break
-    for g in glossary:
-        if g.get("status") == "locked" and g.get("target"):
-            ev = g.get("evidence", {}) or {}
-            quote = ev.get("quote", "") or ""
-            q = C.normalize_quote(quote)
-            ok = bool(q) and q in corpus
-            evidence.append({
-                "id": f"E{len(evidence) + 1}",
-                "claim": f"术语 {g['source']} → {g['target']}（锁定译名）",
-                "quote": quote[:200],
-                "locator": f"segment {ev.get('id', '')}, page {ev.get('page', '')}",
-                "kind": "direct",
-                "verified": ok,
-            })
+    for segment in segments:
+        sid = segment["id"]
+        zh = (tid_map.get(sid, {}).get("zh") or "").strip()
+        if not zh or re.search(r"〔待补:|〔未译:", zh):
+            continue
+        check = checks_by_id[sid]
+        evidence.append({
+            "id": f"E{len(evidence) + 1}",
+            "claim": f"段落 {sid} 的译文已产出，保真检查见 verification。",
+            "quote": segment["text"][:200],
+            "locator": f"segment {sid}, page {segment['page']}",
+            "kind": "direct",
+            "verified": check["pass"] and not any(
+                warning.startswith("unit_unverified=") for warning in check["warnings"]),
+        })
     return evidence[:max_evidence]
 
 
@@ -230,30 +200,18 @@ def main(argv=None):
     glossary = glossary_data.get("glossary", [])
     translations_data = C.read_json(wk_dir / "translations.json", {})
     translations = translations_data.get("translations", [])
-    verification = C.read_json(wk_dir / "verification.json", {})
-    coverage = verification.get("coverage", {})
-    fail_count = verification.get("fail_count", 0)
-    warn_count = verification.get("warn_count", 0)
-    basis_missing = verification.get("basis_missing", [])
-    verify_missing = not verification
-
+    verification = verify_current(segments, translations, glossary)
+    C.write_json(wk_dir / "verification.json", verification)
+    coverage = verification["coverage"]
+    fail_count = verification["fail_count"]
+    warn_count = verification["warn_count"]
+    basis_missing = verification["basis_missing"]
     tid_map = {t.get("id"): t for t in translations if isinstance(t, dict)}
-
-    # finalize 不依赖 verify：verification.json 缺失时从 translations 直接算基础覆盖率。
-    if not coverage or not coverage.get("units_total"):
-        units_total = len(segments)
-        done = 0
-        for s in segments:
-            zh = (tid_map.get(s["id"], {}).get("zh") or "").strip()
-            if zh and not re.search(r"〔待补:|〔未译:", zh):
-                done += 1
-        rate = round(done / units_total, 3) if units_total else None
-        coverage = {
-            "units_total": units_total, "units_translated": done,
-            "units_not_done": units_total - done, "coverage_rate": rate,
-            "required": units_total, "done": done, "rate": rate,
-            "missing": [], "notes": "verification.json 缺失，finalize 由 translations.json 计算基础覆盖率；建议先跑 verify.py。",
-        }
+    has_translation = any(
+        (tid_map.get(s["id"], {}).get("zh") or "").strip()
+        and not re.search(r"〔待补:|〔未译:", tid_map[s["id"]]["zh"])
+        for s in segments
+    )
 
     # unconditional outputs
     translation_md = build_translation_md(segments, tid_map)
@@ -265,7 +223,7 @@ def main(argv=None):
         pass
     csv_path = build_glossary_csv(glossary, out_dir / "glossary.csv")
 
-    evidence = build_evidence(segments, tid_map, glossary)
+    evidence = build_evidence(segments, tid_map, glossary, verification)
     primary = build_primary_result(segments, tid_map, glossary, meta, coverage)
 
     # 状态自洽：先算必填字段缺口（missing_information），再由缺口定 status。
@@ -305,18 +263,20 @@ def main(argv=None):
             "reason": f"存在未通过核验的证据：{unverified[:10]}（quote 无法在原文逐字命中或关键标记缺失）",
             "severity": "required",
         })
+    segments_by_id = {s["id"]: s for s in segments}
     no_quote = [g.get("source", "?") for g in glossary
-                if g.get("status") == "locked" and not (g.get("evidence") or {}).get("quote")]
+                if g.get("status") == "locked" and not _locked_term_evidence(g, segments_by_id)]
     if no_quote:
         missing_info.append({
             "field": "glossary[].evidence.quote",
-            "reason": f"锁定术语缺少原文逐字 quote：{no_quote[:10]}（没有 quote 不得锁定）",
+            "reason": f"锁定术语缺少可在所引段落核对的原文引句：{no_quote[:10]}",
             "severity": "required",
         })
-    if verify_missing and units_translated > 0:
+    glossary_checks = verification["glossary_consistency"]
+    if glossary_checks["consistent"] < glossary_checks["total"]:
         missing_info.append({
-            "field": "verification.checks",
-            "reason": "未找到 verification.json，机械核验未执行；status 不能判 ok",
+            "field": "verification.glossary_consistency",
+            "reason": "部分锁定术语未在对应段落使用指定译名。",
             "severity": "required",
         })
     if basis_missing:
@@ -329,7 +289,7 @@ def main(argv=None):
     required_gaps = [g for g in missing_info if g.get("severity") == "required"]
     if units_total and units_translated == units_total and not required_gaps:
         status = "ok"
-    elif units_translated > 0:
+    elif has_translation:
         status = "partial"
     else:
         status = "failed"
@@ -368,8 +328,45 @@ def main(argv=None):
         "fail_count": fail_count,
         "warn_count": warn_count,
         "basis_missing": basis_missing,
+        "failed_segments": verification["failed_segments"],
         "glossary_consistency": verification.get("glossary_consistency", {}),
     }
+    segments_out = [
+        {"id": s["id"], "page": s["page"], "source": s["text"],
+         "translation": tid_map.get(s["id"], {}).get("zh", ""),
+         "basis": tid_map.get(s["id"], {}).get("basis", "")}
+        for s in segments
+    ]
+    if isinstance(contract, dict):
+        specs = contract.get("properties", contract)
+        if not isinstance(specs, dict):
+            specs = {}
+        fields = contract.get("required_keys", contract.get("required", contract.get("fields", list(specs))))
+    else:
+        fields = contract if isinstance(contract, list) else []
+        specs = {}
+    contract_values = {
+        "translations": segments_out if has_translation else [],
+        "translation_path": str(md_path) if has_translation and md_path.is_file() else None,
+        "glossary": glossary, "segments": segments_out,
+    }
+    for field in fields if isinstance(fields, list) else ():
+        if not isinstance(field, str) or field in ("fields", "properties", "required", "required_keys", "type"):
+            continue
+        spec = specs.get(field)
+        expected = spec.get("type") if isinstance(spec, dict) else spec
+        if field in ("translation", "bilingual_translation"):
+            value = segments_out if expected == "array" else translation_md
+            result[field] = value if has_translation else ([] if expected == "array" else "")
+        elif field in contract_values:
+            result[field] = contract_values[field]
+        elif field not in result:
+            result[field] = None
+        if result[field] is None or result[field] in ("", [], {}):
+            missing_info.append({"field": field, "severity": "required",
+                                 "reason": "案例要求的字段缺少可用结果。"})
+            if status == "ok":
+                status = result["status"] = "partial"
     result["missing_information"] = missing_info
     result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
     result["runtime"]["script_versions"] = _SCRIPT_VERSIONS
@@ -377,9 +374,6 @@ def main(argv=None):
         "step": "finalize", "at": C._now(),
         "summary": "组装 translation.md / glossary.csv / result.json 并做状态判定。",
     })
-    if verify_missing:
-        result.setdefault("uncertainty", []).append(
-            "未找到 verification.json，机械核验未执行；status 因此不判 ok（见 missing_information），正式交付前请运行 verify.py。")
     if status == "partial":
         result.setdefault("uncertainty", []).append(
             "部分段落未完成或有机械核验失败项，详见 verification.failed_segments 与占位符标记。")

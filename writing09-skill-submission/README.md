@@ -1,6 +1,10 @@
 # 写作09｜方法与实验章节写作
 
-当前 Skill 为 **v2.6.0**。平台用三个固定案例评估实际效果、使用增益、创新增益、可靠体验和生态贡献。提交目录为 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。运行时读取案例材料与原始契约，交付可编辑章节、参数表、证据定位及待作者确认事项。 [官方题面](https://play.bohrium.com/challenge/product-arena-05-64faa4a2/guide)
+当前 Skill 为 **v2.7.0**。平台用三个固定案例评估实际效果、使用增益、创新增益、可靠体验和生态贡献。提交目录为 [submission/](submission/)，入口是 [SKILL.md](submission/SKILL.md)。运行时读取案例材料与原始契约，交付可编辑章节、参数表、证据定位及待作者确认事项。 [官方题面](https://play.bohrium.com/challenge/product-arena-05-64faa4a2/guide)
+
+## v2.7.0 依据与前后对照
+
+同一自建日志的一行同时含验证准确率 85%、测试准确率 80%、macro F1 0.55、micro F1 0.62。通过 `extract → finalize` 比较。v2.6.0 未能核实正确的测试准确率 80%，并把错误的 macro F1 0.62 归到 micro F1。v2.7.0 按指标名与显式阶段核实测试准确率 80%，将误用的验证准确率 85% 报为条件不符，将写错类型的 F1 报为无对应来源。保留源日志里的百分号，中文和英文指标名支持常用对应。内置自检通过。
 
 ## v2.6.0 依据与前后对照
 

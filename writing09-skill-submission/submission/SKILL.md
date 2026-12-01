@@ -1,7 +1,7 @@
 ---
 name: methods-experiments-writing
 description: 把散落的实验材料（配置/日志/代码/CSV/LAMMPS/SLURM/数据说明/依赖）自动抽取成带 file:line 的事实库与有序步骤序列，Agent 写自然正文，脚本自动把正文每个数字/版本/命令/模型名回映射到材料，抓无来源数字/版本(N01/V01)、串条件值(X01/T02)、捏造命令(P02)、捏造 GPU(N02)、占位符(M01)、冲突值(【待作者确认】)，并支持从无标准配置格式的自由文本笔记/散文里抽取参数（学习率设为 2e-5、batch size 取 32、训练 5 个 epoch、learning rate of 2e-5），交付 methods.md + docx + PDF 预览 + 参数表(name/value/unit/object/scope/source/status) + fact_map + 问题清单 + result.json 契约校验；finalize 的 status 由「必填字段是否非空 + 证据校验」共同决定，空字段写入 missing_information 并降级 partial。当任务涉及方法章节、实验章节、复现、参数对齐、实验设置、对照实验、可复现性时使用。触发词：方法章节、实验章节、方法、实验设置、参数、复现、baseline、methods、experiments、reproducibility。
-version: 2.6.0
+version: 2.7.0
 license: MIT
 ---
 
@@ -34,6 +34,8 @@ license: MIT
 若时间紧、草稿尚未写成，可在 `extract` 后先执行 `finalize`。只要抽取到事实，就会交付带事实编号的材料摘录稿，状态保持 `partial`；后面写入 `work/draft.md` 后再次执行 `finalize` 可交付终稿。输入解析失败也会阻止 `ok`。正文显式物理单位须在同一个来源数值上得到支持，条件冲突的候选不会计为核实。
 
 `build` 和 `finalize` 会核对任务明示的重复次数、种子、数据集版本、命令与环境，区分正文遗漏和材料缺口。这个自动检查覆盖可识别的指令，其他动作、格式及非数值事实仍须逐条对照原任务。只在案例契约声明 `reproducibility_checklist` 时填写该字段，值来自实际材料并附出处。
+
+日志中的显式阶段（如 `val_accuracy`、`test_accuracy`）随指标保留。终稿中明确命名的指标必须匹配同一种指标，参考材料中同值的 dropout 或 loss 无法为 accuracy 提供依据。
 
 ## Validation
 

@@ -8,7 +8,7 @@
 
 1. 引用统一插到段末 → `cite.py place` 脚本级重定位：识别「段末整段引用」与「无引用论断句」，按同句优先/关键词最近邻/位置兜底把 `[N]` 落到具体论断句，产出 `citation_placement` 映射（quote + 原文位置 + basis），不确定标 `needs_review` 不硬搬。
 2. 只改正文编号、文末列表不同步 → 数值制按首次出现顺序重排正文 `[N]` 与文末列表；LaTeX 按 `\cite{key}` 顺序同步列表。
-3. 去重误合并 → DOI/题名归一为强判据自动合并并给 basis+evidence；作者+年份+题名前缀仅候选，不误合并。
+3. 去重误合并 → DOI 相同，或题名、作者、年份相符且无 DOI 冲突时为强判据自动合并并给 basis+evidence；作者+年份+题名前缀仅候选，不误合并。
 4. 字段缺失靠"常见值"补齐/编造 DOI → 缺字段标 `unknown`，DOI 格式校验。
 5. 只做格式转换、无来源核验 → 每条引用可回文献库条目，并有论断句 quote 供复核。
 6. 脚本链路过长 → 单脚本多子命令（`prepare / dedup / renumber / check / selftest / finalize`）。
@@ -40,7 +40,7 @@ BibTeX/RIS/JSON 解析 + 数值 `[N]`/LaTeX `\cite{key}` 引用提取 + 按首�
 
 ```bash
 python3 scripts/cite.py prepare     # 解析稿件引用（数值/LaTeX）+ 文献库
-python3 scripts/cite.py dedup       # DOI/题名确定性合并 + 候选标记
+python3 scripts/cite.py dedup       # DOI 或兼容元数据确定性合并 + 候选标记
 python3 scripts/cite.py renumber    # 按首次出现顺序重排编号与文末列表
 python3 scripts/cite.py place       # 论断级重定位（段末整段引用→具体论断句），再按首次出现重排
 python3 scripts/cite.py check       # 编号一致 / 无重复 / DOI 格式 / 缺字段标 unknown / 重定位不确定项
@@ -57,3 +57,7 @@ python3 scripts/cite.py selftest    # 负例（含论断级重定位）
 ## 示例
 
 见 `examples/example_result.json`（示意输出，仅说明接口，非正式案例结果）。
+
+## v1.4.0 回归
+
+自建稿件同时包含数字引用和 LaTeX 引用。归并后按压缩位置重排，核对保留键、原始编号和未知引用。带不同 DOI 的同名记录继续保留。重复运行去重与重排不会改动已生成顺序；终稿会核对当前稿件，两种引用都能报告缺项。内置九项自检通过。正式案例得分待平台评测。

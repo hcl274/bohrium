@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import csv
 import json
 import re
@@ -32,51 +33,45 @@ import _common as C
 # Protected span detection
 # ---------------------------------------------------------------------------
 
-_NUMBER_RE = re.compile(r"(?<![A-Za-z])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z])")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_.])[+\-−–±]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z\d])")
 _CITE_BRACKET_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 _CITE_AUTHYEAR_RE = re.compile(r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)?\s*\(\d{4}[a-z]?\)")
 _FORMULA_RE = re.compile(r"\$[^$]+\$|\\\([^)]*\\\)|\\\[[^\]]*\\\]")
 _FIGREF_RE = re.compile(r"\b(?:Figure|Fig\.?|Table|Equation|Eq\.?|Section|Algorithm|Scheme)\s+\d+[a-z]?(?:\s*[-–,]\s*\d+[a-z]?)*", re.IGNORECASE)
 _UNIT_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*(?:%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|mol|mM|μM|nM|mL|L|°C|℃|K|Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|GPa|V|mV|A|mA|W|kW|mW|N|J|kJ)\b",
+    r"(?<![A-Za-z0-9_.])[+\-−–±]?\d+(?:\.\d+)?\s*(?:%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|mol|mM|μM|nM|mL|L|°C|℃|K|Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|GPa|V|mV|A|mA|W|kW|mW|N|J|kJ)(?![A-Za-z])",
     re.IGNORECASE,
 )
-
-# 负号/正负号/区间也要保护，避免"95.3%"被拆开或"-0.5"被改。
-_SIGNED_NUMBER_RE = re.compile(r"[-–−]?\d+(?:\.\d+)?\s*(?:%|[A-Za-zμµ°℃])?")
 
 _NEGATION_RE = re.compile(r"\b(not|no|neither|nor|never)\b|不|无|非|未|没有|并未|无需|从未", re.IGNORECASE)
 
 
+def _protected_tokens(text: str):
+    """Yield typed spans without counting a citation or unit as a bare number."""
+    patterns = (
+        ("formula", _FORMULA_RE), ("citation", _CITE_BRACKET_RE),
+        ("citation", _CITE_AUTHYEAR_RE), ("figure_ref", _FIGREF_RE),
+        ("number_unit", _UNIT_RE), ("number", _NUMBER_RE),
+    )
+    unmatched = text
+    for kind, pattern in patterns:
+        for match in pattern.finditer(unmatched):
+            yield kind, match.group().strip()
+        unmatched = pattern.sub(lambda match: " " * len(match.group()), unmatched)
+
+
 def find_protected_spans(text: str) -> list:
-    """Return list of {span, type} that must be preserved verbatim (deduped)."""
-    spans = []
-    seen = set()
-    for m in _FORMULA_RE.finditer(text):
-        _add_span(spans, seen, m.group(0), "formula")
-    for m in _CITE_BRACKET_RE.finditer(text):
-        _add_span(spans, seen, m.group(0), "citation")
-    for m in _CITE_AUTHYEAR_RE.finditer(text):
-        _add_span(spans, seen, m.group(0), "citation")
-    for m in _FIGREF_RE.finditer(text):
-        _add_span(spans, seen, m.group(0), "figure_ref")
-    for m in _UNIT_RE.finditer(text):
-        _add_span(spans, seen, m.group(0), "number_unit")
-    for m in _NUMBER_RE.finditer(text):
-        _add_span(spans, seen, m.group(0), "number")
-    return spans
+    """Return deduplicated protected spans for the drafting brief."""
+    return [{"span": value, "type": kind} for kind, value in dict.fromkeys(_protected_tokens(text))]
 
 
-def _add_span(spans: list, seen: set, s: str, typ: str) -> None:
-    s = s.strip()
-    if s and s not in seen:
-        spans.append({"span": s, "type": typ})
-        seen.add(s)
+def _protected_differences(original: str, polished: str) -> list:
+    before = Counter(_protected_tokens(original))
+    after = Counter(_protected_tokens(polished))
+    missing = [f"protected_changed={value} ({kind})" for kind, value in before - after]
+    added = [f"protected_added={value} ({kind})" for kind, value in after - before]
+    return missing + added
 
-
-# ---------------------------------------------------------------------------
-# Sentence / segment splitting
-# ---------------------------------------------------------------------------
 
 _SENT_BOUNDARY_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])|(?<=[。！？!?])")
 
@@ -252,7 +247,7 @@ def _negation_removed(original: str, polished: str) -> bool:
 
 
 def _sentence_checks(orig: str, pol: str, weak: set, strong: set) -> list:
-    problems = []
+    problems = _protected_differences(orig, pol)
     problems.extend(_hedge_flips(orig, pol, weak, strong))
     if _negation_removed(orig, pol):
         problems.append("negation_removed")
@@ -389,7 +384,6 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
     edit_types = set(C.read_json(skill_root / "resources" / "edit_types.json", {}).get("edit_types", {}).keys())
     glossary = _load_glossary(C.input_dir(), skill_root)
 
-    pid_map = {s.get("id"): s for s in polished_segs if isinstance(s, dict)}
     pol_map = {s.get("id"): s.get("polished", "") for s in polished_segs if isinstance(s, dict)}
     checks = []
     issues = []
@@ -404,9 +398,6 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
             problems.append("no_polish")
         else:
             coverage_done += 1
-            for sp in s.get("protected", []):
-                if sp["span"] not in pol:
-                    problems.append(f"protected_changed={sp['span']} ({sp['type']})")
             # sentence-level semantic conservation
             orig_sents = [x["text"] for x in s.get("sentences", [])]
             pol_sents = _split_sentences(pol)
@@ -421,6 +412,8 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
     # glossary/terminology
     g_issues, g_warnings, term_table = _glossary_checks(segments, pol_map, glossary)
     issues.extend(g_issues)
+    checks.extend({"id": f"glossary-{i}", "pass": False, "problems": [issue]}
+                  for i, issue in enumerate(g_issues, 1))
 
     # change records
     c_checks, c_issues, c_warnings = _check_changes(changes, edit_types, segments, pol_map)
@@ -451,7 +444,7 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
 # repair (deterministic revert)
 # ---------------------------------------------------------------------------
 
-_MECHANICAL_RE = re.compile(r"^(protected_changed|hedge_strengthened|hedge_weakened|negation_removed|no_polish)")
+_MECHANICAL_RE = re.compile(r"^(protected_changed|protected_added|hedge_strengthened|hedge_weakened|negation_removed|no_polish)")
 
 
 def _sentence_failures(segments: list, polished_map: dict, weak: set, strong: set) -> dict:
@@ -470,13 +463,6 @@ def _sentence_failures(segments: list, polished_map: dict, weak: set, strong: se
             for i, (o, p) in enumerate(zip(orig_sents, pol_sents)):
                 if _sentence_checks(o, p, weak, strong):
                     fail_idx.add(i)
-            # 段落级 protected span 定位到包含它的句子
-            for sp in s.get("protected", []):
-                if sp["span"] not in pol:
-                    for i, o in enumerate(orig_sents):
-                        if sp["span"] in o:
-                            fail_idx.add(i)
-                            break
         else:
             fail_idx = set(range(len(orig_sents)))
         failures[sid] = fail_idx
@@ -591,11 +577,7 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     ]
     caught, missed = [], []
     for name, orig, pol in cases:
-        problems = []
-        for sp in find_protected_spans(orig):
-            if sp["span"] not in pol:
-                problems.append(f"protected_changed={sp['span']}")
-        problems.extend(_sentence_checks(orig, pol, weak, strong))
+        problems = _sentence_checks(orig, pol, weak, strong)
         (caught if problems else missed).append(name)
     print(json.dumps({"cases": len(cases), "caught": caught, "missed": missed,
                       "caught_count": len(caught)}, ensure_ascii=False))
@@ -606,10 +588,21 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def _requires_bilingual(in_dir: Path, case: dict) -> bool:
-    blob = json.dumps(case if isinstance(case, dict) else {}, ensure_ascii=False)
+    mode = str(case.get("language") or case.get("output_language") or "")
+    if re.search(r"双语|\bbilingual\b", mode, re.I):
+        return True
+    contract = C.find_output_contract(case)
+    if isinstance(contract, dict):
+        keys = contract.get("properties", contract)
+        if any("bilingual" in str(key).lower() or "双语" in str(key) for key in keys):
+            return True
     for rel in C.discover_inputs(in_dir).get("task_md", []):
-        blob += C.read_text(in_dir / rel)
-    return bool(re.search(r"双语|bilingual", blob, re.IGNORECASE))
+        task = C.read_text(in_dir / rel)
+        if re.search(r"(?:必须|请|要求|需要|交付|输出)[^。；\n]{0,20}双语|"
+                     r"\b(?:provide|deliver|produce|include|require[ds]?)\b[^.\n]{0,30}\bbilingual\b",
+                     task, re.I):
+            return True
+    return False
 
 
 def _decide_status(verification: dict, segments: list, missing: list) -> str:
@@ -662,12 +655,11 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     polished_data = C.read_json(wk_dir / "polished.json", {})
     polished_segs = polished_data.get("segments", [])
     changes = C.read_json(wk_dir / "changes.json", {}).get("changes", [])
-    verification = C.read_json(wk_dir / "verification.json", {})
+    verification = cmd_verify(wk_dir, skill_root, result)
     glossary = _load_glossary(C.input_dir(), skill_root)
 
-    pid_map = {s.get("id"): s for s in polished_segs if isinstance(s, dict)}
     pol_map = {s.get("id"): s.get("polished", "") for s in polished_segs if isinstance(s, dict)}
-    polished_text = "\n\n".join(pol_map.get(s["id"], s["text"]) for s in segments)
+    polished_text = "\n\n".join((pol_map.get(s["id"], "").strip() or s["text"]) for s in segments)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "polished.md").write_text(polished_text, encoding="utf-8")
@@ -731,11 +723,14 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     result["evidence"] = evidence
     result["coverage"] = result.get("coverage", {})
     result["changes"] = changes
-    if _requires_bilingual(C.input_dir(), case) and not (out_dir / "bilingual.md").exists():
+    bilingual_missing = _requires_bilingual(C.input_dir(), case) and not (out_dir / "bilingual.md").is_file()
+    if bilingual_missing:
         result.setdefault("uncertainty", []).append(
             "任务要求双语对照，但 bilingual.md 未生成；请在交付前按 SKILL 生成中英双语对照稿。")
     # status 自洽：先汇总必填字段缺失，再据此定 status，缺必填不得 ok。
     missing = _collect_missing(segments, result, artifacts)
+    if bilingual_missing:
+        missing.append({"field": "bilingual.md", "reason": "案例明确要求双语对照稿，文件尚缺失。"})
     result["missing_information"] = missing
     status = _decide_status(verification, segments, missing)
     result["status"] = status

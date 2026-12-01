@@ -309,21 +309,21 @@ def find_output_contract(case: dict):
     return None
 
 
-def find_case_id(case: dict) -> str:
+def find_case_id(case: dict) -> str | int | float:
     """Best-effort case_id discovery from the input JSON."""
     if isinstance(case, dict):
         for key in ("case_id", "caseId", "id", "task_id", "taskId"):
             v = case.get(key)
-            if isinstance(v, str) and v.strip():
-                return v.strip()
+            if (isinstance(v, str) and v.strip()) or type(v) in (int, float):
+                return v
         for value in case.values():
             found = find_case_id(value)
-            if found:
+            if found != "unknown":
                 return found
     elif isinstance(case, list):
         for item in case:
             found = find_case_id(item)
-            if found:
+            if found != "unknown":
                 return found
     return "unknown"
 

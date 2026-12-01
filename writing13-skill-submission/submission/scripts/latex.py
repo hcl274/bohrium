@@ -2492,13 +2492,30 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         build["pdf_pages"] = None
 
     pdf_src = Path(str(build.get("pdf") or "")) if build.get("pdf") and not source_stale else None
-    pdf_name = pdf_src.name if pdf_src and pdf_src.exists() else None
-    if pdf_name:
-        try:
-            shutil.copyfile(pdf_src, out_dir / pdf_name)
-        except Exception:
-            pdf_name = None
-    pdf_pages = _pdf_page_count(pdf_src, (C.read_text(Path(str(build.get("log_path")))) if build.get("log_path") else ""))
+    pdf_name = None
+    if not source_stale and build.get("status") == "ok":
+        expected_hash = build.get("pdf_sha256")
+        observed_hash = _sha256_path(pdf_src) if pdf_src and pdf_src.is_file() else None
+        if not observed_hash or expected_hash != observed_hash:
+            verification.setdefault("issues", []).append("build_pdf_missing_or_hash_mismatch")
+        else:
+            candidate = out_dir / pdf_src.name
+            try:
+                shutil.copyfile(pdf_src, candidate)
+                if _sha256_path(candidate) == expected_hash:
+                    pdf_name = candidate.name
+            except OSError:
+                pass
+            if not pdf_name:
+                candidate.unlink(missing_ok=True)
+                verification.setdefault("issues", []).append("delivered_pdf_copy_failed")
+        if not pdf_name:
+            build["status"] = "unverified"
+            build["pdf_sha256"] = None
+            verification["fail_count"] = int(verification.get("fail_count", 0)) + 1
+    if not pdf_name:
+        pdf_src = None
+    pdf_pages = _pdf_page_count(pdf_src, (C.read_text(Path(str(build.get("log_path")))) if build.get("log_path") else "")) if pdf_src else None
     build["pdf_pages"] = pdf_pages
     public_build = dict(build)
     public_build.update({
@@ -2819,7 +2836,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
         last = cmd_build(wk_dir, out_dir, result)
     cmd_check(wk_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.7.0", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.8.0", "_common.py": "1.6.0"}
     cmd_finalize(wk_dir, out_dir, result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}

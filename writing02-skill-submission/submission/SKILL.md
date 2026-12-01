@@ -1,7 +1,7 @@
 ---
 name: academic-language-polish
 description: 对学术文本（纯文本/Markdown/LaTeX 片段/章节稿）做逐句最小编辑润色，在保持原意、限定强度、数据、单位、引用编号、公式与图表指向不变的前提下修正语法/搭配/标点/语域，交付改后全文（polished.md）、逐处修改记录（changes.csv）与原文-改文对照（before_after.md）。当任务涉及学术润色、语言润色、语法修正、术语统一、学术语气、中英文表达时使用。触发词：润色、校对、polish、proofread、语法、术语统一、学术语言。不适用：纯内容问答、术语解释、翻译请求（无润色要求时）不应改写原文。
-version: 1.2.0
+version: 1.3.0
 license: MIT
 ---
 
@@ -83,3 +83,7 @@ python3 /skills/weekly-skill/scripts/polish.py selftest   # 负路径：数字�
 - `resources/glossary.json` 术语表示例（运行时以 case.json 内嵌术语表优先）
 - `resources/result_schema.json` result.json 字段说明（17 顶层字段 + 枚举 status）
 - `examples/example_result.json` 最小示意输出（标注为示例）
+
+## 终稿保护核验
+
+逐句比较类型、符号、单位及出现次数，正文不得删去原有保护项或新增材料外的数值、公式和引用。终稿每次重新核验当前文件。没有润色正文的段落保留原文。案例明确要求双语而缺少对照稿时，结果列出缺项。

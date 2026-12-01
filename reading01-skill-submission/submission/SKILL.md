@@ -1,7 +1,7 @@
 ---
 name: scientific-pdf-evidence-extractor
 description: 科研 PDF 文献解析、结构化与可核验问答。用于多栏阅读顺序、复杂表格、公式与编号、章节/图表/参考文献、页眉页脚/脚注、扫描件 OCR，以及基于原文的提取、翻译、比较和数值推理；输出带物理页码和逐字引用的 result.json。
-version: 1.8.0
+version: 1.9.0
 license: MIT
 ---
 
@@ -75,7 +75,7 @@ license: MIT
 | 数字只在计算结果中出现、quote 中没有 | 改引包含原始数值的句子；若为计算，补 operands 与 derivation |
 | 表格答案是拼接出的整行 | 改引单元格或 caption，并给 table/row/column/value |
 | 双栏串行、页眉混入正文 | 查看 `extracted_chrome.md` 与块坐标；对问题页渲染复核，不要按文本文件行号猜栏 |
-| 扫描页无文字 | 让解析器尝试 300 dpi OCR；仍失败则写 `degradations` 和 `pending_human`，不得编造正文 |
+| 扫描页无文字 | 即使文件其他页可读，也按物理页对没有提取到原生文字的页尝试 300 dpi OCR。请复核 `source.ocr_pages` 和 `source.unreadable_pages`。 |
 | 可选 PPT/预览失败 | 记录降级；只有合同明确要求时才视为失败 |
 
 ## 最小调用示例（示意，不是正式案例）
