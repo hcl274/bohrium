@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.7.3）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.7.4）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -24,10 +24,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -35,6 +37,11 @@ import _common as C
 
 _ENGINES = ["xelatex", "pdflatex", "lualatex"]
 _MATH_INLINE_RE = re.compile(r"(?<!\\)\$")
+# \\[<signed length>]（如 \\[-.1em]、\\[2pt]）是 array/align 里的行距命令，
+# 不是 display 数学定界符「\[」；宏定义体（如 ResNet 的 \blocka/\blockb）里
+# 出现这类行距时不得误报 math_display_unpaired。
+_ROW_SPACING_RE = re.compile(
+    r"\\\\\[\s*[+-]?\d*\.?\d+\s*(?:em|pt|ex|mm|cm|in|mu)?\s*\]")
 _LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
 _REF_RE = re.compile(r"\\(?:ref|eqref|pageref|autoref|nameref|vref|[cC]ref)\{([^}]+)\}")
 _CITE_RE = re.compile(r"\\(?:cite|citep|citet|citealt|citealp|citenum|citeauthor|citeyear|parencite|textcite|autocite|footcite|smartcite)\*?(?:\[[^\]]*\])*\{([^}]+)\}")
@@ -864,7 +871,9 @@ def _lint_text(text: str) -> list:
     inline = len(_MATH_INLINE_RE.findall(text))
     if inline % 2 != 0:
         issues.append(f"math_inline_unpaired={inline}")
-    if text.count("\\[") != text.count("\\]"):
+    # 先剔除行距命令 \\[<len>]（不是 display 定界符），再统计 \[ / \] 配对。
+    display_text = _ROW_SPACING_RE.sub("", text)
+    if display_text.count("\\[") != display_text.count("\\]"):
         issues.append("math_display_unpaired")
     labels = set(_LABEL_RE.findall(text))
     # #1..#9 are TeX parameter tokens inside \def/\newcommand bodies, not label
@@ -1991,9 +2000,60 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
 # selftest
 # ---------------------------------------------------------------------------
 
+def _selftest_manual_fix_preserved() -> dict:
+    """壳级回归（缺陷 a）：prep → 人工修复 work/src → run → src 必须保留 + 记录警告。
+
+    用子进程按真实入口（env 注入 input/work/output 目录）跑 prep 与 run，
+    不依赖本进程内已加载的 result 状态。
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="writing13_selftest_"))
+    try:
+        inp, wk, out = tmp / "input", tmp / "work", tmp / "output"
+        inp.mkdir(parents=True)
+        (inp / "main.tex").write_text(
+            "\\documentclass{article}\n\\begin{document}\nHello $E=mc^2$.\n\\end{document}\n",
+            encoding="utf-8")
+        env = dict(os.environ)
+        env[C._ENV_INPUT] = str(inp)
+        env[C._ENV_WORK] = str(wk)
+        env[C._ENV_OUTPUT] = str(out)
+        script = str(Path(__file__).resolve())
+
+        def step(cmd: str):
+            return subprocess.run([sys.executable, script, cmd], env=env,
+                                  capture_output=True, text=True, timeout=600)
+
+        p_prep = step("prep")
+        src_main = wk / "src" / "main.tex"
+        if p_prep.returncode != 0 or not src_main.is_file():
+            return {"pass": False, "prep_ok": False,
+                    "detail": "prep 未建立 work/src（无法执行 (a) 场景）"}
+        marker = "% manual-fix-marker: keep me\n"
+        src_main.write_text(src_main.read_text(encoding="utf-8") + marker, encoding="utf-8")
+        p_run = step("run")
+        preserved = src_main.is_file() and marker in src_main.read_text(encoding="utf-8")
+        final = C.read_json(out / "result.json", {})
+        warned = any(str(d.get("where", "")) == "prep.src_preserved"
+                     or "保留现有 src" in str(d.get("message", ""))
+                     for d in final.get("degradations", []))
+        return {"pass": bool(p_run.returncode == 0 and preserved and warned),
+                "prep_exit": p_prep.returncode, "run_exit": p_run.returncode,
+                "src_preserved": preserved, "warning_recorded": warned}
+    except Exception as exc:
+        return {"pass": False, "detail": f"{type(exc).__name__}: {exc}"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def cmd_selftest(wk_dir: Path, result: dict) -> None:
     cases = [
         ("math_unpaired", "The formula $E=mc^2 has no close.", True),
+        ("display_math_unpaired", "\\[x^2", True),
+        ("display_math_ok", "\\[x^2\\]", False),
+        ("row_spacing_not_display",
+         "\\newcommand{\\blocka}[2]{\\shortstack{#1 \\\\[-.1em] #2}}\n"
+         "\\newcommand{\\blockb}[2]{\\shortstack{#1 \\\\[2pt] #2}}",
+         False),
         ("duplicate_label", "\\section{A}\\label{x}\\section{B}\\label{x}", True),
         ("undefined_ref", "See \\ref{fig:1}.", True),
         ("missing_required", "\\documentclass{article}\\begin{document}x\\end{document}", True),
@@ -2012,15 +2072,42 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
             (caught if issues else missed).append(name)
         else:
             (false_positives if issues else clean).append(name)
-    passed = not missed and not false_positives
+    run_fixture = _selftest_manual_fix_preserved()
+    passed = not missed and not false_positives and run_fixture.get("pass")
     print(json.dumps({"cases": len(cases), "caught": caught, "missed": missed,
                       "clean_negative": clean, "false_positives": false_positives,
-                      "caught_count": len(caught), "pass": passed}, ensure_ascii=False))
+                      "caught_count": len(caught), "pass": passed,
+                      "run_manual_fix_preserved": run_fixture}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------
 # prep / scaffold
 # ---------------------------------------------------------------------------
+
+def _src_has_user_edits(src_dir: Path, in_dir: Path) -> bool:
+    """work/src 是否已含人工修改：有 changes.diff，或与 input 同名文件内容不一致/被删。
+
+    run 重跑时 prep 若检测到这类痕迹，必须保留现有 src（不静默覆盖人工修复），
+    并把警告如实写入 result（见 cmd_prep）。
+    """
+    if not src_dir.is_dir():
+        return False
+    if (src_dir / "changes.diff").is_file():
+        return True
+    for rel in C.discover_inputs(in_dir)["files"]:
+        if Path(rel).name.lower() in ("case.json", "task.md"):
+            continue
+        src_file, in_file = src_dir / rel, in_dir / rel
+        if src_file.is_file() != in_file.is_file():
+            return True  # 被删或新增同名冲突，均为人工改动迹象
+        if src_file.is_file():
+            try:
+                if src_file.read_bytes() != in_file.read_bytes():
+                    return True
+            except Exception:
+                return True  # 读不出则不可贸然覆盖
+    return False
+
 
 def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> dict:
     # prep starts a fresh run; stale warnings/evidence from an earlier run must
@@ -2071,35 +2158,43 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> dict:
     wk_dir.mkdir(parents=True, exist_ok=True)
     src_dir = _src_dir(wk_dir)
     orig_dir = wk_dir / "orig"
-    # Reset the editable tree and snapshot so a changed input cannot leave
-    # stale subfiles from a previous run in the build.
-    for old_dir in (src_dir, orig_dir):
-        if old_dir.exists():
-            shutil.rmtree(old_dir, ignore_errors=True)
-    # copy the ENTIRE input tree -> src (working, editable) + orig (baseline, never edited),
-    # preserving relative structure (subfiles, figures, templates, bib).
+    # src 只在不存在/为空时从 input 重建；已存在时一律保留——尤其当它含有
+    # changes.diff 或与 input 不一致的文件（人工修复）时，绝不静默覆盖，
+    # 而是如实记录警告并继续构建（run 重跑不再毁掉用户修好的源码）。
+    src_has_content = bool(src_dir.exists()) and any(
+        p.is_file() for p in src_dir.rglob("*"))
+    user_edits = src_has_content and _src_has_user_edits(src_dir, in_dir)
+    if user_edits:
+        C.record_degradation(
+            result,
+            "work/src 已存在且与 input 不一致（或含 changes.diff，可能有人工修复）："
+            "本次 prep 保留现有 src、未重新拷贝输入，避免覆盖人工修复；"
+            "若 input 有更新需人工合并。",
+            "prep.src_preserved")
+    if not src_has_content:
+        if src_dir.exists():
+            shutil.rmtree(src_dir, ignore_errors=True)
+        # copy the ENTIRE input tree -> src (working, editable), preserving
+        # relative structure (subfiles, figures, templates, bib).
+        for rel in C.discover_inputs(in_dir)["files"]:
+            # keep task metadata out of the editable source tree, but keep it in orig
+            if Path(rel).name.lower() in ("case.json", "task.md"):
+                continue
+            try:
+                (src_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(in_dir / rel, src_dir / rel)
+            except Exception:
+                pass
+    # orig 始终按当前 input 重建：它是 finalize 产出 changes.diff 的基线快照，
+    # 重跑时也保持与 input 一致，保证 src 里的人工修复能被 diff 出来。
+    if orig_dir.exists():
+        shutil.rmtree(orig_dir, ignore_errors=True)
     for rel in C.discover_inputs(in_dir)["files"]:
-        # keep task metadata out of the editable source tree, but keep it in orig
-        if Path(rel).name.lower() in ("case.json", "task.md"):
-            continue
-        try:
-            (src_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(in_dir / rel, src_dir / rel)
-        except Exception:
-            pass
         try:
             (orig_dir / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(in_dir / rel, orig_dir / rel)
         except Exception:
             pass
-    # case.json/task.md belong to orig for evidence, not to src
-    for rel in C.discover_inputs(in_dir)["files"]:
-        if Path(rel).name.lower() in ("case.json", "task.md"):
-            try:
-                (orig_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(in_dir / rel, orig_dir / rel)
-            except Exception:
-                pass
     C.write_json(wk_dir / "project.json", proj)
     _seed_task_ledger(in_dir, wk_dir)
     if not any(x.get("kind") == "latex_project" for x in result.get("sources", [])):
@@ -3295,7 +3390,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.7.3", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.7.4", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}

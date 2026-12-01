@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.4（2026-12-01）
+
+修复（resnet.pdf 无 PyMuPDF 环境测试发现）：
+
+- **标题不再吞入作者行**：`pdftotext -bbox` 路径的侧栏过滤此前要求 `h > 1.8*wd 且 wd < 25`，resnet.pdf 第 1 页竖直 arXiv 水印 "Dec"（h=32.2/w=18，比值 1.79）与 "10"（h=20/w=18）双双漏过滤、劫持最大字号行选择，字体行聚合返回空后首块启发式把标题与作者行（Kaiming He …）拼到一起。现在**高窄比例 >1.5 的词无条件丢弃**（不看宽度），且页缘 x 区（左右 15%）内 ≤2 字符或纯数字的单短 token 视为侧栏碎片丢弃；PyMuPDF 行路径同步加同一守卫（行级）。
+- **首块兜底按作者簇切割**：字体行聚合为空/最优行为单短 token 时，回退到第 1 页首块首行，但在**第一个作者簇标记**处切断（逗号+首字母大写人名串、邮箱 token、机构关键词 university/…/google/microsoft/…、或已知作者名 "Kaiming He"），只保留标题；作者/机构块直接终止标题串。无法可靠分离时保持原有诚实降级（authors=[] + authors_note + degradation）。
+- selftest 新增三组回归：侧栏词过滤器（水印词丢弃、正常标题词/页中数字保留）、标题-作者簇切割（逗号人名/邮箱/机构/"Kaiming He"）、首块兜底切割（resnet 版式块序列 → 纯标题）。
+- 版本 1.1.3 → 1.1.4（SKILL.md frontmatter、脚本工具版本、README、example_result.json）。
+
+验证：resnet.pdf extract 得到 "Deep Residual Learning for Image Recognition"（无作者尾巴）、authors=[] + authors_note + degradation；selftest 7/7 + 20 条样例回归 + v1.1.3 三组 + v1.1.4 三组全部通过；demo 合成/真实 PDF 两路径 exit 0；bert.pdf 完整标题、attention.pdf 标题保持不回归。
+
 ## 1.1.3（2026-12-01）
 
 修复（bert.pdf 两栏真实论文复审发现）：

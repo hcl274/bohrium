@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.3",
-    "prepare": "1.3.3",
-    "verify": "1.3.3",
-    "finalize": "1.3.3",
+    "_common": "1.3.4",
+    "prepare": "1.3.4",
+    "verify": "1.3.4",
+    "finalize": "1.3.4",
 }
 
 
@@ -69,6 +69,18 @@ _TITLE_FUNC_RE = re.compile(
 _NAME_WORD_RE = re.compile(r"^[A-Z][a-z]+(?:-[A-Z][a-z]+)*$")
 # 作者标记（上标符号）：∗†‡§ 分隔作者，其后跟机构/邮箱。
 _AUTHOR_MARKER_RE = re.compile(r"[∗†‡§]")
+# 机构/单位关键词：标题块与作者合并在一行时，作者人名簇后常紧跟机构词
+# （如 "Jacob Devlin … Google AI Language"），据此定位作者簇的右边界。
+_AFFIL_WORDS = {
+    "google", "microsoft", "university", "universities", "college", "institute",
+    "institutes", "laboratory", "laboratories", "labs", "inc", "ltd", "llc",
+    "corp", "corporation", "school", "center", "centre", "department", "research",
+    "deepmind", "openai", "meta", "facebook", "apple", "amazon", "ibm", "nvidia",
+    "intel", "adobe", "salesforce", "tencent", "alibaba", "baidu", "bytedance",
+    "huawei", "stanford", "berkeley", "oxford", "cambridge", "princeton",
+    "harvard", "yale", "cornell", "eth", "epfl", "nus", "ntu", "tsinghua",
+    "peking", "fudan", "zhejiang", "sjtu", "ustc", "hku", "cuhk", "cmu", "mit",
+}
 
 
 def _title_run_span(text: str):
@@ -76,7 +88,9 @@ def _title_run_span(text: str):
 
     Returns (run_text, run_tokens, start_idx, end_idx): the first
     heading-sized Title-Case run of `text` and the token indexes it covers
-    (end_idx = index of the first token after the run).
+    (end_idx = index of the first token after the run). 不再硬截断前 15 词：
+    完整返回 run，由调用方（_title_meta 的验收/裁剪逻辑）决定取多长，
+    避免 "BERT: Pre-training of …" 这类与作者合并的标题块被截断后拒收。
     """
     run = []
     uc_count = 0
@@ -105,7 +119,6 @@ def _title_run_span(text: str):
             if started:
                 end_idx = i
                 break
-    run = run[:15]
     text_out = " ".join(run) if len(run) >= 2 and uc_count >= 2 else ""
     return text_out, run, (start_idx if start_idx is not None else 0), end_idx
 
@@ -113,14 +126,14 @@ def _title_run_span(text: str):
 def _title_run(text: str) -> str:
     """Extract the first heading-sized Title-Case run from a line.
 
-    A run = 2..15 consecutive tokens where each token either starts with an
+    A run = 2+ consecutive tokens where each token either starts with an
     uppercase letter (rest lowercase; apostrophes/hyphens allowed) or is a
     lowercase function word between Title-Case words ("A Survey on Graph
     Neural Networks"). A token starting with a digit, a lowercase non-function
     word, or a symbol (∗/†/@ …) terminates the run; non-run tokens before the
     first word are skipped. This turns the bbox merged block
     "Attention Is All You Need 2023 Ashish Vaswani ∗ …" into the real title
-    "Attention Is All You Need".
+    "Attention Is All You Need"（run 本身不再截断，验收由调用方完成）。
     """
     return _title_run_span(text)[0]
 
@@ -129,9 +142,10 @@ def _title_run_accepted(text: str, run: str, start_idx: int | None = None) -> bo
     """Is a Title-Case run a plausible title for its line?
 
     Accept when the run covers the whole line, or when it is followed by a
-    date/authors part (digit- or symbol-leading token) of a merged title block
-    and has >=3 words. A run followed by a lowercase word is body text (e.g.
-    "The Transformer architecture is proposed here."), not a title.
+    date/authors part (digit- or symbol-leading token, or an email/花括号
+    机构邮箱块) of a merged title block and has >=3 words. A run followed by
+    a lowercase word is body text (e.g. "The Transformer architecture is
+    proposed here."), not a title.
     """
     tokens = (text or "").split()
     run_tokens = run.split()
@@ -149,9 +163,58 @@ def _title_run_accepted(text: str, run: str, start_idx: int | None = None) -> bo
         return True
     if nxt[0].isdigit():
         return True
-    if nxt[0] in "∗*†‡@&©":
+    if nxt[0] in "∗*†‡@&©" or "@" in nxt or nxt.startswith("{"):
         return len(run_tokens) >= 3
     return False
+
+
+def _title_prefix_valid(run_tokens: list) -> bool:
+    """裁剪后的标题前缀是否成立：≥4 词、不以功能词结尾、含非人名锚点词。
+
+    锚点要求防止把「全是人名形状的长词串」误当成标题（宁可整 run 保留也不误裁）。
+    """
+    if len(run_tokens) < 4:
+        return False
+    if _TITLE_FUNC_RE.match(run_tokens[-1]):
+        return False
+    if not any(not _NAME_WORD_RE.match(t) for t in run_tokens):
+        return False
+    return True
+
+
+def _cut_at_first_author_cluster(run_tokens: list, tail_text: str) -> int | None:
+    """标题块行内作者簇的裁剪点（run 与作者/机构/邮箱合并在同一行时）。
+
+    Returns the index of the first author token in `run_tokens`, or None.
+
+    触发条件：run 之后的 tail 必须带作者标记/邮箱/花括号（合并行才有作者部分）。
+    定位：run 内第一个机构关键词（Google/Microsoft/University…）之前的连续
+    人名簇 = 作者名单（如 "… Language Understanding Jacob Devlin … Google AI
+    Language" 中 Google 前面的 Jacob…Toutanova 簇）；裁剪点 = 簇起点。若簇起点
+    之前的标题前缀以功能词结尾（标题在 "for" 处换行、行尾词不足），向后顺延
+    2 个人名词再裁（"for Language Understanding" 这类 ≤2 词的标题尾）。
+    无法定位或簇太短（<2 人名词）时返回 None，交给 _trim_trailing_authors
+    的尾部裁剪兜底，宁可保留也不误裁。
+    """
+    if not (_AUTHOR_MARKER_RE.search(tail_text or "") or "@" in (tail_text or "")
+            or "{" in (tail_text or "")):
+        return None
+    n = len(run_tokens)
+    for i, tok in enumerate(run_tokens):
+        if tok.lower() not in _AFFIL_WORDS:
+            continue
+        s = i - 1
+        while s >= 0 and _NAME_WORD_RE.match(run_tokens[s]):
+            s -= 1
+        clen = i - 1 - s
+        if clen < 2:
+            continue
+        cut = s + 1
+        prefix = run_tokens[:cut]
+        if prefix and _TITLE_FUNC_RE.match(prefix[-1]):
+            cut = min(cut + 2, i)
+        return cut
+    return None
 
 
 def _trim_trailing_authors(run: str, tail: str) -> str:
@@ -231,24 +294,42 @@ def _title_meta(segments: list) -> dict:
         if _looks_like_boilerplate_or_section(collapsed):
             continue
         run, rtoks, start, end = _title_run_span(collapsed)
-        if run and 4 <= len(run) <= 120 and _title_run_accepted(collapsed, run, start):
+        if run and 4 <= len(rtoks) <= 120:
             tail_toks = collapsed.split()[end:]
-            trimmed = _trim_trailing_authors(run, " ".join(tail_toks))
-            if trimmed != run:
-                dropped = rtoks[len(trimmed.split()):]
-                head_authors = " ".join(dropped)
+            tail_text = " ".join(tail_toks)
+            # 行内作者簇裁剪（BERT 类标题块：标题+作者+机构+邮箱全在合并行）：
+            # run 不再硬截断，先尝试在机构词前的作者簇处裁出标题前缀，
+            # 用原始 token（保留 "BERT:" 的冒号等原文标点）重建 title。
+            raw_toks = collapsed.split()[start:end]
+            cut = (_cut_at_first_author_cluster(rtoks, tail_text)
+                   if len(raw_toks) == len(rtoks) else None)
+            if cut is not None and 1 <= cut <= len(rtoks):
+                prefix_rtoks = rtoks[:cut]
+                if _title_prefix_valid(prefix_rtoks):
+                    title = " ".join(raw_toks[:cut]).strip()
+                    authors = ""
+                    note = ("标题块与作者/机构/邮箱合并在一行：title 取作者簇之前的"
+                            "标题样式开头部分；作者名单无标记分隔，无法可靠切分，"
+                            "authors 置空，完整名单请人工核对。")
+                    return {"title": title, "authors": authors,
+                            "abstract": "", "note": note}
+            if _title_run_accepted(collapsed, run, start):
+                trimmed = _trim_trailing_authors(run, tail_text)
+                if trimmed != run:
+                    dropped = rtoks[len(trimmed.split()):]
+                    head_authors = " ".join(dropped)
+                    tail_authors = _extract_authors_from_tail(tail_toks)
+                    authors = ", ".join(x for x in (head_authors, tail_authors) if x)
+                    note = ("标题块与作者/机构/邮箱合并在一行：title 取标题样式的开头部分；"
+                            "authors 仅列出可确定的作者簇（完整名单请人工核对）。")
+                    return {"title": trimmed, "authors": authors,
+                            "abstract": "", "note": note}
                 tail_authors = _extract_authors_from_tail(tail_toks)
-                authors = ", ".join(x for x in (head_authors, tail_authors) if x)
-                note = ("标题块与作者/机构/邮箱合并在一行：title 取标题样式的开头部分；"
-                        "authors 仅列出可确定的作者簇（完整名单请人工核对）。")
-                return {"title": trimmed, "authors": authors,
-                        "abstract": "", "note": note}
-            tail_authors = _extract_authors_from_tail(tail_toks)
-            if tail_authors:
-                return {"title": run, "authors": tail_authors,
-                        "abstract": "",
-                        "note": "标题块与作者合并在一行：authors 为标记分隔的可确定作者簇，完整名单请人工核对。"}
-            return {"title": run, "authors": "", "abstract": "", "note": ""}
+                if tail_authors:
+                    return {"title": run, "authors": tail_authors,
+                            "abstract": "",
+                            "note": "标题块与作者合并在一行：authors 为标记分隔的可确定作者簇，完整名单请人工核对。"}
+                return {"title": run, "authors": "", "abstract": "", "note": ""}
     for s in candidates:
         t = s["text"].strip()
         collapsed = C.collapse_letterspacing(t)

@@ -140,6 +140,116 @@ def _blocks_from_pdfplumber(pdf_path: Path, plumber) -> list:
     return blocks
 
 
+def _detect_doc_gutter(word_lines: list, width: float) -> tuple | None:
+    """文档级双栏沟槽 [g0, g1]（绝对 x 坐标），单栏/无法确定返回 None。
+
+    双栏 PDF 里左右两栏行常落在同一 y 桶：把「同桶相邻词且水平间隙 ≥12pt」
+    的间隙区间 [x1_left, x0_right] 收集起来，取相互重叠最多的簇，用中位数作
+    沟槽带。仅当沟槽满足以下条件才采纳（排除右侧公式栏、页边水印等假沟槽）：
+      * 位于版面中部带（相对文档宽度 0.30–0.70）；
+      * 文档里既有成栏的左栏行（行尾词 x1 < g0）也有成栏的右栏行（行首词
+        x0 ≥ g1），各占行数 ≥10%（LoRA 这类「正文+右侧公式」排版不满足）。
+    """
+    cands = []
+    for items in word_lines:
+        items = sorted(items, key=lambda it: it[0])
+        for a, b in zip(items, items[1:]):
+            g = b[0] - a[2]
+            if g >= 12:
+                cands.append((a[2], b[0]))
+    if len(cands) < 10:
+        return None
+    best_n, best_s, best_e = 0, 0.0, 0.0
+    for s, e in cands:
+        n = sum(1 for s2, e2 in cands if s2 <= e and s <= e2)
+        if n > best_n:
+            best_n, best_s, best_e = n, s, e
+    if best_n < 8:
+        return None
+    members = [(s2, e2) for s2, e2 in cands if s2 <= best_e and best_s <= e2]
+    ss = sorted(s for s, _ in members)
+    ee = sorted(e for _, e in members)
+    g0, g1 = ss[len(ss) // 2], ee[len(ee) // 2]
+    if g1 - g0 < 4 or width <= 0:
+        return None
+    if not (0.30 * width <= (g0 + g1) / 2 <= 0.70 * width):
+        return None
+    total = right_lines = left_lines = 0
+    for items in word_lines:
+        items = sorted(items, key=lambda it: it[0])
+        if not items:
+            continue
+        total += 1
+        if items[0][0] >= g1:
+            right_lines += 1
+        elif items[-1][2] < g0:
+            left_lines += 1
+    if total < 50 or right_lines < 0.10 * total or left_lines < 0.10 * total:
+        return None
+    return (g0, g1)
+
+
+def _split_words_into_lines(items: list, gutter: tuple | None,
+                            min_gap: float = 8.0,
+                            col_edges: tuple | None = None) -> list:
+    """Same-baseline words → 行（bbox 回退路径的防串栏合并）。
+
+    同一 y 桶内的词按 x0 排序；水平间隙 < min_gap（8pt）恒合并。间隙 ≥8pt 且
+    跨过双栏沟槽带时：
+    1) 若左侧词恰好止于本页左栏边缘（±1.5pt）且右侧词恰好始于本页右栏边缘
+       （±1.5pt），判定为栏间边界，拆行——两栏文字各压在各自栏边上相遇
+       （"…can only be|the corpus…"）几乎必是混行；
+    2) 否则与「当前行已合并词的间隙（左侧）」及「其后词的间隙（右侧）」
+       比较：只有该间隙同时大于两侧最大间隙的 1.25 倍才拆行（缺某一侧只
+       比较有值的一侧；两侧都没有则按 ≥20pt 判定）。
+    通栏行（作者名单 3/15pt 交替、表格行）两侧都有与之相当的大间隙且
+    其词通常不恰落在栏边（如 "Chang→Kenton" 右侧词偏 2pt），不拆；
+    栏间边界的孤立大间隙（"Abstract There are two …"）两侧都是小间隙，拆分。
+    """
+    items = sorted(items, key=lambda w: w[0])
+    if not items:
+        return []
+    left_edge = right_edge = None
+    if col_edges is not None:
+        left_edge, right_edge = col_edges
+    gaps = [items[i + 1][0] - items[i][2] for i in range(len(items) - 1)]
+    lines = []
+    cur = [items[0]]
+    cur_gaps = []
+    for idx in range(len(items) - 1):
+        it = items[idx + 1]
+        a = cur[-1]
+        gap = gaps[idx]
+        split = False
+        if gap >= min_gap and gutter is not None:
+            g0, g1 = gutter
+            overlap = min(it[0], g1) - max(a[2], g0)
+            if overlap > 0:
+                edge_hit = (left_edge is not None and right_edge is not None
+                            and abs(a[2] - left_edge) <= 1.5
+                            and abs(it[0] - right_edge) <= 1.5)
+                if edge_hit:
+                    split = True
+                else:
+                    left_gaps = list(cur_gaps)
+                    right_gaps = [g for g in gaps[idx + 1:]]
+                    sides = [g for g in (left_gaps, right_gaps) if g]
+                    if sides:
+                        split = all(gap > 1.25 * max(sg) for sg in sides)
+                    else:
+                        split = gap >= 20.0
+        if split:
+            lines.append(cur)
+            cur = [it]
+            cur_gaps = []
+        else:
+            cur.append(it)
+            cur_gaps.append(gap)
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 def _blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
     blocks = []
     try:
@@ -148,11 +258,13 @@ def _blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
             return blocks
         parts = re.split(r'<page width="([\d.]+)" height="([\d.]+)">', out)
         # parts[0] 是页前导；之后每 3 项为 (宽, 高, 页面内容)
+        pages = []  # (pno, page_w, page_h, [(x0,y0,x1,y1,t), ...])
         for i in range(1, len(parts), 3):
             if i + 2 > len(parts):
                 break
             pno = (i + 2) // 3
-            h_s, chunk = parts[i + 1], parts[i + 2]
+            w_s, h_s, chunk = parts[i], parts[i + 1], parts[i + 2]
+            page_w = float(w_s) if w_s else 0.0
             page_h = float(h_s) if h_s else 0.0
             ws = []
             for m in re.finditer(
@@ -160,24 +272,64 @@ def _blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
                 chunk,
             ):
                 ws.append((float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)), m.group(5)))
+            pages.append((pno, page_w, page_h, ws))
+        # 文档级沟槽检测（跨页统计更稳）：收集所有页的同桶词行
+        all_lines = []
+        for _, _, _, ws in pages:
             lines = {}
             for (x0, y0, x1, y1, t) in ws:
                 lines.setdefault(round(y0 / 6.0), []).append((x0, y0, x1, y1, t))
-            for li, (key, items) in enumerate(sorted(lines.items())):
-                items = sorted(items, key=lambda it: it[0])
-                text = " ".join(it[4] for it in items)
-                if not text.strip():
-                    continue
-                # 底部页眉页码（纯数字，位于页面底部 10% 内）不进正文
-                if page_h > 0 and re.fullmatch(r"\d+", text.strip()) \
-                        and min(it[1] for it in items) > 0.9 * page_h:
-                    continue
-                blocks.append({
-                    "id": f"U{pno:04d}{li:03d}", "page": pno,
-                    "x0": min(it[0] for it in items), "y0": min(it[1] for it in items),
-                    "x1": max(it[2] for it in items), "y1": max(it[3] for it in items),
-                    "text": text.strip(), "type": "text", "col": 0,
-                })
+            all_lines.extend(lines.values())
+        doc_w = 0.0
+        if all_lines:
+            all_ws = [w for items in all_lines for w in items]
+            doc_w = max(w[2] for w in all_ws) - min(w[0] for w in all_ws)
+        gutter = _detect_doc_gutter(all_lines, doc_w)
+        for pno, page_w, page_h, ws in pages:
+            # 本页左右栏边缘坐标（众数）：左栏行尾 x1、右栏行首 x0（排除页边水印）。
+            # 用于把「两栏词分别恰好压在各自栏边」的混行（"…can only be|the
+            # corpus…"）拆开，而作者名单等通栏行（词不恰落在栏边）保持合并。
+            col_edges = None
+            if gutter is not None and page_w > 0:
+                left_ends = [w[2] for w in ws if w[0] < 295.0 and w[2] < 295.0
+                             and not (w[2] <= 0.10 * page_w)]
+                right_starts = [w[0] for w in ws if w[0] > 300.0
+                                and not (w[0] >= 0.90 * page_w)]
+                if left_ends and right_starts:
+                    from collections import Counter
+                    left_edge = Counter(round(x * 2) / 2 for x in left_ends).most_common(1)[0][0]
+                    right_edge = Counter(round(x * 2) / 2 for x in right_starts).most_common(1)[0][0]
+                    col_edges = (left_edge, right_edge)
+            lines = {}
+            for (x0, y0, x1, y1, t) in ws:
+                lines.setdefault(round(y0 / 6.0), []).append((x0, y0, x1, y1, t))
+            bid = 0
+            for key in sorted(lines):
+                items = lines[key]
+                # v1.3.4：双栏文档（检测到沟槽）里剔除页边水印词（arXiv 竖排水印
+                # "2019"/"24"/"[cs.CL]"/"arXiv:…"，x1 ≤ 10% 页宽；右侧对称），
+                # 防止 "2019 tion model called BERT…" 这类水印与正文混行；
+                # 单栏文档（无沟槽）不剔除，保持与旧版一致的块结构。
+                if gutter is not None and page_w > 0:
+                    items = [it for it in items
+                             if not (it[2] <= 0.10 * page_w or it[0] >= 0.90 * page_w)]
+                # y 桶内的词按沟槽再分行，避免左右两栏同行混排
+                for sub in _split_words_into_lines(items, gutter, col_edges=col_edges):
+                    text = " ".join(it[4] for it in sub)
+                    if not text.strip():
+                        continue
+                    # 底部页眉页码（纯数字，位于页面底部 10% 内）不进正文
+                    if page_h > 0 and re.fullmatch(r"\d+", text.strip()) \
+                            and min(it[1] for it in sub) > 0.9 * page_h:
+                        continue
+                    blocks.append({
+                        "id": f"U{pno:04d}{bid:03d}", "page": pno,
+                        "x0": min(it[0] for it in sub), "y0": min(it[1] for it in sub),
+                        "x1": max(it[2] for it in sub), "y1": max(it[3] for it in sub),
+                        "text": text.strip(), "type": "text", "col": 0,
+                        "_two_col": gutter is not None,
+                    })
+                    bid += 1
     except Exception:
         pass
     return blocks
@@ -406,15 +558,21 @@ def classify_blocks(blocks: list) -> list:
 # Segmentation
 # ---------------------------------------------------------------------------
 
-def build_segments(blocks: list) -> list:
+def build_segments(blocks: list, x_guard: bool = False) -> list:
     """Turn ordered blocks into stable translation units S+page+seq.
 
     Consecutive short text fragments in the same column are merged so a
     paragraph split by a soft line break stays one unit; captions/formulas/
     headings/refs are kept as their own units so their numbers can be checked.
+
+    x_guard=True（bbox 回退路径检测到双栏沟槽的文档）时，合并还要求 x 区间
+    重叠（容差 6pt）：右栏短行被居中规则误判为 col 0 时不会并入左栏段落
+    （"…representations of lobert and Weston, 2008)." 不再混行）。单栏文档
+    （LoRA 等，无沟槽）不启用，保持与旧版一致的段结构；无坐标的 layout
+    回退块（x0=x1=0）恒满足重叠条件，行为不变。
     """
     segments = []
-    buf = None  # open paragraph {page, col, type, parts}
+    buf = None  # open paragraph {page, col, type, parts, x0, x1}
 
     def flush():
         nonlocal buf
@@ -437,11 +595,15 @@ def build_segments(blocks: list) -> list:
                                  "type": "text", "text": b["text"].strip()})
                 continue
             if buf is not None and buf["page"] == b["page"] and buf["col"] == b["col"] \
-                    and len(b["text"]) < 80 and not re.search(r"[.!?。！？]\s*$", buf["parts"][-1]):
+                    and len(b["text"]) < 80 and not re.search(r"[.!?。！？]\s*$", buf["parts"][-1]) \
+                    and (not x_guard or (b["x0"] <= buf["x1"] + 6 and b["x1"] >= buf["x0"] - 6)):
                 buf["parts"].append(b["text"])
+                buf["x0"] = min(buf["x0"], b["x0"])
+                buf["x1"] = max(buf["x1"], b["x1"])
             else:
                 flush()
-                buf = {"page": b["page"], "col": b["col"], "type": "text", "parts": [b["text"]]}
+                buf = {"page": b["page"], "col": b["col"], "type": "text",
+                       "parts": [b["text"]], "x0": b["x0"], "x1": b["x1"]}
         else:
             flush()
             segments.append({"id": "", "page": b["page"], "col": b["col"],
@@ -715,7 +877,10 @@ def prepare(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
         blocks = extract_blocks(path)
         blocks = assign_columns(blocks)
         blocks = classify_blocks(blocks)
-        segments = build_segments(blocks)
+        # bbox 回退路径检测到双栏沟槽（_two_col）时启用段落合并的 x 重叠护栏，
+        # 防止被居中规则误归 col 0 的右栏短行并入左栏段落；单栏文档不受影响。
+        x_guard = any(b.get("_two_col") for b in blocks)
+        segments = build_segments(blocks, x_guard=x_guard)
     elif kind in ("text", "embedded"):
         segments = _segments_from_text(text)
         meta["text_layer"] = True
@@ -961,6 +1126,30 @@ def cmd_selftest() -> dict:
             "caught_175B_to_176B": bool(num_flags and any("175" in f for f in num_flags)),
             "caught_28_5_to_28_4": bool(num_flags and any("28.5" in f for f in num_flags)),
             "positive_control_clean": len(num_flags_b) == 0,
+        }
+
+        # --- 量级缩放收紧（v1.3.4）：单位后缀数字不得经 ×10^k 匹配裸数字 ---
+        # 负例：110M→120M，译文含 "SQuAD 1.1" 的版本号 1.1，旧版 110×10^-2=1.1
+        # 误判为「量级改写保留」而漏报；正例：5 mg↔0.005 g（S5b 单位等价）、
+        # 175 billion↔1750 亿、110M↔0.11B（同类显式量级）不得误报。
+        src_mag = ("The model has 110M parameters and we evaluate on SQuAD 1.1. "
+                   "We dissolve 5 mg of salt. The corpus has 175 billion tokens.")
+        zh_mag_bad = "The model has 120M parameters and we evaluate on SQuAD 1.1."
+        chk_mag_bad = V4.check_segment(src_mag, zh_mag_bad, "text", has_basis=True)
+        zh_mag_ok = ("该模型有 0.11B 参数并在 SQuAD 1.1 上评估。将 0.005 g 盐溶于水。"
+                     "该语料库有 1750 亿词元。")
+        chk_mag_ok = V4.check_segment(src_mag, zh_mag_ok, "text", has_basis=True)
+        mag_flags = [f for f in chk_mag_bad["failures"] if f.startswith("numbers_missing")]
+        results["negative_magnitude_escape"] = {
+            "caught_110M_to_120M": bool(mag_flags and any("110" in f for f in mag_flags)),
+            "legal_5mg_to_0005g": not any(f.startswith("numbers_missing")
+                                          for f in chk_mag_ok["failures"]),
+            "legal_175billion_to_1750yi": not any(f.startswith("numbers_missing")
+                                                  for f in chk_mag_ok["failures"]),
+            "legal_110M_to_011B": not any(f.startswith("numbers_missing")
+                                          for f in chk_mag_ok["failures"]),
+            "unit_equiv_warning_present": any(w.startswith("unit_converted_equivalent=5 mg")
+                                              for w in chk_mag_ok["warnings"]),
         }
 
         # --- 单元级：字母间隔 References 标题开启参考文献区，区后条目判 ref ---

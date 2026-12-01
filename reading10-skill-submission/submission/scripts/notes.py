@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.3）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.4）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.3"
+_VERSION = "1.3.4"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -248,12 +248,70 @@ _HEADING_EXEMPT_WORDS = {
 }
 
 _CORE_HEADING = re.compile(
-    r"Introduction|Background|Methods?|Materials?|Results?|Discussion|Conclusion|"
+    r"Abstract|Introduction|Background|Methods?|Materials?|Results?|Discussion|Conclusion|"
     r"Experimental|Approach|Proposed|Evaluation|Experiments|Analysis|"
     r"Training|Attention|Model|Architecture|"
     r"引言|方法|结果|讨论|结论|实验|方法|评估",
     re.IGNORECASE,
 )
+
+
+def _collapse_letterspacing(text: str) -> str:
+    """折叠字母间隔排版（仅用于*检测*比较，不改写存储文本）。
+
+    lora.pdf 式排版的标题行："A Bstract"→"ABSTRACT"、"R E F E R E N C E S"→"REFERENCES"、
+    "1       I NTRODUCTION"→"1 INTRODUCTION"、"3 A REN ' T E XISTING …"→"3 AREN'T EXISTING …"、
+    "参 考 文 献"→"参考文献"。普通句子原样返回（"Attention Is All You Need" 不变）。
+    源字母必须为独立单字母（前接空白/行首/连字符），因此 "APPLYING L O" 的 "G L"、
+    "with W" 的 "h W"、"∆W C OMPARE" 的 "W" 都不会与后词粘连；
+    只折叠空格分隔的链，不跨换行（fitz 多行块 "B\\nINFERENCE…" 保持原样）。"""
+    t = text or ""
+    # 弯撇号归一（lora.pdf 的 "AREN ' T" 用 U+2019）
+    t = t.replace("\u2019", "'").replace("\u2018", "'")
+    # CJK 单字间隔：参 考 文 献 -> 参考文献
+    t = re.sub(r"([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", r"\1", t)
+    # 撇号断裂：AREN ' T -> AREN'T（"3 A REN ' T E XISTING…"）
+    t = re.sub(r"([A-Za-z])\s+'\s+(?=[A-Za-z])", r"\1'", t)
+    prev = None
+    while prev != t:
+        prev = t
+        # 单大写字母 + 词首大写多字母词（消费整词）："L OW"/"R EFERENCES"/"A Bstract"；
+        # Title Case 词并词后统一大写（"A Bstract"→"ABSTRACT"，PDF 排版即全大写）。
+        # 源字母须为独立单字母（前接空白/行首/连字符），"∆W C OMPARE" 的 "W" 不粘连。
+        t = re.sub(
+            r"(?<![^\s-])([A-Z]) +([A-Z][A-Za-z]+)\b",
+            lambda m: (m.group(1) + m.group(2)).upper()
+            if m.group(2)[1:].islower() else m.group(1) + m.group(2),
+            t,
+        )
+        # 独立单字母链整链合并：R E F E R E N C E S -> REFERENCES；
+        # 源字母须为独立单字母（"APPLYING L O" 的 "G L"、"with W" 的 "h W" 不粘连）
+        t = re.sub(
+            r"(?<![^\s-])([A-Za-z])((?: [A-Za-z](?![A-Za-z]))+)",
+            lambda m: m.group(1) + m.group(2).replace(" ", ""),
+            t,
+        )
+        # 字母间连字符空格：LOW - RANK / LAN - GUAGE -> LOW-RANK / LAN-GUAGE
+        t = re.sub(r"([A-Za-z]) *- *(?=[A-Za-z])", r"\1-", t)
+    # 折叠后的多余空格统一为单个（fitz 多行块的 \n 保留）
+    t = re.sub(r"[ \t]+", " ", t)
+    return t
+
+
+def _collapse_heading(text: str) -> str:
+    """标题行的字母间隔折叠（供章节 heading 存储与核心匹配）：
+    附录字母标题（字母 + >=2 个真实标题词）保留「字母 + 空格 + 折叠后标题」
+    结构（"B        Details of Model Training" 不会被粘成 "BDETAILS…"），
+    其余行（"A Bstract"/"R EFERENCES"）整体折叠。"""
+    t = (text or "").strip()
+    c = _collapse_letterspacing(t)
+    m = _APPENDIX_LETTER_RE.match(t)
+    if m:
+        rest = _collapse_letterspacing(t[m.end():].strip())
+        real = [w for w in rest.split() if _real_title_word(w)]
+        if len(real) >= 2:
+            c = t[:m.end()] + rest
+    return c
 
 # 作者/单位行判据（标题与 heading_uncertainty 共用）：
 # 脚注标记（†‡✝）、邮箱、机构词、≥6 个 Title-Case 人名 token（占字母词 ≥90%）
@@ -293,24 +351,62 @@ def _author_like(text: str) -> bool:
 
 
 # 字母附录标题："A Details of Common Crawl Filtering" / "F Additional Samples…"
-_APPENDIX_LETTER_RE = re.compile(r"^([A-Z])\s{1,10}\S")
+# 空格上限放宽到 15（lora.pdf 排版 "B           I NFERENCE…" 为 11 空格）
+_APPENDIX_LETTER_RE = re.compile(r"^([A-Z])(\s{1,15})")
+
+
+def _real_title_word(w: str) -> bool:
+    """真实标题词：非裸字母、非符号串。Title Case（其余全小写）或
+    长度 >=4 的全大写长词（HYPERPARAMETERS/USED/EXPERIMENTS）都算；
+    "X"/"S"/"A"/"SA"/"USA"/"UB∥2" 这类裸字母/短大写/符号对不算。"""
+    if not w or len(w) < 2 or not w[0].isalpha() or not w[0].isupper():
+        return False
+    letters = sum(1 for ch in w if ch.isalpha())
+    if letters < 0.6 * len(w):
+        return False
+    rest = w[1:]
+    if rest and rest.lower() == rest:
+        return True
+    return len(w) >= 4
+
+
+def _appendix_rest_ok(rest: str) -> bool:
+    """字母附录的「字母」之后必须是 >=2 个真实标题词（首词必须真实），
+    或单个已知章节词；"X X"/"U S A"/"A UB∥2" 这类裸字母/大写 token 对、
+    "L O RA: …" 标题行（含冒号）与 "W ? Does …" 标题残片（首 token 非词）不算。"""
+    if ":" in rest:
+        return False
+    words = rest.split()
+    if not words or len(words) > 8:
+        return False
+    real = [w for w in words if _real_title_word(w)]
+    if len(real) >= 2 and _real_title_word(words[0]):
+        return True
+    if len(words) == 1 and len(words[0]) >= 3:
+        return bool(_HEADING_KEYWORD_RE.match(words[0]))
+    return False
 
 
 def _is_appendix_letter_heading(text: str) -> bool:
     """单字母 + 标题（如附录 A–H）。这类标题一律不算核心章节。"""
-    return bool(_APPENDIX_LETTER_RE.match((text or "").strip()))
+    t = (text or "").strip()
+    m = _APPENDIX_LETTER_RE.match(t)
+    if not m:
+        return False
+    rest = _collapse_letterspacing(t[m.end():].strip())
+    return _appendix_rest_ok(rest)
 
 
-def _title_case_line_ok(t: str, max_words: int = 8) -> bool:
-    """标题形态：首字符大写或中文、无句末标点、≤max_words 词、
+def _title_case_ok(t: str, max_words: int = 8, min_words: int = 1) -> bool:
+    """标题形态：首字符大写或中文、<=max_words 词、>=min_words 词、
     除短功能词外各词首字母大写（Title Case），用于排除断行残句。"""
-    if t[-1] in ".。;；,，:：!！?":
+    if not t:
         return False
     first = t[0]
     if not (first.isupper() or re.search(r"[\u4e00-\u9fff]", first)):
         return False
     words = t.split()
-    if not words or len(words) > max_words:
+    if not words or len(words) > max_words or len(words) < min_words:
         return False
     for w in words:
         wl = w.lower()
@@ -321,50 +417,82 @@ def _title_case_line_ok(t: str, max_words: int = 8) -> bool:
     return True
 
 
+def _title_case_line_ok(t: str, max_words: int = 8) -> bool:
+    """标题形态 + 句末标点规则：句号/逗号等硬终止符照旧拒绝；
+    ?!: 允许出现在多词 Title Case 标题（"3 AREN'T … ENOUGH?"），
+    小写残句（"results to the base model?"）仍因首字母小写被拒。"""
+    if not t or t[-1] in ".。;；,，":
+        return False
+    if t[-1] in "?!:！？：":
+        return _title_case_ok(t[:-1].rstrip(), max_words=max_words, min_words=2)
+    return _title_case_ok(t, max_words=max_words, min_words=1)
+
+
 def _is_heading(text: str) -> bool:
-    """判别一行是否为标题。四类来源：
+    """判别一行是否为标题。四类来源（先折叠字母间隔排版再匹配）：
 
     * markdown `#` 标题：直接信任；
-    * 编号标题（`1`/`3.2.1`）：短、不以句末标点结尾、编号后首词大写或含中文；
-      3 位以上数字 + 句点开头（如年份 "1633. He learned…"）是句子而非标题；
+    * 编号标题（`1`/`3.2.1`）：短、不以句末标点结尾（?!: 的多词标题式问句允许）、
+      编号后首词大写或含中文；3 位以上数字 + 句点开头（如年份 "1633. He learned…"）
+      是句子而非标题；小数开头的行（"0.65 Fine-Tune 0.88"）不是标题；
     * 关键词标题（Abstract/Results/…）：必须是「标题形态」——首字母大写或中文、
-      不以句末标点结尾、≤8 词、除短功能词外各词首字母大写（Title Case），
-      从而把 "results to the base model." 这类断行残句挡在标题之外；
-    * 字母标题（"A Details of Common Crawl Filtering"）：单字母 + Title Case 标题，
-      附录（A–H）由 detect_sections 标记为非核心。
+      除短功能词外各词首字母大写（Title Case），从而把 "results to the base model."
+      这类断行残句挡在标题之外；
+    * 字母标题（"A Details of Common Crawl Filtering"）：单字母 + >=2 个真实标题词
+      （或单个已知章节词）的附录标题，由 detect_sections 标记为非核心；
+      "X X"/"U S A"/"A UB∥2" 等裸字母/符号对不算。
     """
     t = text.strip()
     if not t or len(t) > 80:
         return False
-    if _HEADING_MD_RE.match(t):
+    c = _collapse_letterspacing(t)
+    if _HEADING_MD_RE.match(c):
         return True
-    numbered = bool(re.match(r"^\d", t))
-    if numbered:
-        if not _HEADING_NUMBER_RE.match(t):
+    if re.match(r"^\d", c):
+        # 编号标题
+        if not _HEADING_NUMBER_RE.match(c):
             return False
         # 年份/日期式句子开头（"1633. He learned …"）不是章节编号
-        if re.match(r"^\d{3,}\.\s", t):
+        if re.match(r"^\d{3,}\.\s", c):
             return False
-        if t[-1] in ".。;；,，:：!！?":
+        # 小数开头的行（"0.65 Fine-Tune 0.88"）不是编号标题
+        if re.match(r"^(?:0\.\d+|\d+\.\d{2,})(?![\d.])\s", c):
             return False
-        words = t.split()
+        if c[-1] in ".。;；,，:：":
+            return False
+        if c[-1] in "?!！？":
+            # 问句式编号标题：尾部 ?! 允许，但必须是多词 Title Case
+            # （小写残句 "3 results to the base model?" 仍拒）；词数上限放宽到
+            # 16 以容纳 "7.1 WHICH WEIGHT MATRICES … APPLY LORA TO?" 这类长标题
+            body = c[:-1].rstrip()
+            if len(body.split()) > 16:
+                return False
+            rest = re.sub(r"^\d+(\.\d+)*[\.\)]?\s+", "", body)
+            if not rest:
+                return False
+            first = rest.split()[0]
+            if not (first[0].isupper() or re.search(r"[\u4e00-\u9fff]", first)):
+                return False
+            return _title_case_ok(rest, max_words=16, min_words=2)
+        words = c.split()
         if len(words) > 10:
             return False
-        rest = re.sub(r"^\d+(\.\d+)*[\.\)]?\s+", "", t)
+        rest = re.sub(r"^\d+(\.\d+)*[\.\)]?\s+", "", c)
         if not rest:
             return False
         first = rest.split()[0]
         if not (first[0].isupper() or re.search(r"[\u4e00-\u9fff]", first)):
             return False
         return True
-    if _APPENDIX_LETTER_RE.match(t):
-        # 单字母 + 标题：后续必须是标题形态（"A model of…" 这类句子开头不通过）
-        m = _APPENDIX_LETTER_RE.match(t)
-        rest = t[m.end(1):].strip()
-        return _title_case_line_ok(rest)
-    if not _HEADING_KEYWORD_RE.match(t):
-        return False
-    return _title_case_line_ok(t)
+    if _HEADING_KEYWORD_RE.match(c):
+        return _title_case_line_ok(c)
+    # 字母附录：按**原始行**判定字母前缀（collapse 会把 "D HYPERPARAMETERS…"
+    # 粘成 "DHYPERPARAMETERS…"，失去字母+空格结构），余下部分折叠后检查
+    m = _APPENDIX_LETTER_RE.match(t)
+    if m:
+        rest = _collapse_letterspacing(t[m.end():].strip())
+        return _appendix_rest_ok(rest)
+    return False
 
 
 def _heading_suspicion(text: str, prev_text: str = "", next_text: str = "") -> str:
@@ -493,10 +621,11 @@ def detect_sections(blocks: list) -> list:
         if is_h:
             if cur is not None:
                 sections.append(cur)
-            cur = {"id": "", "heading": _clean_heading(b["text"]), "page": b["page"],
+            head_collapsed = _collapse_heading(b["text"])
+            cur = {"id": "", "heading": _clean_heading(head_collapsed), "page": b["page"],
                    "block_ids": [], "blocks": [], "text": "", "char_count": 0,
-                   "level": _heading_level(b["text"]),
-                   "is_core": bool(_CORE_HEADING.search(b["text"]))
+                   "level": _heading_level(head_collapsed),
+                   "is_core": bool(_CORE_HEADING.search(head_collapsed))
                    and not _is_appendix_letter_heading(_clean_heading(b["text"]))}
             continue
         if cur is None:
@@ -704,9 +833,10 @@ def _sections_from_text(text: str) -> list:
         if _is_heading(p):
             if cur:
                 sections.append(cur)
-            cur = {"id": "", "heading": _clean_heading(p), "page": 1, "block_ids": [],
-                   "text": "", "char_count": 0, "level": _heading_level(p),
-                   "is_core": bool(_CORE_HEADING.search(p))
+            head_collapsed = _collapse_heading(p)
+            cur = {"id": "", "heading": _clean_heading(head_collapsed), "page": 1, "block_ids": [],
+                   "text": "", "char_count": 0, "level": _heading_level(head_collapsed),
+                   "is_core": bool(_CORE_HEADING.search(head_collapsed))
                    and not _is_appendix_letter_heading(_clean_heading(p)), "paras": []}
             continue
         if cur is None:
@@ -760,6 +890,8 @@ def _title_line_score(text: str, indent: float, line_end: float,
     （脚注标记 †‡✝、邮箱、机构词、多人名行均视为作者行）、字母占比足够、
     无高重复词；有字号时字号优先；无字号时按居中程度打分——页面右缘由
     page_width（页内最大 x1）估计，满宽正文行不再因大左缩进而误得高分。
+    字母间隔折叠后是摘要类标题行或单词的候选（"A Bstract"→"ABSTRACT"）大幅降分，
+    不再压过真实标题。
     """
     t = (text or "").strip()
     if not t or not (6 <= len(t) <= 120):
@@ -778,6 +910,8 @@ def _title_line_score(text: str, indent: float, line_end: float,
     letters = sum(1 for ch in t if ch.isalpha() or re.search(r"[\u4e00-\u9fff]", ch))
     if letters < 0.6 * len(t):
         return None
+    collapsed = _collapse_letterspacing(t)
+    demote = bool(_HEADING_KEYWORD_RE.match(collapsed)) or len(collapsed.split()) == 1
     if not font_size:
         # 无字号信息：标题通常是 ≥2 词的短行，且同一词不反复出现（作者/单位行）
         if len(words) < 2:
@@ -786,7 +920,7 @@ def _title_line_score(text: str, indent: float, line_end: float,
             if len(w) >= 2 and sum(1 for x in words if x.lower() == w.lower()) >= 3:
                 return None
     if font_size:
-        return font_size * 1000.0 + min(len(t), 60)
+        return font_size * 1000.0 + min(len(t), 60) - (500.0 if demote else 0.0)
     if page_width is not None and line_end:
         right = page_width - line_end
         if right >= 0:
@@ -802,7 +936,10 @@ def _title_line_score(text: str, indent: float, line_end: float,
         balance = 2.0 * min(indent, right) - abs(indent - right)
     else:
         balance = float(indent)
-    return balance + min(len(t), 60)
+    score = balance + min(len(t), 60)
+    if demote:
+        score -= 500.0  # 摘要类/单词候选降到真实标题之下
+    return score
 
 
 def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
@@ -859,7 +996,8 @@ def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
     for b in blocks:
         if b.get("page", 99) > 1:
             break
-        if (b.get("text") or "").strip().lower() == "abstract":
+        # 字母间隔排版的 "A Bstract" 折叠后即 "ABSTRACT"（识别 Abstract 行）
+        if _collapse_letterspacing(b.get("text") or "").strip().lower() == "abstract":
             abstract_y = b.get("y0")
             break
     # 每页最大 x1 / 最小 x0：判断页面是否有满宽正文行（供右缘估计）
@@ -904,7 +1042,8 @@ def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
 
 
 def _title_basic_ok(t: str) -> bool:
-    """文本回退路径的标题形态过滤（与 _title_line_score 同口径的宽松版）。"""
+    """文本回退路径的标题形态过滤（与 _title_line_score 同口径的宽松版）。
+    字母间隔折叠后是摘要类标题行或单词的行（"A Bstract"→"ABSTRACT"）不作标题。"""
     if not t or not (4 <= len(t) <= 200):
         return False
     if not (t[0].isupper() or re.search(r"[\u4e00-\u9fff]", t[0])):
@@ -914,6 +1053,9 @@ def _title_basic_ok(t: str) -> bool:
     if _TITLE_BAD_RE.search(t):
         return False
     if _author_like(t):
+        return False
+    collapsed = _collapse_letterspacing(t)
+    if bool(_HEADING_KEYWORD_RE.match(collapsed)) or len(collapsed.split()) == 1:
         return False
     letters = sum(1 for ch in t if ch.isalpha() or re.search(r"[\u4e00-\u9fff]", ch))
     return letters >= 0.5 * len(t)
@@ -2044,6 +2186,103 @@ def cmd_selftest() -> None:
             "real_numbered_kept": _is_heading("3.9.4 News Article Generation"),
             "real_short_numbered_kept": _is_heading("1 Introduction"),
             "lowercase_continuation_rejected": not _is_heading("5 mM NaCl at 25 C."),
+        }
+
+        # --- 字母间隔折叠（回归 1.3.4，lora.pdf）---
+        results["letter_spacing_collapse"] = {
+            "collapse_unit": _collapse_letterspacing("R E F E R E N C E S") == "REFERENCES",
+            "collapse_abstract": _collapse_letterspacing("A Bstract") == "ABSTRACT",
+            "collapse_intro": _collapse_letterspacing("1       I NTRODUCTION") == "1 INTRODUCTION",
+            "collapse_apostrophe": _collapse_letterspacing(
+                "3    A REN ' T E XISTING S OLUTIONS G OOD E NOUGH ?") ==
+                "3 AREN'T EXISTING SOLUTIONS GOOD ENOUGH ?",
+            "collapse_curly_apostrophe": _collapse_letterspacing(
+                "3    A REN \u2019 T E XISTING S OLUTIONS G OOD E NOUGH ?") ==
+                "3 AREN'T EXISTING SOLUTIONS GOOD ENOUGH ?",
+            "collapse_cjk": _collapse_letterspacing("参 考 文 献") == "参考文献",
+            "collapse_plain_untouched": _collapse_letterspacing(
+                "Attention Is All You Need") == "Attention Is All You Need",
+            "collapse_no_glue_into_word": _collapse_letterspacing(
+                "APPLYING L O RA TO T RANSFORMER") == "APPLYING LORA TO TRANSFORMER",
+            "spaced_abstract_heading": _is_heading("A Bstract"),
+            "spaced_intro_heading": _is_heading("1       I NTRODUCTION"),
+            "spaced_related_heading": _is_heading("R Elated W Orks"),
+            "spaced_appendix_d_heading": _is_heading("D     H YPERPARAMETERS U SED IN E XPERIMENTS"),
+            "spaced_appendix_b_heading": _is_heading(
+                "B           I NFERENCE L ATENCY I NTRODUCED BY A DAPTER L AYERS"),
+            "title_line_not_appendix_heading": not _is_heading(
+                "L O RA: L OW-R ANK A DAPTATION OF L ARGE L AN -"),
+            "heading_fragment_not_appendix": not _is_heading(
+                "W ? Does \u2206W highly correlate with W ? How large is \u2206W comparing to W ?"),
+            "question_long_heading": _is_heading(
+                "7.1    W HICH W EIGHT M ATRICES IN T RANSFORMER S HOULD W E A PPLY L O RA TO ?"),
+        }
+        ls_blocks = [
+            {"id": "L1", "page": 1, "x0": 0, "y0": 0, "y1": 12,
+             "text": "A Bstract", "x1": 40},
+            {"id": "L2", "page": 1, "x0": 0, "y0": 12, "y1": 24,
+             "text": "Abstract body text.", "x1": 60},
+            {"id": "L3", "page": 1, "x0": 0, "y0": 24, "y1": 36,
+             "text": "1       I NTRODUCTION", "x1": 44},
+            {"id": "L4", "page": 1, "x0": 0, "y0": 36, "y1": 48,
+             "text": "Intro body text.", "x1": 60},
+        ]
+        _ls_secs, _ls_unc = detect_sections(ls_blocks)
+        results["letter_spacing_core"] = {
+            "headings": [s["heading"] for s in _ls_secs],
+            "abstract_core": next(
+                (s.get("is_core") for s in _ls_secs if s["heading"] == "ABSTRACT"), None),
+            "intro_core": next(
+                (s.get("is_core") for s in _ls_secs if s["heading"] == "1 INTRODUCTION"), None),
+        }
+
+        # --- 问句式编号标题："3 AREN'T … ENOUGH?" 是标题；句号/小写残句仍拒（回归 1.3.4）---
+        results["question_heading"] = {
+            "aren_t_heading": _is_heading(
+                "3    A REN ' T E XISTING S OLUTIONS G OOD E NOUGH ?"),
+            "question_title_case_heading": _is_heading("3 AREN'T LOW RANK ADAPTATIONS ENOUGH?"),
+            "period_sentence_rejected": not _is_heading("3 results to the base model."),
+            "question_lowercase_rejected": not _is_heading("3 results to the base model?"),
+        }
+
+        # --- 小数开头的行不是标题（回归 1.3.4）---
+        results["decimal_heading_guard"] = {
+            "decimal_score_rejected": not _is_heading("0.65 Fine-Tune 0.88"),
+            "decimal_score2_rejected": not _is_heading("0.55 LoRA 0.84"),
+            "decimal_multi_fraction_rejected": not _is_heading("2.35 Some Heading"),
+            "subsection_numbered_kept": _is_heading("4.1 LOW-RANK-PARAMETRIZED UPDATE MATRICES"),
+            "subsection_5_5_kept": _is_heading("5.5 SCALING UP TO GPT-3 175B"),
+        }
+
+        # --- 字母附录严格尾随词（回归 1.3.4）---
+        results["appendix_strict_rest"] = {
+            "xx_rejected": not _is_heading("X X"),
+            "usa_rejected": not _is_heading("U         S            A    U   S  A             U      S  A"),
+            "aub_rejected": not _is_heading("A UB∥2"),
+            "appendix_d_spaced_kept": _is_heading("D     H YPERPARAMETERS U SED IN E XPERIMENTS"),
+            "appendix_a_kept": _is_heading("A        Details of Common Crawl Filtering"),
+            "appendix_h_kept": _is_heading("H     Results on All Tasks for All Model Sizes"),
+            "sentence_a_rejected": not _is_heading("A possession of the heart."),
+            "sentence_a_lower_rejected": not _is_heading("A model of reading order"),
+        }
+
+        # --- 标题候选：字母间隔 "A Bstract" 不再压过真实标题（回归 1.3.4）---
+        ttl2_blocks = [
+            {"id": "Q1", "page": 1, "x0": 60, "y0": 0, "y1": 12,
+             "text": "L O RA: L OW-R ANK A DAPTATION OF L ARGE L AN -", "x1": 110},
+            {"id": "Q2", "page": 1, "x0": 84, "y0": 24, "y1": 36,
+             "text": "A Bstract", "x1": 96},
+            {"id": "Q3", "page": 1, "x0": 50, "y0": 36, "y1": 48,
+             "text": "An important paradigm of natural language processing consists of large-scale pre-",
+             "x1": 130},
+        ]
+        ttl2_cands = _title_candidates_blocks(ttl2_blocks)
+        results["title_spaced_abstract_exclusion"] = {
+            "title": ttl2_cands[0]["text"] if ttl2_cands else "",
+            "abstract_line_not_title": all("Bstract" not in c["text"] for c in ttl2_cands[:2]),
+            "basic_ok_excludes_abstract": not _title_basic_ok("A Bstract"),
+            "basic_ok_accepts_real_title": _title_basic_ok(
+                "L O RA: L OW-R ANK A DAPTATION OF L ARGE L AN -"),
         }
 
         # --- heading_uncertainty 收窄：表格行/箭头行/全大写行不刷屏（回归 1.3.3）---

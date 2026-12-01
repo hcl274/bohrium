@@ -1401,8 +1401,8 @@ def main():
     result["runtime"]["elapsed_seconds"] = round(float(previous_elapsed) + time.time() - t0, 1)
     result["runtime"]["finalize_seconds"] = round(time.time() - t0, 1)
     result["runtime"]["script_versions"] = {
-        "_common": "1.10.2", "parse_pdf": "1.10.2", "build_deck": "1.1",
-        "render_preview": "1.1", "finalize": "1.10.2",
+        "_common": "1.10.3", "parse_pdf": "1.10.3", "build_deck": "1.1",
+        "render_preview": "1.1", "finalize": "1.10.3",
     }
 
     C.write_result(result)

@@ -55,6 +55,8 @@ _NUM_TOKEN_RE = re.compile(
     r"|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
 )
 # 量级词：175 billion -> 1750 亿 这类合法改写，数值按 ×10^k 缩放后视为保留
+# （v1.3.4 起实际判定走 _has_scale_word_after：中文量级词允许黏连"亿参数"，
+#  且缩放要求译文候选同样带同类显式量级；本正则保留供向后兼容引用。）
 _MAG_AFTER_RE = re.compile(
     r"^\s*(?:billions?|trillions?|millions?|thousands?|hundreds?|"
     r"亿|万|兆|千|百|十)\b",
@@ -132,6 +134,33 @@ def _num_tokens_with_pos(text: str) -> list:
     return [(m.group(0), m.end()) for m in _NUM_TOKEN_RE.finditer(text or "")]
 
 
+def _num_tokens_with_ctx(text: str) -> list:
+    """Number tokens plus their right-side context (value, after_text).
+
+    after_text = 数字后的原文，供量级改写核验判断该数字是否同样携带
+    显式量级（单位后缀字母 B/K/M/G 或量级词 billion/亿…），
+    防止 "110M" 经 ×10^-2 缩放宽到裸数字 "1.1"（SQuAD 1.1 的版本号）。
+    """
+    return [(m.group(0), (text or "")[m.end():]) for m in _NUM_TOKEN_RE.finditer(text or "")]
+
+
+_SCALE_WORD_CJK = ("亿", "万", "兆", "千", "百", "十")
+
+
+def _has_scale_word_after(after: str) -> bool:
+    """数字右侧是否紧跟量级词（billion/trillion/… 或 亿/万/兆/千/百/十）。
+
+    英文量级词要求词边界；中文量级词允许直接黏连（"1750 亿参数" 的 亿）。
+    """
+    a = (after or "").lstrip()
+    for w in _SCALE_WORD_CJK:
+        if a.startswith(w):
+            return True
+    return bool(re.match(
+        r"^\s*(billions?|trillions?|millions?|thousands?|hundreds?)\b",
+        after or "", re.IGNORECASE))
+
+
 def _norm_num_text(text: str) -> str:
     """Remove thousands separators so 1,234 / 56, 355 == 1234 / 56355.
 
@@ -151,18 +180,35 @@ def _num_token_set(text: str) -> set:
     return {_norm_num_text(m.group(0)) for m in _NUM_TOKEN_RE.finditer(norm)}
 
 
-def _scaled_in(value: str, zh_num_set: set) -> bool:
-    """value ×10^k（k=±1..3）是否出现在译文数字集合（量级词改写容忍）。"""
+def _scaled_in(value: str, zh_ctx: list, kind: str) -> bool:
+    """value ×10^k（k=±1..3）是否在译文数字集合中（量级词改写容忍）。
+
+    v1.3.4 起收紧：缩放只在「译文候选数字与原文数字携带同类显式量级」时成立——
+      kind == "unit"：原文数字紧贴单位后缀字母（110M 的 M），候选也必须紧贴
+                      B/K/M/G 后缀（110M ↔ 0.11B 合法；110M ↔ 1.1 裸数字不合法，
+                      不再被 "SQuAD 1.1" 的版本号 1.1 放行）；
+      kind == "word"：原文数字后带量级词（175 billion），候选也必须后带量级词
+                      （175 billion ↔ 1750 亿 合法）；
+    裸数字之间不做任何缩放（只按精确相等比较），避免 1000→1 之类改数被漏报。
+    """
     try:
         v = Decimal(value)
     except InvalidOperation:
         return False
     for k in (1, 2, 3, -1, -2, -3):
         try:
-            if any(_num_equal(str(v.scaleb(k)), w) for w in zh_num_set):
-                return True
+            scaled = str(v.scaleb(k))
         except Exception:  # noqa: BLE001
             continue
+        for w, after in zh_ctx:
+            if not _num_equal(scaled, w):
+                continue
+            if kind == "unit":
+                if after[:1] in "BKMG":
+                    return True
+            elif kind == "word":
+                if _has_scale_word_after(after):
+                    return True
     return False
 
 
@@ -339,8 +385,11 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
     # S4 数字（千分位归一化后按整词 token 比对：Decimal 数值相等才算保留；
     # 不再做任意子串包含，水印 "2106" 含 "10" 不会掩盖 10,000→9,000 的改数，
     # 175B→176B 这类紧凑数字也能被捕获，28.5↔28.4 照常捕获；
-    # 单位等价换算的数值差由 S5b 记录，量级词改写（175 billion→1750 亿）不误报）
+    # 单位等价换算的数值差由 S5b 记录，量级词改写（175 billion→1750 亿）不误报；
+    # v1.3.4：×10^k 缩放要求译文候选同样携带同类显式量级（单位后缀/量级词），
+    # 单位后缀数字不得经缩放匹配裸数字（110M→120M 不再被 "SQuAD 1.1" 放行））
     zh_num_set = _num_token_set(zh)
+    zh_num_ctx = _num_tokens_with_ctx(zh)
     missing_nums = []
     for tok, end in _num_tokens_with_pos(src):
         tn = _norm_num_text(tok)
@@ -348,10 +397,12 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
             continue
         if any(_num_equal(tn, w) for w in zh_num_set):
             continue
-        mag_after = bool(_MAG_AFTER_RE.match(src[end:]))
+        mag_after = bool(_has_scale_word_after(src[end:]))
         mag_attached = end < len(src) and src[end] in "BKMG"
-        if (mag_after or mag_attached) and _scaled_in(tn, zh_num_set):
-            continue
+        if mag_after or mag_attached:
+            kind = "unit" if mag_attached else "word"
+            if _scaled_in(tn, zh_num_ctx, kind):
+                continue
         missing_nums.append(tok)
     if missing_nums:
         failures.append(f"numbers_missing={missing_nums[:5]}")

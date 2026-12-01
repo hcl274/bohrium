@@ -1,7 +1,7 @@
 ---
 name: latex-writing-compilation
 description: 把稿件（Markdown/纯文本/章节稿/PDF）与模板（.cls/.sty）整理成可编译、可维护的 LaTeX 源码，交付 .tex + .bib + BUILD.md + diff/change log + 可复核日志与构建收据；支持单命令 run、全工程 lint、真实编译、日志根因定位（file:line + 宏包映射 + 级联假设）、安全 repair、verify/rollback、fact guard、evidence/sources 映射、句级引用审计（cites）、PDF 页面渲染预览与目检记录（preview/visual_check）、模板文件改动告警、同源码树重复构建字节一致性弱证据、源码/PDF 新鲜度校验。无编译器时诚实声明 unverified；finalize 的 status 由「契约必填字段 + 编译/lint + 源码新鲜度」共同决定，自动播种的题目台账不单独否决交付。当任务涉及 LaTeX 写作、编译、公式、表格、交叉引用、模板适配、编译报错、缺宏包/字体/子文件时使用。触发词：LaTeX、tex、编译、公式、表格、交叉引用、pdflatex、xelatex、模板、compile。
-version: 1.7.3
+version: 1.7.4
 license: MIT
 ---
 
@@ -32,7 +32,7 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 
 ## Workflow
 
-1. `python3 /skills/weekly-skill/scripts/latex.py prep` — 发现稿件/模板/`.bib`/已有 `.tex`，整树复制到 `work/src`（可编辑）+ `work/orig`（输入快照，永不改），读稿件内容写 `project.json`。稿件支持 `.md/.txt/.docx`（docx 解包）与 `.pdf`（pdftotext 抽取）；`task.md`/`case.json` 是任务元数据、绝不混入稿件。同时从 `case.json`/`task.md` 抽取受众、文体、格式、模板等约束写入 `project.constraints`，并把题面动作要求播种到 `work/tasks.json`。
+1. `python3 /skills/weekly-skill/scripts/latex.py prep` — 发现稿件/模板/`.bib`/已有 `.tex`，整树复制到 `work/src`（可编辑）+ `work/orig`（输入快照，永不改），读稿件内容写 `project.json`。稿件支持 `.md/.txt/.docx`（docx 解包）与 `.pdf`（pdftotext 抽取）；`task.md`/`case.json` 是任务元数据、绝不混入稿件。同时从 `case.json`/`task.md` 抽取受众、文体、格式、模板等约束写入 `project.constraints`，并把题面动作要求播种到 `work/tasks.json`。**重跑保护**：`work/src` 已存在且与 input 不一致（或含 changes.diff，可能有人工修复）时，prep 不再重新拷贝 input 覆盖它，而是在 `result.degradations` 如实记警告（where=`prep.src_preserved`）并继续构建；src 只在不存在/为空时从 input 重建，`work/orig` 基线快照仍每次按当前 input 重建。
 2. **题目台账（可选审计）**：`prep` 会把题面动作播种到 `work/tasks.json`，状态为 `noted`。Agent 可在完成一项后填写 `target`、`action`、`evidence`、`status=done`；明确未完成用 `pending_human` 并写原因（此时 finalize 不会静默给 ok）。自动播种项不会因未手工回填而单独把已编译、契约完整的交付降级；它只作为审阅索引，不是编译成功的替代证据。
 3. `python3 /skills/weekly-skill/scripts/latex.py scaffold` — Markdown/文本/PDF 文本 → 可编译 `src/main.tex` 骨架（已有可编译根文件则跳过、不覆盖；只有章节片段时生成根文件并 `\input` 组装）；加载提供的 `.sty`/`.cls`、保留原生 `.bib` 和 `.bst` 样式，长表格用 `tabularx`，中文加载 `xeCJK`，不虚构 `Untitled`/`Author`；保留公式、cite/ref/资源命令（含带下划线键），并支持 Markdown 标题、列表、代码块、表格、链接/图片和 `[@key]` 引用。
 4. `python3 /skills/weekly-skill/scripts/latex.py lint` — 无编译器静态检查：递归 `\input/\include` 全工程；先剔除注释与 verbatim，再查花括号/数学定界符/环境配对、重复 label、未定义 ref/cite（支持 `\eqref/\pageref/\cref` 与常见 cite 变体、多键）。

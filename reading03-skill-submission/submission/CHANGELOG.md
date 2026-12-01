@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 1.3.4
+
+- 标题提取修复（finalize.py）：`_title_run_span` 不再把候选 run 硬截断为前 15 词（截断后验收被拒、落到后文误取 "Bidirectional Encoder Representations from"）；改为完整返回 run 后先做「行内作者簇裁剪」——当 run 与作者/机构/邮箱合并在同一行且 tail 带作者标记/邮箱/花括号时，在 run 内第一个机构关键词（Google/Microsoft/University 等）之前的连续人名簇处裁出标题前缀，用原始 token 重建（保留 "BERT:" 冒号等原文标点）；前缀须 ≥4 词、不以功能词结尾且含非人名锚点，否则宁可整 run 保留也不误裁；`_title_run_accepted` 追加邮箱/花括号尾随的合并行验收。bert.pdf（bbox 回退路径）`document.title` = "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"，作者名单无标记分隔无法可靠切分时 authors 置空并在 `document.notes` 说明。
+- 量级缩放收紧（verify.py）：×10^k 缩放只在「译文候选数字与原文数字携带同类显式量级」时成立——单位后缀数字（110M 的 M）只能匹配译文里同样紧贴 B/K/M/G 后缀的候选（110M↔0.11B 合法），量级词（175 billion）只能匹配译文里同样后带量级词的候选（175 billion↔1750 亿 合法，中文量级词允许黏连"亿参数"）；单位后缀数字不再经缩放匹配裸数字，110M→120M 不再被 "SQuAD 1.1" 的版本号 1.1 放行。新增 selftest 夹具：110M→120M（含 SQuAD 1.1）必须捕获；5 mg↔0.005 g、175 billion↔1750 亿、110M↔0.11B 合法改写不误报。
+- bbox 回退防串栏（prepare.py）：pdftotext -bbox 同一 y 桶内的词先按 x 间隙分行再成块。双栏文档（跨页检测出栏间沟槽）内：① 页边水印词（arXiv 竖排 "2019"/"24"/"[cs.CL]"，x1≤10% 页宽）剔除；② 跨沟槽的水平间隙按「两侧最大间隙的 1.25 倍」判定拆行（作者名单等通栏行两侧都有相当的大间隙、不拆），且左词恰止于本页左栏边缘、右词恰始于右栏边缘（±1.5pt）时必拆（"…can only be|the corpus…" 类混行）；③ 段落合并追加按 x 区间重叠（容差 6pt）的门槛（仅在检测到沟槽的文档启用），被居中规则误归 col 0 的右栏短行不再并入左栏段落。修复 bert.pdf 的 "2019 tion model called BERT…"、"Abstract There are two…" 等左右栏同行混排；单栏文档（LoRA、注意力论文，无沟槽）路径不变，段结构保持 1.3.3 一致（lora 1012 段、attention 458 段）。
+- 版本 1.3.3 → 1.3.4（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.3
 
 - S4 数字核验改为整词匹配（verify.py）：数字 token 按千分位分组归一化（10,000↔10000）后做**整词**比对，不再做任意子串包含。修复两类漏报：arXiv 水印 "2106" 含 "10" 导致 10,000×→9,000× 漏报、175B→176B 因 `\b` 边界不被当作数字 token 而漏报；28.5↔28.4 等小数改动、10,000↔10000 写法差异不误报。新增 selftest 负例（水印 2106 + 10,000→9,000、175B→176B、28.5→28.4 必须捕获）+ 正例对照（数字全保留时水印 2106 不误报）。

@@ -1,16 +1,16 @@
 {
   "skill": "scientific-pdf-evidence-extractor",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "purpose": "方法边界与失效模式的机器可读特征记录：覆盖范围、已验证的正例/负例、已知降级与证据工件。用于评审复核，不包含平台正式案例、答案或得分。",
   "envelope": [
     {
       "axis": "pages",
-      "covered": "2 页合成双栏样张（benchmark）、2 页合成双栏样张（selftest）、真实论文 attention.pdf（arXiv:1706.03762v7，15 页单栏 + 首页旋转侧轨，端到端回归）",
+      "covered": "2 页合成双栏样张（benchmark）、2 页合成双栏样张（selftest）、真实论文 attention.pdf（arXiv:1706.03762v7，15 页单栏 + 首页旋转侧轨）、resnet.pdf（arXiv:1512.03385v1，12 页）、gpt3.pdf（arXiv:2005.14165，75 页含附录 A–H，端到端回归）",
       "outside": "未验证：超长文档（>100 页）与竖排（东亚竖排）版面"
     },
     {
       "axis": "layout",
-      "covered": "单栏、双栏（gutter 投影法）、跨栏标题/摘要/通栏表格、栏内表格、居中作者/日期元数据、跨栏续表（2a/2b 与 continued/续 题注分组）、arXiv 旋转元数据侧轨（side_rail 分离）",
+      "covered": "单栏、双栏（gutter 投影法）、跨栏标题/摘要/通栏表格、栏内表格、居中作者/日期元数据、跨栏续表（2a/2b 与 continued/续 题注分组）、arXiv 旋转元数据侧轨（side_rail 分离）、字母编号附录标题（A–H，字号抬升 + TOC 页码伴随块排除目录同名行）",
       "outside": "三栏以上只按单一 gutter 处理；正文绕图、边注与水印未做专门过滤；复杂嵌套表头、图片型表格需渲染复核"
     },
     {
@@ -25,12 +25,12 @@
     },
     {
       "axis": "table",
-      "covered": "最完整行模板 + 最近列心分配的网格重建（上限 24 列）：真实论文 Table 1/2/3/4（含 13 列 Model Variations 表）与合成 2 列数值表均重建为等长行列网格；宽标签单元格整格保留并标注 span；跨栏 run 混入邻栏图注/图内标签时按图注侧拆分并重建对侧网格（resnet.pdf 恢复 Table 3/7/8）；题注行与题注续行词不进入 run；同名题注去重（保留行数最多网格）；无题注表格要求真实网格（≥3 行、句末标点占比 ≤20%）",
+      "covered": "最完整行模板 + 最近列心分配的网格重建（上限 24 列）：真实论文 Table 1/2/3/4（含 13 列 Model Variations 表）与合成 2 列数值表均重建为等长行列网格；宽标签单元格整格保留并标注 span；跨栏 run 混入邻栏图注/图内标签时按图注侧拆分并重建对侧网格（resnet.pdf 恢复 Table 3/7/8）；题注行与题注续行词不进入 run；同名题注去重（保留行数最多网格）；无题注表格要求真实网格（≥3 行、句末标点占比 ≤20%）；字母编号题注（Table C.1 等）识别并就近挂接；未被认领的题注经“首单元格短行 run”救援重建网格（Table 6.2 长词表整格保留）",
       "outside": "模板行本身读起来像正文时退回词心聚类；跨行/跨列合并的复杂表头需渲染复核（spans 为几何推断，confidence 相应下调）"
     },
     {
       "axis": "figure",
-      "covered": "表格边框墨迹不再报成无题注图（与表格 bbox 重叠 ≥70% 的 render-ink 组件丢弃）；同一图注上方 150pt 内的多个墨迹片段共用同一题注；正文交叉引用句（\"Fig. 3). When ...\"、\"Fig. 6 (middle) shows ...\"、\"Fig. 4. First, ...\"）不再判为题注；图注上方短坐标轴/图例标签归入 figure_label 页边侧车",
+      "covered": "表格边框墨迹不再报成无题注图（与表格 bbox 重叠 ≥70% 的 render-ink 组件丢弃）；同一图注上方 150pt 内的多个墨迹片段共用同一题注；正文交叉引用句（\"Fig. 3). When ...\"、\"Fig. 6 (middle) shows ...\"、\"Fig. 4. First, ...\"、\"Table 2.1 shows ...\"、\"Figure 1.2 illustrates ...\"）不再判为题注；字母编号图注（Figure G.20 等）识别，无墨迹时输出 bbox=null、kind=caption-only 的题注条目，不虚构图像区域；图注上方短坐标轴/图例标签归入 figure_label 页边侧车",
       "outside": "细线矢量图（如纯折线图）在 72dpi 渲染下可能无墨迹组件，仅保留 caption-only 记录（bbox=null）；图片型图与复杂示意图的精确边界需渲染复核"
     }
   ],
@@ -123,6 +123,14 @@
       "reference_value": "标题/8 作者/完整摘要/23+1 章节/4 表网格（含 13 列 Table 3）/7 公式（3 条带编号，无编号的 PE 公式如实不编号）/40 参考文献",
       "score": 1.0,
       "note": "本地对 attention.pdf（arXiv:1706.03762v7）的端到端复跑结果；v7 渲染未打印公式 (4)(5) 编号，按无编号公式记录。数字为本地复现测量，不是平台正式成绩。"
+    },
+    {
+      "target": "real_paper_gpt3",
+      "metric": "e2e_status",
+      "actual_value": "31/31 作者（487 字符）、附录章节 A–H 共 8 个、伪标题 0、22 表（Table 6.2/C.1/D.1/E.1/E.2/H.1 题注全部挂接）、97 图（15 墨迹区 + 82 caption-only，含 64 个字母编号图注）",
+      "reference_value": "31 位作者；附录 A–H 章节；6 张表题注恢复；附录文本框图不得虚构图像区域",
+      "score": 1.0,
+      "note": "本地对 gpt3.pdf（arXiv:2005.14165）的 parse-only 复跑结果；数字为本地复现测量，不是平台正式成绩。"
     }
   ],
   "evidence_artifacts": [

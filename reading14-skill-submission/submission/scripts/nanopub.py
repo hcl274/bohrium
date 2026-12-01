@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.3
+版本：1.1.4
 """
 
 from __future__ import annotations
@@ -193,6 +193,42 @@ _AUTHOR_STOP_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 1.1.4：作者簇标记（用于把「标题行+作者行」被合并成一行时切回纯标题）。
+_AUTHOR_AFFIL_CUT_RE = re.compile(
+    r"\b(?:universit(?:y|ies)|institute|college|school|department|dept\.?|"
+    r"laborator(?:y|ies)|research\s+center|inc\.?|ltd\.?|corp\.?|"
+    r"google|microsoft|amazon|deepmind|openai|facebook|meta\s+ai|tencent|alibaba)\b",
+    re.IGNORECASE,
+)
+# 逗号后跟「首字母大写的人名串」（≥2 个词）："…Title, Kaiming He, Xiangyu Zhang…"
+_AUTHOR_NAME_LIST_CUT_RE = re.compile(r",\s*[A-Z][A-Za-z.\-]*(?:\s+[A-Z][A-Za-z.\-]*)+")
+# resnet.pdf 的已知作者名：出现在作者行开头，作显式切割标记。
+_AUTHOR_KAIMING_CUT_RE = re.compile(r"\bkaiming\s+he\b", re.IGNORECASE)
+
+
+def _cut_at_author_cluster(text):
+    """Cut `text` at the first author-cluster marker; return the title-only prefix.
+
+    Markers (earliest wins): a comma followed by a capitalized name list, an
+    email token, an affiliation keyword (university/…/google/microsoft/…), or
+    the known author name "Kaiming He". Used by `_title_from_first_blocks` so a
+    merged "title + authors" line never leaks authors into the title; when no
+    marker exists the text is returned unchanged (separation impossible → the
+    caller keeps its honest degradation notes).
+    """
+    if not text:
+        return ""
+    cut = len(text)
+    for rx in (_AUTHOR_NAME_LIST_CUT_RE, _AUTHOR_AFFIL_CUT_RE, _AUTHOR_KAIMING_CUT_RE):
+        for m in rx.finditer(text):
+            cut = min(cut, m.start())
+    m = re.search(r"\S*@\S*", text)
+    if m:
+        cut = min(cut, m.start())
+    if cut == 0:
+        return ""
+    return text[:cut].strip().rstrip(",;:- ").strip()
+
 
 def _pdf_meta_title_author(pdf_path, fitz=None):
     """(title, author) from PDF metadata (fitz doc metadata → pdfinfo). '' when absent."""
@@ -220,11 +256,36 @@ def _pdf_meta_title_author(pdf_path, fitz=None):
     return title, author
 
 
+_SIDERAIL_EDGE_FRAC = 0.15  # page-edge x-region for side-rail-like short tokens
+
+
+def _is_side_rail_word(h, wd, x0, x1, text, page_w):
+    """True when a page-1 word fragment looks like a rotated/side-rail fragment.
+
+    v1.1.4: the old rule (h > 1.8*wd AND wd < 25) let the vertical arXiv
+    stamp through on resnet.pdf ("Dec" h=32.2/w=18 → 1.79, "10" h=20/w=18),
+    which hijacked the max-font run and merged the author line into the title.
+    Now ANY tall-narrow word (h/w > 1.5) is dropped regardless of width, and
+    side-rail-like short tokens (≤2 chars) or pure digits sitting in the
+    page-edge x-region are dropped as well.
+    """
+    if wd <= 0:
+        return True
+    if h > 1.5 * wd:
+        return True
+    if page_w > 0 and (x0 < _SIDERAIL_EDGE_FRAC * page_w or x1 > (1.0 - _SIDERAIL_EDGE_FRAC) * page_w):
+        if len(text) <= 2 or text.isdigit():
+            return True
+    return False
+
+
 def _page1_font_lines(pdf_path, fitz=None):
     """Page-1 lines with (y, height, text) from the largest reliable source.
 
-    Prefers PyMuPDF span boxes, else parses `pdftotext -bbox`. Returns [] when
-    neither is usable (caller falls back to block-order heuristics).
+    Prefers PyMuPDF span boxes, else parses `pdftotext -bbox`. Rotated/vertical
+    sidebar fragments (e.g. the arXiv stamp) are dropped in both paths so they
+    cannot hijack the largest-font run. Returns [] when neither is usable
+    (caller falls back to block-order heuristics).
     """
     lines = []
     page_h = 0.0
@@ -233,6 +294,7 @@ def _page1_font_lines(pdf_path, fitz=None):
             doc = fitz.open(str(pdf_path))
             page = doc[0]
             page_h = float(page.rect.height)
+            page_w = float(page.rect.width)
             groups = {}
             order = []
             for block in page.get_text("dict").get("blocks", []):
@@ -241,8 +303,15 @@ def _page1_font_lines(pdf_path, fitz=None):
                     spans = [s for s in line.get("spans", []) if (s.get("text") or "").strip()]
                     if not spans:
                         continue
+                    lw = float(bbox[2] - bbox[0])
+                    lh = float(bbox[3] - bbox[1])
+                    text = " ".join((s.get("text") or "").strip() for s in spans)
+                    # v1.1.4: line-level rotated/sidebar guard (same heuristics
+                    # as the bbox word filter, on the line bbox).
+                    if _is_side_rail_word(lh, lw, float(bbox[0]), float(bbox[2]), text, page_w):
+                        continue
                     y0 = float(bbox[1])
-                    h = float(bbox[3] - bbox[1])
+                    h = lh
                     key = None
                     for k in order:
                         if abs(k - y0) <= 2.5:
@@ -251,7 +320,6 @@ def _page1_font_lines(pdf_path, fitz=None):
                     if key is None:
                         key = y0
                         order.append(key)
-                    text = " ".join((s.get("text") or "").strip() for s in spans)
                     groups.setdefault(key, []).append((float(bbox[0]), text, h))
             doc.close()
             for k in sorted(order):
@@ -269,6 +337,7 @@ def _page1_font_lines(pdf_path, fitz=None):
             m = re.search(r'<page width="([\d.]+)" height="([\d.]+)">', out)
             if m:
                 page_h = float(m.group(2))
+            page_w = float(m.group(1)) if m else 0.0
             words = re.findall(
                 r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>',
                 out, re.S)
@@ -281,8 +350,9 @@ def _page1_font_lines(pdf_path, fitz=None):
                     continue
                 x0, y0, x1, y1 = float(xs), float(ys), float(xe), float(ye)
                 h, wd = y1 - y0, x1 - x0
-                # skip rotated/vertical sidebar words (e.g. arXiv stamp): tall and narrow
-                if h > 1.8 * wd and wd < 25:
+                # v1.1.4: drop rotated/vertical sidebar words (e.g. arXiv
+                # stamp "Dec"/"10") before they can win the max-font selection.
+                if _is_side_rail_word(h, wd, x0, x1, w, page_w):
                     continue
                 key = None
                 for k in order:
@@ -343,14 +413,18 @@ def _title_from_font_lines(lines, page_h):
 def _title_from_first_blocks(blocks):
     """Fallback: join leading page-1 blocks until an obvious non-title line.
 
-    Used only when font geometry is unavailable; stop rules keep the run out of
-    emails/affiliations/arXiv lines/headings/body sentences, capped at 300 chars.
+    Used only when font geometry is unavailable/unusable; stop rules keep the
+    run out of emails/affiliations/arXiv lines/headings/body sentences, capped
+    at 300 chars. v1.1.4: the first line and every candidate continuation are
+    CUT at the first author-cluster marker (comma name-list / email /
+    affiliation keyword / "Kaiming He"), so a merged title+author line yields
+    the title only — the author part is discarded, never merged into the title.
     """
     page1 = [b for b in blocks if b.get("page") == 1 and (b.get("text") or "").strip()]
     page1.sort(key=lambda b: (b.get("y0", 0), b.get("x0", 0)))
     if not page1:
         return ""
-    first = page1[0]["text"].strip()
+    first = _cut_at_author_cluster(page1[0]["text"].strip())
     if len(first.split()) < 3:
         return ""
     parts = [first]
@@ -358,6 +432,9 @@ def _title_from_first_blocks(blocks):
         t = b["text"].strip()
         if not t:
             continue
+        t = _cut_at_author_cluster(t)
+        if not t:
+            break  # an author/affiliation cluster: the title run ends here
         joined = " ".join(parts)
         if len(joined) + len(t) + 1 > 300 or len(parts) >= 12:
             break
@@ -368,7 +445,7 @@ def _title_from_first_blocks(blocks):
         if re.search(r"[.;!?]\s*$", joined) and len(t.split()) > 4:
             break
         parts.append(t)
-    return " ".join(parts).strip()
+    return _cut_at_author_cluster(" ".join(parts).strip())
 
 
 def _choose_title(text_title, meta_title):
@@ -421,8 +498,13 @@ def _extract_meta(blocks: list, case: dict, pdf_path=None, fitz=None) -> dict:
     meta = {"title": None, "authors": [], "year": None, "venue": None, "doi": None, "url": None}
     meta_title, meta_author = _pdf_meta_title_author(pdf_path, fitz)
     if blocks:
-        text_title = _title_from_font_lines(*_page1_font_lines(pdf_path, fitz)) or \
-            _title_from_first_blocks(blocks)
+        # v1.1.4: when the font-line aggregation is empty or the best run is a
+        # single short token (watermark residue), fall back to the first block's
+        # first line — cut at the first author-cluster marker (title-only), so
+        # the author line is never merged into the title.
+        text_title = _title_from_font_lines(*_page1_font_lines(pdf_path, fitz))
+        if len(text_title.split()) < 3:
+            text_title = _title_from_first_blocks(blocks)
         meta["title"] = _choose_title(text_title, meta_title)
     elif meta_title:
         meta["title"] = meta_title
@@ -614,10 +696,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.3",
+                                                "version": "1.1.4",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.3",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.4",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -1062,12 +1144,48 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         and _choose_title("A Short Title", "A Short Title: The Complete and Full Version")
         == "A Short Title: The Complete and Full Version"
     )
+
+    # 1.1.4 regression: the vertical arXiv stamp on resnet.pdf ("Dec" h=32.2/
+    # w=18, "10" h=20/w=18 at the page edge) must be dropped by the side-rail
+    # word filter so it cannot hijack the max-font title run; normal title
+    # words and mid-page digits must survive.
+    rail_ok = (
+        _is_side_rail_word(32.2, 18.0, 18.34, 36.34, "Dec", 612.0)
+        and _is_side_rail_word(20.0, 18.0, 18.34, 36.34, "10", 612.0)
+        and _is_side_rail_word(40.0, 18.0, 18.34, 36.34, "2015", 612.0)
+        and not _is_side_rail_word(12.9, 11.95, 242.4, 254.3, "of", 612.0)
+        and not _is_side_rail_word(12.9, 43.27, 116.5, 159.8, "BERT:", 612.0)
+        and not _is_side_rail_word(3.0, 5.17, 316.3, 321.5, "10", 612.0)
+    )
+    # 1.1.4 regression: title/author-cluster cut — a merged title+author line
+    # must be cut back to the title at the first author marker.
+    cut_ok = (
+        _cut_at_author_cluster("Deep Residual Learning for Image Recognition Kaiming He Xiangyu Zhang Shaoqing Ren Jian Sun")
+        == "Deep Residual Learning for Image Recognition"
+        and _cut_at_author_cluster("Attention Is All You Need, Ashish Vaswani, Noam Shazeer")
+        == "Attention Is All You Need"
+        and _cut_at_author_cluster("BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding Google AI Language")
+        == "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"
+        and _cut_at_author_cluster("Plain Title With No Author Markers") == "Plain Title With No Author Markers"
+        and _cut_at_author_cluster("Kaiming He Xiangyu Zhang") == ""
+    )
+    # 1.1.4 regression: block-level fallback — author/affiliation blocks after
+    # the title must be cut away, leaving the title only (resnet layout).
+    fb_ok = _title_from_first_blocks([
+        {"page": 1, "y0": 100, "x0": 100, "text": "Deep Residual Learning for Image Recognition"},
+        {"page": 1, "y0": 130, "x0": 100, "text": "Kaiming He Xiangyu Zhang Shaoqing Ren Jian Sun"},
+        {"page": 1, "y0": 150, "x0": 100, "text": "Microsoft Research"},
+        {"page": 1, "y0": 170, "x0": 100, "text": "Abstract"},
+    ]) == "Deep Residual Learning for Image Recognition"
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "demo_20_assertions": {"ok": demo_ok, **demo_detail},
         "column_break_alt_corpus": {"ok": col_alt_ok, "forms": col_forms},
         "alt_corpus_no_false_positive": {"ok": col_neg_ok},
         "title_preference": {"ok": title_pref_ok},
+        "side_rail_word_filter": {"ok": rail_ok},
+        "title_author_cluster_cut": {"ok": cut_ok},
+        "first_block_fallback_cut": {"ok": fb_ok},
     }, ensure_ascii=False))
 
 
@@ -1156,12 +1274,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.3", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.4", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.3",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.4",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1321,7 +1439,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.3"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.4"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

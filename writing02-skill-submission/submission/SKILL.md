@@ -1,7 +1,7 @@
 ---
 name: academic-language-polish
 description: 对学术文本（纯文本/Markdown/LaTeX 片段/章节稿）做逐句最小编辑润色，在保持原意、限定强度、数据、单位、引用编号、公式与图表指向不变的前提下修正语法/搭配/标点/语域，交付改后全文（polished.md）、逐处修改记录（changes.csv）与原文-改文对照（before_after.md）。当任务涉及学术润色、语言润色、语法修正、术语统一、学术语气、中英文表达时使用。触发词：润色、校对、polish、proofread、语法、术语统一、学术语言。不适用：纯内容问答、术语解释、翻译请求（无润色要求时）不应改写原文。
-version: 1.3.2
+version: 1.3.3
 license: MIT
 ---
 
@@ -32,7 +32,7 @@ license: MIT
 4. **机械核验**：`python3 /skills/weekly-skill/scripts/polish.py verify`。跑 `## Validation` 里的全部检查，写 `work/verification.json` 并回填 `result.verification`/`result.coverage`。
 5. **确定性回退**：`python3 /skills/weekly-skill/scripts/polish.py repair`。把“保护项被改/限定漂移/否定被删/未润色”的句子级回退原文（无法逐句映射才整段回退），删除对应 change，重跑 verify；未命中机械失败的段落/句子不动。
 6. **无条件收尾（状态自洽）**：`python3 /skills/weekly-skill/scripts/polish.py finalize`。组装 `polished.md` + `changes.csv` + `before_after.md`，任务要求双语但缺 `bilingual.md` 时自动生成逐段原文/改文并列兜底稿；汇总 `missing_information`，由 `segments_polished/fail_count/missing_information` 算 `ok/partial/failed`，写 `result.json`（含 case_id 回退、语域识别、runtime 真实耗时）。
-7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字/单位/百分数/斜杠数字对/版本号篡改、限定加强、限定削弱、引用删除、图表指向改动、数学改动、否定移除、中文限定、中文否定必须被拒；并断言 80.5%→number_unit、110M/340M 与 v1.1/v2.0 整体注册不拆碎片、期刊论文信号压过 "abstract"），结果落盘 `result.verification.selftest`（merge 保留：verify/repair/finalize 均不覆盖，无论 selftest 先后运行都留在最终 result.json）。
+7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字/单位/百分数/斜杠数字对/版本号/存储单位（175B/350GB/35MB/1.2TB）/千分位逗号数字（10,000/12,288）篡改、限定加强、限定削弱、引用删除、图表指向改动、数学改动、否定移除、中文限定、中文否定必须被拒；并断言 80.5%→number_unit、110M/340M 与 v1.1/v2.0 整体注册不拆碎片、存储单位与千分位数字整体注册不拆碎片、期刊论文信号压过 "abstract"、篡改存储单位/千分位数字被 verify 拒且 repair 回退原文），结果落盘 `result.verification.selftest`（merge 保留：verify/repair/finalize 均不覆盖，无论 selftest 先后运行都留在最终 result.json）。
 
 ## Validation
 

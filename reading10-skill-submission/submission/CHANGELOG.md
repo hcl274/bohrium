@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.4 (2026-12-01)
+
+修复（lora.pdf 26 页字母间隔排版端到端发现，回归均通过 selftest 与 lora/gpt3 extract 复跑）：
+
+- **字母间隔标题折叠**（`_collapse_letterspacing`，检测用不改写存储文本）：`_is_heading` 与核心章节匹配前先把 "A Bstract"→"ABSTRACT"、"R E F E R E N C E S"→"REFERENCES"、"1       I NTRODUCTION"→"1 INTRODUCTION"、"3 A REN ' T E XISTING …"→"3 AREN'T EXISTING …" 折叠成词（独立单字母 + 词首大写词、单字母链整链合并、撇号断裂、连字符空格、弯撇号归一，普通句子与 "APPLYING L O" 的 "G L" 式粘连不受影响）；`_CORE_HEADING` 增补 Abstract。lora.pdf 的 A Bstract / 1 Introduction / 4 Our Method / 5 Empirical Experiments / 8 Conclusion 重新计入核心章节（此前全部误判非核心，status=partial）。
+- **问句式编号标题**：`_is_heading` 编号分支允许多词 Title Case 标题带尾部 `?!:`（"3 AREN'T EXISTING SOLUTIONS GOOD ENOUGH?"、"7.1 WHICH WEIGHT MATRICES … APPLY LORA TO?"、"7.3 HOW DOES THE ADAPTATION MATRIX ∆W COMPARE TO W?" 恢复为章节）；句号/逗号等硬终止符与小写残句（"3 results to the base model?"）照旧拒绝。
+- **小数开头的行不是标题**：`0.65 Fine-Tune 0.88`、`0.55 LoRA 0.84` 等（0.x 或 ≥2 位小数的数值行）不再成为章节；`4.1`/`5.5`/`3.2.1` 等小节编号不受影响。
+- **字母附录严格尾随词**：`_APPENDIX_LETTER_RE` 空格上限放宽至 15（"B           I NFERENCE…" 为 11 空格），且字母后必须跟 ≥2 个真实标题词（首词须真实、≤8 词、不含冒号；真实标题词 = Title Case 或 ≥4 字母全大写长词）或单个已知章节词——"X X"、"U S A…"、"A UB∥2"、"L O RA: …" 标题行、"W ? Does …" 标题残片等不再是附录标题；"A possession of the heart." 等句子开头照旧拒绝。lora.pdf 的 A–H 附录标题全部恢复识别且标记为非核心（此前 pdftotext 路径仅识别 D/F/G）。
+- **标题选取防 "A Bstract" 压顶**：标题候选打分在字母间隔折叠后若为摘要类标题行（Abstract/Introduction/…）或单词，得分 -500；Abstract 行定位也用折叠文本（"A Bstract"→"ABSTRACT"），使 Abstract 之前的真实标题行优先于摘要正文；`_title_basic_ok` 同样排除折叠后为摘要类/单词的候选。lora.pdf 标题由 "A Bstract" 修正为真实标题行 "L O RA: L OW-R ANK A DAPTATION OF L ARGE L AN -"（原行首行，跨行截断仍保留）。
+- 其他：selftest 新增 5 组回归单测（字母间隔折叠与核心标记/问句式标题/小数行守卫/附录严格尾随词/标题候选排除），全部通过；`result.json.runtime.script_versions.notes` 同步 1.3.4。
+
 ## 1.3.3 (2026-12-01)
 
 修复（gpt3.pdf 72 页单栏端到端发现，回归均通过 selftest 与 gpt3.pdf extract 复跑）：

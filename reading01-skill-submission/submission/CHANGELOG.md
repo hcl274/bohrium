@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.3 (2026-12-01)
+
+修复（gpt3.pdf arXiv:2005.14165，75 页 + 附录 A–H 真实论文端到端测试发现，5 处）：
+
+- **作者列表不再截断**：`author_lines[:12]`（12 人名上限）改为全量合并 + 1200 字符宽松上限；gpt3 的 31 位作者全部进入 `title_meta.authors`，姓名/星号等原文逐字保留，不补造。
+- **附录字母标题**：`^[A-H] Title ...` 式章节（"A Details of Common Crawl Filtering" … "H Results on All Tasks for All Model Sizes"）识别为 heading（要求 ≥2 个大写首字母实词、字号大于正文中位高度 ≥1.15×、且同行右侧无 TOC 页码伴随块——目录页同名列不再重复入章节清单）。A–H 共 8 个附录章节恢复；refs 区域结束逻辑（`_REF_END_APPENDIX_RE`/`_ends_refs_heading`）保持不变。
+- **伪标题 "1633. He learned ..." 清除**：`_is_heading_text` 新增年份式守卫——≥3 位数字开头且后续为正常句子延续（含小写流动/句末标点）不是章节标题。
+- **表格题注识别与挂接**：题注正则支持字母编号 "Table C.1: …"（`_CAPTION_RE`/`_TABLE_CAPTION_RE`/`_attach_caption`/`_caption_line_start` 同步）；"Table 2.1 shows …" 类带子编号交叉引用句不再误判为题注（编号捕获含 `.N` 后再做动词检查，但 "Table 6.2: Shows …" 这种冒号后动词开头的真题注保留）；新增 caption 驱动的救援 pass——未被认领的 Table 题注就近拉取"首单元格短行 run"重建网格（Table 6.2 右侧长词表整格保留）。gpt3 表格 18 → 22：Table 6.2/C.1/D.1/E.1/E.2/H.1 题注全部挂接（其中 E.1/E.2 此前为无题注网格，C.1/D.1/H.1 网格此前因无题注被丢弃）。
+- **附录图题注不再丢失**：`Figure G.20: …` 式字母编号图题注识别为题注；无墨迹 blob 时输出 bbox=null 的 caption-only 图条目（`kind: "caption-only"`，method 同前），绝不虚构图像区域。gpt3 图 36 → 97（15 个渲染墨迹区 + 82 个 caption-only，其中 64 个为字母编号图注 E.1/F.1/G.1–G.51/H.1–H.11）；同时把此前误判为题注的 3 条交叉引用句（"Figure 1.2 illustrates …"、"Figure 2.1 shows …"、"Figure 4.2 shows …"）剔除。
+
+验证：selftest 双模式通过；benchmark 倒置 12→0、字符保留率 1.0054、2 表网格、1 编号公式无回归；attention.pdf（24 章节/Table 1–4/40 参考文献/标题作者顺序）与 resnet.pdf（14 表含 Table 3/7 图/0 伪标题/50 参考文献）结果与 1.10.2 完全一致。
+
 ## 1.10.2 (2026-12-01)
 
 修复（resnet.pdf arXiv:1512.03385v1 单栏+侧轨版式，12 页）：

@@ -867,8 +867,23 @@ _HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Lettered appendix headings ("A Details of Common Crawl Filtering",
+# "F Additional Samples from GPT-3").  The first title word is capitalised
+# and 1..11 further words (lowercase function words and digits/hyphens are
+# fine) follow; the classifier additionally requires two-plus capitalised
+# title words and a larger-than-body font, so TOC listings and sentences
+# like "A New York Times article" never qualify.
+_APPENDIX_HEADING_RE = re.compile(
+    r"^[A-H]\s+[A-Z][A-Za-z]*(?:\s+[A-Za-z0-9][A-Za-z0-9'’\-]*){1,11}$"
+)
+
+# Caption numbers may be dotted ("Table 6.2") or appendix-lettered
+# ("Table C.1", "Figure G.20").
+_CAP_NUM_RE = r"(?:[A-Z]\.)?\d+"
+
 _CAPTION_RE = re.compile(
-    r"^(Fig(?:ure)?\.?\s*\d+|图\s*\d+|Table\s+\d+|表\s*\d+|"
+    r"^(Fig(?:ure)?\.?\s*(?:[A-Z]\.)?\d+|图\s*\d+|"
+    r"Table\s+(?:[A-Z]\.)?\d+|表\s*\d+|"
     r"Scheme\s+\d+|Algorithm\s+\d+|Equation\s*\d+)",
     re.IGNORECASE,
 )
@@ -897,6 +912,16 @@ def _is_heading_text(text: str) -> bool:
     # Four-digit years are dates/reference lines, not section numbers.
     if re.match(r"^(?:19|20)\d{2}\.", text):
         return False
+    # Sample/article numbers outside 19xx/20xx ("1633. He learned their
+    # language and culture, writing extensively about ...") are prose, not
+    # sections.  Real section numbers never have three-plus digits; reject
+    # when the continuation flows as a normal sentence (lowercase run or
+    # sentence-final punctuation) — same style as the year-start guard.
+    m_big = re.match(r"^\d{3,}[\.\)]?\s+(.+)$", text)
+    if m_big:
+        rest = m_big.group(1)
+        if re.search(r"[a-z]", rest) or re.search(r"[.!?。！？]$", rest):
+            return False
     # A digit+space marker followed by a long sentence is footnote text
     # ("2 This hypothesis, however, is still an open question. See [28]."),
     # never a section title.  Real numbered headings keep a short title.
@@ -939,17 +964,26 @@ def _is_caption_text(text: str) -> bool:
 
     Also rejects a body line that merely *closes* a cross-reference
     ("Fig. 3). When the dimensions increase ..."), a panel-qualified
-    cross-reference ("Fig. 6 (middle) shows ..."), and a sentence that starts
-    after a citation ("Fig. 4. First, the situation is reversed ...").
+    cross-reference ("Fig. 6 (middle) shows ..."), a sentence that starts
+    after a citation ("Fig. 4. First, the situation is reversed ...") and a
+    sub-numbered cross-reference ("Table 2.1 shows ...").  Lettered captions
+    ("Figure G.20: ...", "Table C.1: ...") are captions, and a colon right
+    after the number keeps a verb-opening caption ("Table 6.2: Shows the
+    ten most favored words ...") while the bare cross-reference "Table 6.2
+    shows ..." stays rejected.
     """
     if not _CAPTION_RE.match(text.strip()):
         return False
     match = re.match(
-        r"^(?:Fig(?:ure)?\.?|图|Table|表|Scheme|Algorithm|Equation)\s*\d+[a-z]?\b(.*)$",
+        r"^(?:Fig(?:ure)?\.?|图|Table|表|Scheme|Algorithm|Equation)\s*"
+        r"(?:[A-Z]\.)?\d+(?:\.\d+)*[a-z]?\b(.*)$",
         text.strip(), re.I)
     if not match:
         return bool(_CAPTION_RE.match(text.strip()))
     rest = match.group(1).lstrip()
+    # A colon immediately after the number is the caption delimiter.
+    if rest.startswith(":"):
+        return True
     # "Fig. 3)." closes a parenthetical cross-reference, not a caption.
     if rest.startswith(")"):
         return False
@@ -1124,8 +1158,48 @@ def _merge_formula_fragments(blocks: list) -> None:
                     b["formula_group_parent"] = hint["id"]
 
 
+def _lettered_appendix_heading(b: dict, blocks: list, toc_numbers: dict,
+                               page_med_h: dict) -> bool:
+    """A letter+title line is an appendix section heading when it stands on the
+    real page (not a TOC listing) and is set larger than the body font.
+
+    TOC listings repeat the same title with a right-aligned page number on the
+    same visual line ("A Details of Common Crawl Filtering ..... 43"); the real
+    heading has no companion and a taller bbox.  Two-plus capitalised title
+    words after the letter keep body sentences out ("A recent study ..." has
+    only one), and the font/companion guards handle the rest of the prose.
+    """
+    text = b["text"].strip()
+    m = _APPENDIX_HEADING_RE.match(text)
+    if not m or len(text) > 80 or re.search(r"[.!?。！？]", text):
+        return False
+    words = text.split()[1:]
+    if sum(1 for w in words if w[:1].isupper() and w[:1].isalpha()) < 2:
+        return False
+    for other in toc_numbers.get(b["page"], []):
+        if (abs((other["y0"] + other["y1"]) - (b["y0"] + b["y1"])) <= 8
+                and other["x0"] >= b["x1"] + 40 and other["x0"] >= 460):
+            return False  # TOC entry with its page number
+    med = page_med_h.get(b["page"])
+    if med is not None and (b["y1"] - b["y0"]) < med * 1.15:
+        return False  # same size as body text: TOC or prose, not a heading
+    return True
+
+
 def classify_blocks(blocks: list) -> list:
     _merge_formula_fragments(blocks)
+    # Right-aligned bare numbers that sit on the same visual line as a
+    # letter+title line mark a TOC listing (see _lettered_appendix_heading).
+    toc_numbers = {}
+    page_med_h = {}
+    for b in blocks:
+        if not b.get("chrome") and re.fullmatch(r"\d{1,3}", b["text"].strip()):
+            toc_numbers.setdefault(b["page"], []).append(b)
+        if not b.get("chrome"):
+            h = b["y1"] - b["y0"]
+            if 3 < h < 40:
+                page_med_h.setdefault(b["page"], []).append(h)
+    page_med_h = {page: sorted(hs)[len(hs) // 2] for page, hs in page_med_h.items() if hs}
     # Pair standalone equation numbers with a mathematical block on the same
     # visual baseline before ordinary sentence classification.  A single '=' is
     # sufficient here because the independent equation number is strong proof.
@@ -1199,6 +1273,10 @@ def classify_blocks(blocks: list) -> list:
         elif (_is_heading_text(text) and len(text) <= 80
               and not _AFFIL_KEYWORDS.search(text)
               and not (";" in text and len(text.split()) > 8)):
+            t = "heading"
+        elif _lettered_appendix_heading(b, blocks, toc_numbers, page_med_h):
+            # Lettered appendix sections ("A Details of Common Crawl
+            # Filtering" ... "H Results on All Tasks for All Model Sizes").
             t = "heading"
         if t == "text" and b.get("formula_group_parent"):
             t = "text"  # fragment of a merged formula: classified with its parent
@@ -1584,7 +1662,7 @@ def _attach_caption(page: int, bbox: list, caption_blocks: dict):
     for b in caption_blocks.get(page, []):
         cx0, cy0, cx1, cy1 = b["x0"], b["y0"], b["x1"], b["y1"]
         text = b["text"].strip()
-        is_table_caption = bool(re.match(r"^(Table\s+\d+|表\s*\d+)", text, re.IGNORECASE))
+        is_table_caption = bool(re.match(r"^(Table\s*(?:[A-Z]\.)?\d+|表\s*\d+)", text, re.IGNORECASE))
         overlap_x = min(tx1, cx1) - max(tx0, cx0)
         if overlap_x <= 0:
             # A caption centred on the page (not on the tabular) is still the
@@ -1617,7 +1695,7 @@ def _attach_caption(page: int, bbox: list, caption_blocks: dict):
             best.get("caption_blocks", [best["id"]]))
 
 
-_TABLE_CAPTION_RE = re.compile(r"^(?:Table|TABLE|表)\s*\d+", re.IGNORECASE)
+_TABLE_CAPTION_RE = re.compile(r"^(?:Table|TABLE|表)\s*(?:[A-Z]\.)?\d+", re.IGNORECASE)
 
 
 def _is_table_caption(text: str) -> bool:
@@ -1636,8 +1714,8 @@ def _caption_line_start(ws: list, split_gap: float) -> bool:
         return False
     first = (cells[0][4] or "").strip()
     joined = " ".join((c[4] or "") for c in cells).strip()
-    cap_re = r"^(?:Table|表)\s*\d"
-    fig_re = r"^(?:Fig(?:ure)?\.?|图)\s*\d"
+    cap_re = r"^(?:Table|表)\s*(?:[A-Z]\.)?\d"
+    fig_re = r"^(?:Fig(?:ure)?\.?|图)\s*(?:[A-Z]\.)?\d"
     return bool(re.match(cap_re, joined, re.I) or re.match(fig_re, joined, re.I)
                 or re.match(cap_re, first, re.I) or re.match(fig_re, first, re.I))
 
@@ -1708,6 +1786,61 @@ def _table_grid_has_data(rows: list) -> bool:
     return formula_like / len(cells) <= 0.20
 
 
+def _rescue_run(cap: dict, rows: list, cap_boxes: list, split_gap: float,
+                max_gap: float):
+    """Short-first-cell row run nearest an unclaimed Table caption.
+
+    Tables whose label column is short but whose value column is a long quoted
+    list (Table 6.2 religion word lists) fail the normal _cells_short filter.
+    When a recognised Table caption has no grid yet, pull the nearest
+    contiguous group of rows that split into >=2 cells with a short first cell
+    (prose two-column lines have a long left cell and never qualify), keeping
+    interior one-cell wrapped label lines.
+    """
+    cap_cy = (cap["y0"] + cap["y1"]) / 2.0
+    cand = []
+    for key, ws in rows:
+        if _caption_line_start(ws, split_gap):
+            continue
+        ws2 = _strip_caption_words(ws, cap_boxes)
+        if not ws2:
+            continue
+        cells = _split_cells(ws2, split_gap)
+        if len(cells) >= 2 and _cells_short(cells[:1]):
+            cand.append((key, ws2, cells))
+    if len(cand) < 3:
+        return None
+    groups, cur = [], []
+    for key, ws2, cells in cand:
+        if cur and key - cur[-1][0] > max_gap:
+            groups.append(cur)
+            cur = []
+        cur.append((key, ws2, cells))
+    if cur:
+        groups.append(cur)
+    groups = [g for g in groups if len(g) >= 3]
+    if not groups:
+        return None
+    group = min(groups, key=lambda g: abs((g[0][0] + g[-1][0]) / 2.0 - cap_cy))
+    first_key, last_key = group[0][0], group[-1][0]
+    if last_key > cap_cy + 230 or first_key < cap_cy - 230:
+        return None
+    expanded = []
+    for key, ws in rows:
+        if key < first_key or key > last_key:
+            continue
+        if _caption_line_start(ws, split_gap):
+            continue
+        ws2 = _strip_caption_words(ws, cap_boxes)
+        if not ws2:
+            continue
+        cells = _split_cells(ws2, split_gap)
+        if (len(cells) >= 2 and _cells_short(cells[:1])) or (
+                len(cells) == 1 and len(cells[0][4]) <= 60):
+            expanded.append((key, ws2, cells))
+    return expanded if len(expanded) >= 3 else None
+
+
 def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
     """Reconstruct table grids from pdftotext -bbox word coordinates.
 
@@ -1728,6 +1861,7 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
     except Exception:
         return tables
     caption_blocks = _caption_blocks(blocks)
+    claimed = set()  # caption blocks already attached to an emitted table
     split_gap = 8.0
     for page in sorted(pages):
         words = pages[page]
@@ -1908,6 +2042,8 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                             })
                             ti += 1
                             emitted += 1
+                            claimed.add(capb2)
+                            claimed.update(capbs2)
                         if emitted:
                             continue
             if caption and not _is_table_caption(caption):
@@ -1932,6 +2068,47 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                          if grid.get("spans") else ""),
                 "text": "\n".join(" | ".join(r) for r in grid["rows"]),
             })
+            claimed.add(caption_block)
+            claimed.update(caption_block_ids)
+        # Rescue: a recognised Table caption in the body text that no grid
+        # claimed yet ("Table 6.2: Shows the ten most favored words ...")
+        # pulls the nearest short-first-cell run above/below it and attaches
+        # to that grid.  Body prose never qualifies (long left cell).
+        for cap in caption_blocks.get(page, []):
+            cap_text = (cap.get("caption_full") or cap.get("text", "")).strip()
+            if not _is_table_caption(cap_text) or cap["id"] in claimed:
+                continue
+            run = _rescue_run(cap, rows, cap_boxes, split_gap, max_gap)
+            if not run:
+                continue
+            grid = _grid_from_run(run, split_gap)
+            if not grid or not grid.get("bbox"):
+                continue
+            caption2, caption_block2, caption_block_ids2 = _attach_caption(
+                page, grid["bbox"], caption_blocks)
+            if not caption2 or not _is_table_caption(caption2):
+                continue
+            if caption_block2 in claimed:
+                continue
+            ti += 1
+            tables.append({
+                "id": f"T{page:02d}-{ti}",
+                "page": page,
+                "bbox": grid["bbox"],
+                "rows": grid["rows"],
+                "ncols": grid["ncols"],
+                "spans": grid.get("spans", []),
+                "method": "bbox-grid",
+                "confidence": "low",
+                "caption": caption2,
+                "caption_block": caption_block2,
+                "caption_blocks": caption_block_ids2,
+                "note": ("Caption-driven rescue: long label cells kept whole; "
+                         "inspect source."),
+                "text": "\n".join(" | ".join(r) for r in grid["rows"]),
+            })
+            claimed.add(caption_block2)
+            claimed.update(caption_block_ids2)
     # One caption must not be claimed by several grid runs: a stray short-cell
     # run (e.g. Figure 4 axis labels between the plot and the Table 1 caption)
     # can attach the same caption as the real table.  Keep the most
@@ -2225,8 +2402,11 @@ def _extract_figures(pdf_path: Path, blocks: list, tables: list | None = None) -
                 kept.append(f)
         figures = kept
     # Attach only Figure captions (never Table captions) to a detected graphic.
+    # Lettered appendix captions ("Figure G.20: ...") count as figures even
+    # though their text-box artwork has no raster strokes.
     captions = [b for b in blocks if b["type"] == "caption"
-                and re.match(r"^(?:Fig(?:ure)?\.?\s*\d+|图\s*\d+)", b["text"], re.I)]
+                and re.match(r"^(?:Fig(?:ure)?\.?\s*(?:[A-Z]\.)?\d+|图\s*\d+)",
+                             b["text"], re.I)]
     attached = set()
     for cap in captions:
         # Every ink fragment sitting just above the caption (within 150pt,
@@ -2246,14 +2426,16 @@ def _extract_figures(pdf_path: Path, blocks: list, tables: list | None = None) -
             f["caption_blocks"] = cap.get("caption_blocks", [cap["id"]])
             attached.add(cap["id"])
     # A caption is real extracted evidence even when the vector/raster region
-    # was not detected.  Emit a page-level caption-only record with null bbox.
+    # was not detected (appendix text-box figures have no ink at 72 dpi).
+    # Emit a page-level caption-only record with a null bbox — never invent
+    # an image region the render did not find.
     for cap in captions:
         if cap["id"] not in attached:
             figures.append({"id": f"FC{cap['page']:02d}-{len(figures)+1}",
                             "page": cap["page"], "bbox": None,
                             "block": cap["id"], "caption": cap.get("caption_full", cap["text"]),
                             "caption_block": cap["id"], "caption_blocks": cap.get("caption_blocks", [cap["id"]]),
-                            "method": "caption-only",
+                            "method": "caption-only", "kind": "caption-only",
                             "confidence": "low"})
     return figures
 
@@ -2491,7 +2673,11 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
         else:
             author_lines.append(t)
             author_blocks.append(b.get("id", ""))
-    authors = "; ".join(author_lines[:12])[:400]
+    # Keep every author line (papers with 30+ authors such as GPT-3 have one
+    # block per name); a generous character bound guards against pathological
+    # pages without dropping real names.  No fabrication: the text comes from
+    # the page-1 blocks verbatim.
+    authors = "; ".join(author_lines)[:1200]
     affiliations = "; ".join(affil_lines[:14])[:400]
 
     # Abstract: same column as the "Abstract" heading, until the next heading

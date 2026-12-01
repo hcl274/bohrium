@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.4 — 2026-12-01
+
+修复（真实论文源码端到端测试发现，材料：arXiv 1512.03385 ResNet CVPR2016 源码）：
+
+- `run` 重跑时 prep 无条件删除并重建 work/src，会静默覆盖人工修好的源码并让编译再次失败。现在 src 只在不存在/为空时从 input 拷贝；已存在且与 input 不一致（或含 changes.diff，判定为人工修复）时**保留现有 src**，如实写入 `result.degradations` 警告（where=`prep.src_preserved`）并继续构建；orig 基线快照仍按当前 input 重建，保证人工修复能被 diff 出来。
+- lint 把 array/align 行距命令 `\\[-.1em]`（ResNet `\blocka`/`\blockb` 宏定义体内）误报 `math_display_unpaired`。现在统计 `\[`/`\]` 配对前先剔除 `\\[` + 可选带符号长度（`[+-]?\d*\.?\d+(em|pt|ex|mm|cm|in|mu)?`）+ `]` 的行距命令。
+- selftest 新增 3 个 lint 夹具（display 不配对/配对、行距命令不误报）与 1 个壳级夹具（prep→人工修复 work/src→run，断言 src 保留且警告落盘）。
+- 验证：ResNet 源码 lint 不再误报、selftest 全部通过；LoRA 源码（arXiv 2106.09685）编译与契约回填无回归。
+
 ## 1.7.3 — 2026-12-01
 
 修复（真实论文源码端到端测试发现，材料：arXiv 2106.09685 LoRA 多文件源码）：

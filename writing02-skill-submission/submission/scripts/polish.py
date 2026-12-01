@@ -11,7 +11,8 @@
   verify    核验润色结果：保护 span 逐字保留、限定强度守恒（加强/削弱都查）、否定范围、
              术语表 locked 译名回扫、修改记录五要素齐全且可回溯原文/改文（实现在 _checks.py）
   repair    把"保护项被改/限定强度漂移/否定被删"的段落确定性回退原文，重跑 verify（_checks.py）
-  selftest  跑负路径测试（数字/单位/限定/引用/图表/数学/否定篡改必须被拒）并落盘 result.json
+  selftest  跑负路径测试（数字/单位/存储单位/千分位逗号/限定/引用/图表/数学/否定篡改必须被拒）
+             并落盘 result.json
   finalize  无条件组装 polished.md + changes.csv + before_after.md + result.json；
              任务要求双语但缺 bilingual.md 时自动生成逐段原文/改文并列兜底对照稿
 
@@ -31,7 +32,7 @@ from pathlib import Path
 import _common as C
 import _checks as K
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 
 # ---------------------------------------------------------------------------
 # Input discovery

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 
 # ---------------------------------------------------------------------------
 # Protected span detection
@@ -23,8 +23,12 @@ VERSION = "1.3.2"
 
 # 数字不紧跟在字母/数字之后（避免把 P100、abc123 等 token 的片段误当数字），
 # 也不后接字母/数字（避免把 110M、2018a 等 token 的数字前缀片段误当数字：
-# 尾部断言挡住回溯产生的 "11"/"34" 这类部分匹配）
-_NUMBER_RE = re.compile(r"(?<![A-Za-z\d])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z\d])")
+# 尾部断言挡住回溯产生的 "11"/"34" 这类部分匹配）。
+# 千分位逗号整数（10,000 / 12,288）作为整体一个 token 注册，逗号保留在 span 文本里；
+# 逗号分组形式优先于裸数字，避免 "10,000" 被拆成 "10"+"000"。
+_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z\d])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z\d])"
+)
 _CITE_BRACKET_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 # 作者-年份引用两种写法：(Devlin et al., 2019)（年份带括号）与
 # "(Peters et al., 2018a)" / "Radford et al., 2018)"（整个引用被括号包住，
@@ -39,13 +43,23 @@ _FIGREF_RE = re.compile(r"\b(?:Figure|Fig\.?|Table|Equation|Eq\.?|Section|Algori
 # 单位表达整体注册（含 80.5%、110M 这类附着写法；"M"=百万放在末尾，
 # 不抢占 mM/mL/mW 等多字母单位）。尾部用 (?![A-Za-z\d]) 而非 \b：
 # 百分号等非单词字符后接空格/括号/句号也是合法结尾（"\b" 在两个非单词字符间不成立）。
+# 数字部分同样接受千分位逗号（1,024 GB）；单位表新增字节族 B/KB/MB/GB/TB/PB/EB
+# 与 KiB/MiB/GiB/TiB、bit 族（bit/Kbit/Mbit/Gbit/Tbit）、bps 族（Kbps/Mbps/Gbps/Tbps）：
+# 单位前必须紧跟数字（\b + 数字 是正则的结构性要求，B 不会命中无数字前缀的裸 "B"），
+# 与既有单字母单位（M、K、A、V、W…）不冲突——多字母单位即使被单字母前缀部分匹配，
+# 也会被尾部 (?![A-Za-z\d]) 拒绝后继续尝试更长的备选（350GB 不会停在 "G"）。
 _UNIT_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*(?:%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|mol|mM|μM|nM|mL|L|°C|℃|K|Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|GPa|V|mV|A|mA|W|kW|mW|N|J|kJ|M)(?![A-Za-z\d])",
+    r"\b(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*"
+    r"(?:%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|mol|mM|μM|nM|mL|L|°C|℃|K|Hz|kHz|MHz|GHz|"
+    r"eV|keV|MeV|GeV|Pa|kPa|MPa|GPa|V|mV|A|mA|W|kW|mW|N|J|kJ|M|"
+    r"B|KB|MB|GB|TB|PB|EB|KiB|MiB|GiB|TiB|PiB|EiB|"
+    r"bit|Kbit|Mbit|Gbit|Tbit|Kbps|Mbps|Gbps|Tbps)(?![A-Za-z\d])",
     re.IGNORECASE,
 )
 # 斜杠分隔的数字/单位对（110M/340M、v1.1/v2.0、3/4）：整体注册一次，
-# 绝不把数字 token 从斜杠处拆开（拆开会产生 "11"/"34"、"1"/"0" 这类碎片 span）
-_NUM_PART = r"[A-Za-z]{0,2}\d+(?:\.\d+)?[A-Za-z%µμ°]{0,2}"
+# 绝不把数字 token 从斜杠处拆开（拆开会产生 "11"/"34"、"1"/"0" 这类碎片 span）；
+# 数字片段同样接受千分位逗号（12,288/16,384 整体一次注册，不拆出 "288/16"）
+_NUM_PART = r"[A-Za-z]{0,2}(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[A-Za-z%µμ°]{0,2}"
 _SLASH_PAIR_RE = re.compile(r"(?<![\w/.])(" + _NUM_PART + r"(?:/\s*" + _NUM_PART + r")+)(?![\w/])")
 # 版本号 token（v1.1、V2.0）：整体注册为 number，数字片段不再单独注册
 _VERSION_RE = re.compile(r"(?<![A-Za-z\d])v\d+(?:\.\d+)+", re.IGNORECASE)
@@ -62,7 +76,9 @@ def find_protected_spans(text: str) -> list:
     """Return list of {span, type} that must be preserved verbatim (deduped).
 
     引用括号（如 [13]、[35, 2, 5]）、作者-年份引用（如 Peters et al., 2018a）、
-    公式、图表指向、单位表达式、斜杠数字对（110M/340M）与版本号（v1.1）整体已是
+    公式、图表指向、单位表达式（含 175B/350GB/35MB/1.2TB 等存储单位）、
+    千分位逗号数字（10,000、12,288 整体一个 token，逗号保留）、
+    斜杠数字对（110M/340M）与版本号（v1.1）整体已是
     保护 span，其内部的数字不再重复注册为 number，避免同一数字被双重保护、
     产生重复告警/重复记录。
     """
@@ -684,6 +700,13 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
         ("percent_tampering", "The GLUE score is 80.5%.", "The GLUE score is 80.6%."),
         ("slash_pair_tampering", "Model sizes are 110M/340M.", "Model sizes are 110M/360M."),
         ("version_tampering", "We benchmark on SQuAD v1.1.", "We benchmark on SQuAD v1.2."),
+        # 新增负路径（LoRA 盲点）：存储单位与千分位逗号数字被篡改必须被拒
+        ("storage_unit_tampering_b", "The model has 175B parameters.", "The model has 176B parameters."),
+        ("storage_unit_tampering_gb", "The model uses 350GB of memory.", "The model uses 351GB of memory."),
+        ("storage_unit_tampering_mb", "The cache is 35MB.", "The cache is 36MB."),
+        ("storage_unit_tampering_tb", "It writes 1.2TB to disk.", "It writes 1.3TB to disk."),
+        ("thousands_comma_tampering", "The GPU has 12,288 cores.", "The GPU has 12,289 cores."),
+        ("comma_multiplier_tampering", "The speedup is 10,000×.", "The speedup is 11,000×."),
     ]
     caught, missed = [], []
     for name, orig, pol in cases:
@@ -718,6 +741,18 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
          "As shown in (Peters et al., 2018a).",
          {"have": [("Peters et al., 2018a", "citation")],
           "forbid": [("2018a", "number_unit"), ("2018a", "number"), ("2018", "number")]}),
+        # LoRA 盲点断言：存储单位整体注册为 number_unit，不拆碎片、不落裸数字
+        ("number_unit_storage",
+         "The model has 175B params, 350GB memory, 35MB cache and 1.2TB disk.",
+         {"have": [("175B", "number_unit"), ("350GB", "number_unit"),
+                   ("35MB", "number_unit"), ("1.2TB", "number_unit")],
+          "forbid": [("175", "number"), ("350", "number"), ("35", "number"),
+                     ("1.2", "number"), ("1", "number")]}),
+        # LoRA 盲点断言：千分位逗号数字整体注册为一个 number token（逗号保留）
+        ("number_thousands_comma",
+         "The GPU has 12,288 cores and 10,000× speedup.",
+         {"have": [("12,288", "number"), ("10,000", "number")],
+          "forbid": [("12", "number"), ("288", "number"), ("10", "number"), ("000", "number")]}),
     ]
     det_ok, det_failed = [], []
     for name, text, spec in detection_cases:
@@ -759,11 +794,61 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
             (genre_failed if got != expect else genre_ok).append(name)
         except Exception as exc:  # noqa: BLE001
             genre_failed.append(f"{name}:{type(exc).__name__}:{exc}")
+    # LoRA 盲点端到端断言：含存储单位/千分位逗号的原稿被逐处篡改后，
+    # verify 必须全部拒（protected_changed），repair 必须把整句确定性回退原文。
+    import copy as _copy
+    import contextlib as _ctx
+    import io as _io
+    repair_draft = (
+        "The model has 175B parameters, uses 350GB of memory, reads 35MB of data, "
+        "writes 1.2TB to disk, achieves 10,000× speedup, and runs on 12,288 cores."
+    )
+    repair_tampered = (
+        "The model has 176B parameters, uses 351GB of memory, reads 36MB of data, "
+        "writes 1.3TB to disk, achieves 11,000× speedup, and runs on 12,289 cores."
+    )
+    repair_tokens = ["175B", "350GB", "35MB", "1.2TB", "10,000", "12,288"]
+    repair_ok, repair_failed = [], []
+    saved_keys = ("verification", "coverage", "changes", "uncertainty")
+    saved = {k: _copy.deepcopy(result[k]) for k in saved_keys if k in result}
+    try:
+        d = wk_dir / "selftest_repair" / "storage_and_commas"
+        segs = _split_segments(repair_draft)
+        C.write_json(d / "segments.json", {"source": "selftest fixture", "segments": segs})
+        C.write_json(d / "polished.json", {"segments": [{"id": segs[0]["id"], "polished": repair_tampered}]})
+        C.write_json(d / "changes.json", {"changes": []})
+        # 内部 cmd_verify/cmd_repair 会向 stdout 打进度 JSON：重定向掉，避免污染 selftest 输出
+        with _ctx.redirect_stdout(_io.StringIO()):
+            ver = cmd_verify(d, skill_root, result)
+            repaired = cmd_repair(d, skill_root, result)
+        verify_issues = set(ver.get("issues", []))
+        for tok in repair_tokens:
+            if not any(it.startswith(f"protected_changed={tok} (") for it in verify_issues):
+                repair_failed.append(f"verify_miss:{tok}")
+        if ver.get("fail_count", 0) < 1:
+            repair_failed.append("verify_no_fail")
+        pol_text = " ".join(s.get("polished", "") for s in
+                             C.read_json(d / "polished.json", {}).get("segments", []))
+        for tok in repair_tokens:
+            if tok not in pol_text:
+                repair_failed.append(f"repair_missing:{tok}")
+        for bad in ("176B", "351GB", "36MB", "1.3TB", "11,000×", "12,289"):
+            if bad in pol_text:
+                repair_failed.append(f"repair_leftover:{bad}")
+        if repaired.get("fail_count", 0) != 0:
+            repair_failed.append(f"repair_fail_count={repaired.get('fail_count')}")
+        (repair_failed if repair_failed else repair_ok).append("storage_and_commas_verify_repair")
+    except Exception as exc:  # noqa: BLE001
+        repair_failed.append(f"storage_and_commas:{type(exc).__name__}:{exc}")
+    finally:
+        for k, v in saved.items():
+            result[k] = v
     out = {
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "detection_cases": len(detection_cases), "detection_ok": det_ok, "detection_failed": det_failed,
         "genre_cases": len(genre_cases), "genre_ok": genre_ok, "genre_failed": genre_failed,
-        "all_passed": bool(not missed and not det_failed and not genre_failed),
+        "repair_cases": 1, "repair_ok": repair_ok, "repair_failed": repair_failed,
+        "all_passed": bool(not missed and not det_failed and not genre_failed and not repair_failed),
     }
     # 自检结果落盘 result.json（merge 进 verification，不覆盖其余字段），
     # 同时写进 work/verification.json，使后续 verify/repair/finalize 都能保留。

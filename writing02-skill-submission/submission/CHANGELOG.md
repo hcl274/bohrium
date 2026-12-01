@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.3 — 2026-12-01
+
+- 修复（存储单位盲点，LoRA 材料复现）：`_UNIT_RE` 单位表新增字节族 `B/KB/MB/GB/TB/PB/EB`、`KiB/MiB/GiB/TiB/PiB/EiB`、bit 族（`bit/Kbit/Mbit/Gbit/Tbit`）与 bps 族（`Kbps/Mbps/Gbps/Tbps`），`175B`/`350GB`/`35MB`/`1.2TB` 现整体注册为 `number_unit`，`1.2TB` 不再拆出裸 "1"；单位前必须紧跟数字（正则结构性要求，裸 "B" 不受影响），多字母单位被单字母前缀部分匹配时会被尾部 `(?![A-Za-z\d])` 拒绝并继续匹配更长备选（`350GB` 不会停在 "G"），与既有 `M`/`K`/`A` 等单字母单位不冲突。
+- 修复（千分位逗号拆分）：`_NUMBER_RE` 数字部分接受 `\d{1,3}(,\d{3})+` 千分位形式，"10,000×"、"12,288" 现作为**一个** number token 注册（逗号保留在 span 文本），不再拆成 "10"+"000"、"12"+"288"；`_UNIT_RE` 数字部分与 `_SLASH_PAIR_RE` 的 `_NUM_PART` 同步支持千分位（如 `1,024 GB`、`12,288/16,384` 整体注册）。
+- selftest 扩展：负路径 15 → 21 例（新增 175B/350GB/35MB/1.2TB/12,288/10,000× 篡改），span 检测断言 6 → 8 例（存储单位整体 number_unit、千分位数字整体 number），新增 verify/repair 端到端断言：含全部六个新 token 的草稿逐处篡改后 verify 必须全部拒（protected_changed）、repair 必须整句确定性回退原文；`all_passed=true` 才视为无回归。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.3.3。
+
 ## 1.3.2 — 2026-12-01
 
 - 修复（语域识别）：标题含 "abstract" 的期刊论文草稿（如 `Polish BERT draft text (introduction and abstract sections)`）不再误判为"英文摘要"。判定改为信号优先级：审稿回复/基金/学位论文任务型信号 → 期刊论文结构性信号（作者/venue/章节标题/引用编号/作者-年份引用/期刊·投稿·manuscript 字样，含稿件正文）→ 明确的摘要任务信号（英文摘要/摘要/write·generate·polish 等与 abstract 搭配）→ paper/article 兜底 → 孤立 "abstract" 一词；语域检测移入 `_checks.py` 并新增 selftest 断言（journal 压过 abstract、摘要任务、孤立 abstract 三个用例）。
