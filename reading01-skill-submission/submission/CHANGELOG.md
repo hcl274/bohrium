@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.1 (2026-12-01)
+
+修复（resnet.pdf 真实论文端到端测试发现，5 处）：
+
+- `_split_cells` 空列表 IndexError 直接阻塞全流程 → 修复（此前任何含空单元格行提示的 PDF 都会崩溃）。
+- 竖排侧轨词混入正文行（"Dec of networks..."）→ 排除。
+- `_mark_side_rails` gap≥30 过严（本 PDF 仅 13.8pt）→ 放宽至 ≥10。
+- 标题被侧轨日期 "2015" 抢占、作者为空 → 标题限 Abstract 之上并排除纯数字/email，作者行要求含字母。
+- finalize `_build_evidence` 用拼接多块 caption 作 quote 永远无法逐字验证 → 改首个 caption 块并去尾连字符。
+
+验证：resnet.pdf（12 页/1568 块）status=ok、case_status=complete、coverage 14/14、证据 55/55；selftest 双模式与 benchmark 无回归。
+
 ## 1.10.0 (2026-12-01)
 
 真实论文端到端回归（attention.pdf，arXiv:1706.03762v7，15 页）修复：

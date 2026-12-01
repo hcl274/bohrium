@@ -219,6 +219,7 @@ def _build_document_structure(parsed: dict) -> dict:
 
 def _build_evidence(parsed: dict, corpus: str, chrome_corpus: str = "") -> list:
     ev = []
+    block_text = {b.get("id", ""): b.get("text", "") for b in parsed.get("blocks", [])}
     for s in parsed.get("sections", []):
         if s.get("synthetic"):
             continue
@@ -230,11 +231,18 @@ def _build_evidence(parsed: dict, corpus: str, chrome_corpus: str = "") -> list:
         })
     for t in parsed.get("tables", []):
         rows = t.get("rows") or []
-        # 优先 caption（原文连续片段，最可逐字核验）；退而求其次用首个非空单元格原文，
-        # 不再把整行 join 成合成串（合成串无法在提取文本中逐字命中，会造成 verified 恒 false）。
-        if t.get("caption"):
+        # 优先第一个 caption 原块（单块连续文本，逐字可核验）；整段 caption 常跨多块，
+        # 合成串无法在任一原块内连续命中，会造成 verified 恒 false。
+        cap_blocks = t.get("caption_blocks", []) or ([t.get("caption_block")] if t.get("caption_block") else [])
+        quote = next((str(block_text.get(cb, "")).strip() for cb in cap_blocks
+                      if str(block_text.get(cb, "")).strip()), "")
+        if quote:
+            # A caption block may end with a line-break hyphen fragment ("meth-");
+            # verification normalises it away against the next line, so trim it.
+            quote = re.sub(r"-\s*$", "", quote).strip() or quote
+        if not quote and t.get("caption"):
             quote = t["caption"]
-        else:
+        if not quote:
             first_cell = ""
             for row in rows or []:
                 for cell in (row or []):
@@ -252,7 +260,7 @@ def _build_evidence(parsed: dict, corpus: str, chrome_corpus: str = "") -> list:
         ev.append({
             "id": f"E{len(ev)+1}", "claim": f"表格：{t['id']} (p.{t['page']})",
             "quote": quote, "locator": f"paper p.{t['page']} table {t['id']}",
-            "blocks": t.get("caption_blocks", []) or ([t.get("caption_block")] if t.get("caption_block") else []),
+            "blocks": cap_blocks,
             "kind": "derived", "verified": _match_quote(quote, corpus),
         })
     for f in parsed.get("figures", []):
@@ -262,13 +270,17 @@ def _build_evidence(parsed: dict, corpus: str, chrome_corpus: str = "") -> list:
             # in primary_result.document.figures; there is no verbatim quote to
             # check, so do not fabricate one.
             continue
+        cap_blocks = f.get("caption_blocks", []) or ([f.get("caption_block")] if f.get("caption_block") else [])
+        quote = next((str(block_text.get(cb, "")).strip() for cb in cap_blocks
+                      if str(block_text.get(cb, "")).strip()), caption)
+        if quote:
+            quote = re.sub(r"-\s*$", "", quote).strip() or quote
         ev.append({
             "id": f"E{len(ev)+1}", "claim": f"图注：{caption[:80]}",
-            "quote": caption, "locator": f"paper p.{f['page']} figure {f['id']}",
-            "blocks": f.get("caption_blocks", []) or ([f.get("caption_block")] if f.get("caption_block") else []),
-            "kind": "direct", "verified": _match_quote(caption, corpus),
+            "quote": quote, "locator": f"paper p.{f['page']} figure {f['id']}",
+            "blocks": cap_blocks,
+            "kind": "direct", "verified": _match_quote(quote, corpus),
         })
-    block_text = {b.get("id", ""): b.get("text", "") for b in parsed.get("blocks", [])}
     for e in parsed.get("formulas", [])[:30]:
         # Structural evidence must quote an actual source block. normalized_text
         # may contain a heuristic symbol repair (e.g. X -> ∑) and cannot itself

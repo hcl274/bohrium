@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.3.2
+
+- finalize 门禁顺序 bug 修复：output_contract 检查在 primary_result/evidence 组装之前执行，契约点名这两个字段时被误判缺失、status 被压成 partial；改为用组装后的视图检查（lora.pdf 全译 959/959 段后 status=ok、coverage 1.0、fail_count=0；注入缺陷 10,000×→9,000× 被 verify 正确捕获）。
+- 非阻塞记录（未改）：数字子串匹配对含 "10" 水印的段漏报（10,000→9,000）、字母间隔排版 "R EFERENCES" 标题未被识别为参考文献区。
+
 ## 1.3.1
 
 - quote 核验容忍 PDF 行尾断词连字符（"Convolu-"+"tional" 软换行连接）：新增 `_common.quote_match`，对以"词干+连字符"结尾的 quote 按连接后形式核验命中；词干须在原文逐字命中且后接续词（防伪造保证不削弱），`evidence[]` 以 `quote_break`/`quote_break_note` 诚实标注原始换行断词，quote 字段保留原始行尾连字符（attention.pdf 上 4 条假阴性证据全部消除）。

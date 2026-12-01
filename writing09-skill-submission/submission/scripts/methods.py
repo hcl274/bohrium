@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.4.1)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.4.2)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
 自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
@@ -967,6 +967,8 @@ _PARAM_ALIASES = {
     "weightdecay": "weight_decay", "l2": "weight_decay", "l2_weight": "weight_decay",
     "droprate": "dropout", "drop_rate": "dropout",
     "trainsize": "train_size", "train_ratio": "train_size",
+    # LoRA 风格键：rank/r 与 alpha 归并到单字母规范键，使笔记/配置可互比。
+    "lora_r": "r", "lora_rank": "r", "rank": "r", "lora_alpha": "alpha",
 }
 
 
@@ -1022,6 +1024,11 @@ _PROSE_PARAM_NAMES = {
     "train size": "train_size", "train_size": "train_size", "训练集比例": "train_size",
     "test size": "test_size", "test_size": "test_size", "测试集比例": "test_size",
     "temperature": "temperature", "温度": "temperature",
+    # LoRA / 低秩适应：秩与缩放因子。单字母「r」不单独成词（易误命中），
+    # 用「rank r / 秩 r」组合词表达；alpha 含希腊字母 α。
+    "lora rank": "r", "rank r": "r", "秩 r": "r", "秩": "r", "rank": "r",
+    "lora alpha": "alpha", "lora_alpha": "alpha", "缩放因子": "alpha",
+    "alpha": "alpha", "α": "alpha",
 }
 
 # 只允许「数值在前、名称在后」的计数型写法（如「训练 5 个 epoch」「5 epochs」）。
@@ -1043,7 +1050,7 @@ def _prose_alt(names):
 
 
 _PROSE_NUM = NUM_RE.pattern
-_PROSE_CONN = (r"[ \t]*(?:为|设为|设置为|取|取为|取值|设|设置|是|等于|＝|：|:|=|"
+_PROSE_CONN = (r"[ \t]*(?:固定为|定为|为|设为|设置为|取|取为|取值|设|设置|是|等于|＝|：|:|=|"
                r"\bof\b|\bto\b|\bat\b|\bis\b|\bwas\b|\bwas\s+set\s+to\b|\bwere\s+set\s+to\b|"
                r"\bset\s+to\b|\btook\b|\bused\b|\bequal\s+to\b|\bequals\b|"
                r"\babout\b|\bapprox(?:imately)?\b)?[ \t]*")
@@ -2662,7 +2669,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.4.1"},
+        "script_versions": {"methods.py": "2.4.2"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)

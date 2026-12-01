@@ -1,6 +1,14 @@
 # CHANGELOG
 
-## 2.4.1（当前）
+## 2.4.2（当前）
+
+针对 LoRA 真实论文材料（lora.pdf + notes.md + config.yaml + train.log）修复：
+
+- `_PROSE_PARAM_NAMES` 缺 rank/r/α："秩 r 设置为 8""α 固定为 16" 等散文参数不抽取、注入冲突无法触发。新增 "rank r/秩 r/秩/rank/lora rank"→r、"α/alpha/缩放因子/lora_alpha"→alpha；`_PROSE_CONN` 增加"固定为|定为"；`_PARAM_ALIASES` 增加 lora_r/lora_rank/rank→r、lora_alpha→alpha。
+- 验证：r=8（notes.md:12、lora.pdf:575/621）、r=16（config.yaml:5）、α=16、dropout=0.05 全部带 file:line 抽取；注入 r 冲突被 C1 捕获；N01 命中注入的无来源数；selftest 46/46 无回归。
+- 非阻塞记录（未改）：PDF 表格行泄漏跨模型噪声（dataset="of/is/a"、r=-4 等）会制造少量噪音冲突；10,000×/350GB/35MB 等 GB/MB 单位值未抽取为事实。
+
+## 2.4.1
 
 针对真实论文端到端测试（Attention Is All You Need：notes.md + config.json + train.log + results.csv + attention.pdf）修复抽取与冲突检测缺陷：
 

@@ -1,4 +1,4 @@
-# paper-to-nanopublication（v1.1.1）
+# paper-to-nanopublication（v1.1.2）
 
 把科研论文关键结论拆成**可独立判断真假、逐条绑定证据、来源可追溯、可机器读取**的 Nanopublication 结构（三段式：assertions / provenance / publication，对应标准 nanopub 的 assertion/provenance/pubinfo 图）。
 

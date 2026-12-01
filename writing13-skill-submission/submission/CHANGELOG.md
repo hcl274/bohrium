@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.3 — 2026-12-01
+
+修复（真实论文源码端到端测试发现，材料：arXiv 2106.09685 LoRA 多文件源码）：
+
+- lint 把宏定义体内的 `\ref{#1}..#4` 参数令牌误报 undefined_ref（label 不可能为 `#n`），首轮 run 因此多出 4 条假 fail。在两处 ref/cite 收集点过滤 `^#\d+$` 参数令牌。
+- 验证：LoRA 源码 pdflatex 编译 26 页、byte_identical=true、62 键引用审计 0 未解析、preview 8 页、output_contract 真实回填；lint fail_count=0；selftest 6 例无回归。
+
 ## 1.7.2 — 2026-12-01
 
 修复（真实论文源码端到端测试发现，材料：arXiv 1706.03762 Attention Is All You Need 多文件源码）：

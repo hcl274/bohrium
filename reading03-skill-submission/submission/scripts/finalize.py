@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.1",
-    "prepare": "1.3.1",
-    "verify": "1.3.1",
-    "finalize": "1.3.1",
+    "_common": "1.3.2",
+    "prepare": "1.3.2",
+    "verify": "1.3.2",
+    "finalize": "1.3.2",
 }
 
 
@@ -491,7 +491,12 @@ def main(argv=None):
         })
 
     # output_contract 门禁：契约点名要求但结果缺失的字段/产物文件 → 缺口
-    gate_issues = check_contract_gate(result, result.get("output_contract", {}) or {}, artifacts)
+    # BUGFIX(reading03 test): gate 必须在 primary_result/evidence 组装之后检查，
+    # 否则契约里点名由 finalize 自身产出的字段（如 primary_result/evidence）会被误判缺失。
+    gate_view = dict(result)
+    gate_view["primary_result"] = primary
+    gate_view["evidence"] = evidence
+    gate_issues = check_contract_gate(gate_view, gate_view.get("output_contract", {}) or {}, artifacts)
     for field, sev in gate_issues:
         missing_info.append({
             "field": field,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.7.2）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.7.3）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -867,7 +867,9 @@ def _lint_text(text: str) -> list:
     if text.count("\\[") != text.count("\\]"):
         issues.append("math_display_unpaired")
     labels = set(_LABEL_RE.findall(text))
-    refs = set(_REF_RE.findall(text))
+    # #1..#9 are TeX parameter tokens inside \def/\newcommand bodies, not label
+    # keys (\label{...} can never receive a "#n"); never report them as refs.
+    refs = {r.strip() for r in _REF_RE.findall(text) if not re.match(r"^#\d+$", r.strip())}
     for r in refs:
         if r not in labels:
             issues.append(f"undefined_ref={r}")
@@ -950,9 +952,11 @@ def cmd_lint(wk_dir: Path, result: dict) -> dict:
             issues.append(f"{rel}:{issue}")
         all_labels.extend((rel, x) for x in _LABEL_RE.findall(text))
         for group in _REF_RE.findall(text):
-            refs.update(k.strip() for k in re.split(r"\s*,\s*", group) if k.strip())
+            refs.update(k.strip() for k in re.split(r"\s*,\s*", group)
+                        if k.strip() and not re.match(r"^#\d+$", k.strip()))
         for group in _CITE_RE.findall(text):
-            cited_keys.update(k.strip() for k in re.split(r"\s*,\s*", group) if k.strip())
+            cited_keys.update(k.strip() for k in re.split(r"\s*,\s*", group)
+                              if k.strip() and not re.match(r"^#\d+$", k.strip()))
         bibitem_keys.update(_BIBITEM_RE.findall(text))
     label_names = [x[1] for x in all_labels]
     for label in sorted(set(label_names)):
@@ -3291,7 +3295,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.7.2", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.7.3", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}

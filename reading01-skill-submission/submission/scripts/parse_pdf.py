@@ -317,10 +317,28 @@ def _words_to_blocks(page: int, words: list, gutter: float | None = None) -> lis
     """Group bbox words into line blocks, splitting two-column lines at gutters."""
     # Group by y-center; use a tolerance derived from the median word height.
     heights = sorted((w[3] - w[1]) for w in words if w[3] > w[1])
-    tol = (heights[len(heights) // 2] if heights else 10.0) * 0.6
+    med_h = heights[len(heights) // 2] if heights else 10.0
+    tol = med_h * 0.6
     tol = max(tol, 3.0)
+    # Rotated margin rails (arXiv's vertical side rail) are very tall, narrow
+    # words whose y-centre still lands inside a body line's tolerance band, so
+    # they fuse into the line ("Dec of networks ...").  Split such words off
+    # into their own blocks first; _mark_side_rails can then classify them.
+    page_x0 = min((w[0] for w in words), default=0.0)
+    page_x1 = max((w[2] for w in words), default=0.0)
+    body, rail = [], []
+    for w in words:
+        h = w[3] - w[1]
+        narrow = (w[2] - w[0]) <= 40
+        tall = h >= med_h * 2.0
+        left_edge = w[0] <= page_x0 + 6 and w[0] < 45
+        right_edge = w[2] >= page_x1 - 5 and w[2] > 500
+        if tall and narrow and (left_edge or right_edge):
+            rail.append(w)
+        else:
+            body.append(w)
     rows = {}
-    for w in sorted(words, key=lambda w: (w[1], w[0])):
+    for w in sorted(body, key=lambda w: (w[1], w[0])):
         placed = False
         for key in rows:
             if abs(key - (w[1] + w[3]) / 2) <= tol:
@@ -342,7 +360,6 @@ def _words_to_blocks(page: int, words: list, gutter: float | None = None) -> lis
     gutter_gap = max(7.0, med_gap * 1.6)
 
     blocks = []
-    bi = 0
     for key in sorted(rows):
         items = sorted(rows[key], key=lambda w: (w[0], w[1]))
         for seg in _split_line_at_gaps(items, gap_pt=18.0, gutter=gutter,
@@ -353,12 +370,21 @@ def _words_to_blocks(page: int, words: list, gutter: float | None = None) -> lis
             if not text.strip():
                 continue
             blocks.append({
-                "id": f"U{page:04d}{bi:03d}", "page": page,
+                "id": "", "page": page,
                 "x0": round(min(s[0] for s in seg), 1), "y0": round(min(s[1] for s in seg), 1),
                 "x1": round(max(s[2] for s in seg), 1), "y1": round(max(s[3] for s in seg), 1),
                 "text": text.strip(), "type": "text", "col": 0,
             })
-            bi += 1
+    for w in rail:
+        blocks.append({
+            "id": "", "page": page,
+            "x0": round(w[0], 1), "y0": round(w[1], 1),
+            "x1": round(w[2], 1), "y1": round(w[3], 1),
+            "text": str(w[4]).strip(), "type": "text", "col": 0,
+        })
+    blocks.sort(key=lambda b: (b["y0"], b["x0"]))
+    for i, b in enumerate(blocks):
+        b["id"] = f"U{page:04d}{i:03d}"
     return blocks
 
 
@@ -520,9 +546,13 @@ def _mark_side_rails(blocks: list, page_dims: dict) -> int:
                 continue
             if side == "left":
                 gap = min(b["x0"] for b in others) - max(b["x1"] for b in strip)
+                flush = all(b["x0"] <= w * 0.035 for b in strip)
             else:
                 gap = min(b["x0"] for b in strip) - max(b["x1"] for b in others)
-            if gap < 30:
+                flush = all(b["x1"] >= w * 0.965 for b in strip)
+            # A strip that is flush against the paper edge is allowed a smaller
+            # gap to the text column (arXiv rails can sit ~14pt from the text).
+            if gap < 30 and not (flush and gap >= 10):
                 continue
             for b in strip:
                 b["chrome"] = "side_rail"
@@ -1202,6 +1232,8 @@ def _bbox_rows(words: list) -> list:
 
 def _split_cells(ws: list, gap: float = 8.0) -> list:
     """Split a left-to-right word line into cells at horizontal gaps >= gap."""
+    if not ws:
+        return []
     ws = sorted(ws, key=lambda w: w[0])
     cells = []
     cur = [ws[0]]
@@ -2091,9 +2123,19 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
     title_block = ""
     author_blocks, affil_blocks, abstract_blocks = [], [], []
 
-    # Title: tallest non-caption text/heading block in the top region.
-    top = [b for b in page1[:30] if b["type"] in ("text", "heading")
-           and not _CAPTION_RE.match(b["text"].strip()) and len(b["text"].strip()) > 3]
+    # Title: tallest non-caption text/heading block in the top region.  When an
+    # Abstract heading exists, only blocks above it are title material (figure
+    # tick labels below it are not); pure numbers and e-mail lines are never
+    # titles.
+    cut = None
+    for b in page1:
+        if re.match(r"^Abstract(?:\s*$|\s*[:.]\s*)", b["text"].strip(), re.IGNORECASE):
+            cut = b["y0"]
+            break
+    cand = page1 if cut is None else [b for b in page1 if b["y0"] < cut]
+    top = [b for b in cand if b["type"] in ("text", "heading")
+           and not _CAPTION_RE.match(b["text"].strip()) and len(b["text"].strip()) > 3
+           and not b["text"].strip().isdigit() and "@" not in b["text"]]
     if top:
         tb = max(top, key=lambda b: ((b["y1"] - b["y0"]), len(b["text"])))
         if (tb["y1"] - tb["y0"]) >= 6:
@@ -2120,6 +2162,8 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
             continue
         if b["type"] == "heading" or _CAPTION_RE.match(t) or len(t) <= 1:
             continue
+        if not re.search(r"[A-Za-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", t):
+            continue  # numeric tick labels / footnote markers are not authors
         if _AFFIL_KEYWORDS.search(t):
             affil_lines.append(t)
             affil_blocks.append(b.get("id", ""))

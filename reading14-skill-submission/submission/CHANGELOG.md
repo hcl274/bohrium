@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2（2026-12-01）
+
+修复（bert.pdf 真实论文端到端测试发现）：
+
+- `demo` 真实 PDF 模式未清理 work 目录残留的 `part_*.json`/`assertions.json`，先跑合成 demo 再跑真实 PDF 会混入 20 条合成断言（违反 README「如实 0 断言」承诺）。在 real_pdf 分支加入清理。
+
+验证：bert.pdf（16 页/959 段）真实端到端 10 断言/21 证据、status=ok、连字符双向匹配（hyphen_removed/hyphen_kept）正常记录；selftest 7/7 + 20 条样例回归、demo 合成/真实两路径均通过。
+
 ## 1.1.1（2026-12-01）
 
 修复（真实论文 Attention Is All You Need 端到端测试发现）：

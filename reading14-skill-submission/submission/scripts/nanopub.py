@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.1
+版本：1.1.2
 """
 
 from __future__ import annotations
@@ -368,10 +368,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.1",
+                                                "version": "1.1.2",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.1",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.2",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -786,6 +786,16 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
             C.write_result(result)
             print(json.dumps({"status": "failed", "error": f"not a readable PDF: {real_pdf}"}))
             return
+        # BUGFIX (test round): purge stale assertion drafts so a previous run's
+        # part_*.json / assertions.json cannot leak into this real-PDF demo run.
+        # Without this, running the synthetic demo first in the same work dir
+        # made the real-PDF run "inherit" the 20 synthetic sample assertions,
+        # contradicting the README guarantee of 0 assertions in this mode.
+        for stale in list(wk_dir.glob("part_*.json")) + [wk_dir / "assertions.json"]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
         demo_in = wk_dir / "demo_input"
         if demo_in.exists():
             shutil.rmtree(demo_in, ignore_errors=True)
@@ -825,12 +835,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.1", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.2", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.1",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.2",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -990,7 +1000,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.1"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.2"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):
