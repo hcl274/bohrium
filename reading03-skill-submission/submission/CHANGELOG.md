@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 1.3.7
+
+- 标题块验收修复（finalize.py，attention.pdf v7 回归）：标题行与 arXiv 前缀合并时（"Attention Is All You Need arXiv:1706.03762v7 [cs.CL] 2 Aug 2023 Ashish Vaswani∗ …"），`_title_run_accepted` 曾因 run 之后是 arXiv/日期类 token 而整行拒收，回退到错误行（title="Conference on Neural Information Processing Systems NIPS"、authors="Long Beach"）。现在 arXiv:…/[cs.CL]/年份/月份/日期与作者标记粘连名（"Vaswani∗"）都视为「可裁剪尾巴」：title 取 run 本身、尾巴交给作者解析（纯数字括号 "[12]" 引用不算尾巴）；run 内混入月份等日期水印时从该 token 处截断。
+- 作者提取加固（finalize.py）：上标作者标记与名字粘连（attention.pdf v7 的 "Vaswani∗"/"Gomez∗†"/"Polosukhin∗‡"）先剥尾随标记、名字入簇后立即 flush，不再把 "Ashish" 单独当成作者；机构模式内前一个 token 为全小写字母词（"University of Toronto" 的 of）时保持机构模式，防把机构名尾词误当作者。attention.pdf v7 现在完整提取 8 位作者（Ashish Vaswani、Noam Shazeer、Niki Parmar、Jakob Uszkoreit、Llion Jones、Aidan N. Gomez、Łukasz Kaiser、Illia Polosukhin），title="Attention Is All You Need"。
+- 诚实降级（finalize.py）：标题/作者提取失败或明显错误时（title 为空、不含任何标题样式词，或 authors 为空）在 result 级记录 degradation（where=finalize.title_meta）并在 document.notes 追加说明，不再静默无痕（此前失败时 status 照常判 ok、不留任何痕迹）。
+- selftest 新增夹具：`title_arxiv_merged_real`（attention.pdf v7 真实合并标题块全文，含 arXiv 前缀与粘连标记）与 `title_degradation_on_failure`（全小写正文 → title 明显错误 → degradation+note 必须落盘）；`negative_empty_input` 追加标题降级断言。原 15 组全部保持通过。
+- 版本 1.3.6 → 1.3.7（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.6
 
 - verify/finalize 数字口径统一（finalize.py + _common.py + verify.py）：S4/S5/S5b 核验核心（整词数字 token、千分位归一化、×10^k 量级缩放等价、单位等价换算）移入 `_common.py` 作为共享实现，`verify.check_segment` 与 `finalize._key_tokens_missing` 复用同一份逻辑。修复「verify 通过、finalize 误罚」：合法量级改写 "4.5 million"→"450 万" 此前 verify S4 判通过，但 finalize 用裸子串匹配把 '4.5' 判缺失 → evidence 未核验 → required 缺口压成 partial；现在两条路径同口径，合法改写不再被罚，丢量级词的 "4.5 million"→"450" 仍被捕获。新增 selftest 夹具 `finalize_magnitude_rewrite`（finalize e2e：evidence 全 verified、无 required 缺口、status=ok，含负例对照）。

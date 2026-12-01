@@ -1,7 +1,7 @@
 ---
 name: paper-to-structured-notes
 description: 把科研文献（PDF/TXT/MD/DOCX/TEX/HTML 或 case.json 内嵌正文）整理成与论文自身章节对齐、字段齐备、可回链复核、可继续复用的结构化笔记（论文卡片六字段 + 分节笔记 + 知识点清单 + 逐字证据锚点）。提供段落级锚点 P页-S节-Para段、图表锚点 Fig./Table/Eq、双栏阅读顺序纠正、数值保真与出处归属机械预警、output_contract 合规门禁。当任务涉及文献总结、结构化笔记、论文卡片、章节摘要、知识点提取、来源回链时使用。触发词：总结、笔记、结构化笔记、论文卡片、章节摘要、知识点、summarize、notes。
-version: 1.3.6
+version: 1.3.7
 license: MIT
 ---
 
@@ -55,7 +55,7 @@ license: MIT
 
 1. **章节识别非空**（`extract`）：`sections[]` 非空且每节有 `id/heading/page/is_core`；真实标题须为大写开头/编号形式，小写断行残句（如 "results to the base model."）不得成为章节；表格表头行（"1 N 1 M"）、题注式行（"1. Question: …"）、括号表格单元格（"76 BERTBASE (Left-to-Right)"）、年份句首（"2017). …"）不得成为章节；pdftotext -layout 双栏并排行（"3     BERT" + 右栏正文）先在栏缝（最大空白段）拆分，再按「编号 + 标题 / 单个标题词」匹配碎片（对侧必须是正文，目录页码行不切章）；疑似自定义标题（含被拒绝的残句与附录碎片）写入 `heading_uncertainty`（带 `reason`），不静默漏切。
 2. **段落级锚点粒度**（`extract`）：fitz 主路径按块间距切段；pdftotext -layout 回退路径用空行 + 左缘缩进信号切段（不再 1 节 1 段），每段生成 `P页-S节-Para段` 锚点。
-3. **标题选取**（`extract`→`finalize`）：`document.title` 取首页最大字号（fitz）或 Abstract 前居中标题形态行（回退），版权/许可行不参与；首页顶部紧邻的两行大标题行合并为完整标题（"BERT: Pre-training … for" + "Language Understanding"），断词尾行（"…L AN -"）不合并；TXT 路径回退到 Front matter 首个标题形态行。
+3. **标题选取**（`extract`→`finalize`）：`document.title` 取首页最大字号（fitz）或 Abstract 前居中标题形态行（回退），版权/许可行不参与；首页顶部紧邻的两行大标题行合并为完整标题（"BERT: Pre-training … for" + "Language Understanding"）——同一文本块紧邻即合并，跨文本块（bert.pdf 标题两行分属 blk 0/1）在字号一致（±0.3pt）、行顶距 ≤1.2× 行高、中线/左缘对齐时也合并；断词尾行（"…L AN -"）不合并；TXT 路径回退到 Front matter 首个标题形态行。
 4. **C1 quote 逐字匹配**：`normalize_quote(quote)` 后必须在全文 `normalize_quote(full_text)` 中命中，否则 `quote_ok=false`。
 5. **C2 锚点校验**：段落锚点 `P页-S节-Para段` 必须命中 `anchor_map`（含页号一致性）；`pN` 页码必须落在实际页码范围（否则 `not_found`）；`Fig./Table/Eq` 必须在 `float_refs` 中真实存在；`§Heading ¶N` 按去编号标题词匹配；`L行号` 判 `verified_loose`；非空但无页/节/行的锚点判 `verified_inline`。
 6. **C3 论文卡片六字段**：`research_question/data/methods_conditions/findings/limitations/conclusion` 六键非空即计已记录，缺键报 `paper_card_missing`。

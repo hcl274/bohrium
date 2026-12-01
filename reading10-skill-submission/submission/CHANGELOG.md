@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.7 (2026-12-01)
+
+修复（bert.pdf 端到端测试发现）：
+
+- **fitz 路径双行标题跨文本块合并**：`_title_candidates_fitz` 此前只允许同一 PyMuPDF 文本块内相邻两行合并（`nxt["blk"] == rl["blk"]`），而 bert.pdf 首页两行标题分属 blk 0 / blk 1（同 14.3pt、行顶距 15.9pt、中线对齐），标题被截断为 "BERT: Pre-training of Deep Bidirectional Transformers for"。新增 `_title_adjacent_lines_compatible`：跨块相邻行在**字号一致（±0.3pt，挡 gpt3 标题行 vs 作者行）、行顶垂直间距 ≤1.2× 较小行高（同一行距内的自然换行）、水平对齐兼容（中线对齐或左缘对齐，偏差 ≤0.5× 较小行高）**时才放行合并；内容层保守规则不变（首行以字母结尾且 ≥6 词、次行 1–3 词 Title Case、断词 "-" 不合并，lora "…L AN -" 保持截断形态、作者行不合并）。bert.pdf 标题恢复为完整两行 "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"。
+- selftest 在 `two_line_title_merge` 组新增跨块夹具（纯函数复刻 bert.pdf 两行几何 + 三个负例：断词/字号不一致/行距过宽；fitz 可用时另跑真实 `_title_candidates_fitz` 两文本块合成 PDF 路径），27 组回归全部保持通过；lora/gpt3 标题与 bert 章节数不回归。
+- 其他：`result.json.runtime.script_versions.notes` 同步 1.3.7。
+
 ## 1.3.6 (2026-12-01)
 
 修复（bert/resnet 端到端测试发现）：

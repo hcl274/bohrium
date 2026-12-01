@@ -1536,6 +1536,65 @@ def cmd_selftest() -> dict:
                   and "Illia Polosukhin" in a8_clusters,
         }
 
+        # --- 单元级：v1.3.7 回归——attention.pdf v7 真实合并标题块
+        # （标题 + arXiv:1706.03762v7 + [cs.CL] + 日期 + 粘连标记作者 + 机构/邮箱
+        # 全部合并在一段）：title 必须取 "Attention Is All You Need"（arXiv 前缀等
+        # 为可裁剪尾巴，不得拒收后回退到 "Conference on Neural …" 行），authors
+        # 必须完整取出 8 位（标记与名字粘连 "Vaswani∗" 也能切簇）。 ---
+        segs_arxiv = [{"id": "S0001-002", "page": 1, "col": 0, "type": "text",
+                       "text": (
+                           "Attention Is All You Need arXiv:1706.03762v7  [cs.CL]  2 Aug 2023 "
+                           "Ashish Vaswani∗ Noam Shazeer∗ Niki Parmar∗\n"
+                           "Google Research\nnikip@google.com Jakob Uszkoreit∗\n"
+                           "Google Research\nusz@google.com Google Brain\n"
+                           "avaswani@google.com Google Brain\nnoam@google.com Llion Jones∗\n"
+                           "Google Research\nllion@google.com Aidan N. Gomez∗†\n"
+                           "University of Toronto\naidan@cs.toronto.edu Łukasz Kaiser∗ Google Brain\n"
+                           "lukaszkaiser@google.com Illia Polosukhin∗‡\n"
+                           "illia.polosukhin@gmail.com")}]
+        arxiv = F._title_meta(segs_arxiv)
+        arxiv_clusters = [c.strip() for c in arxiv["authors"].split(",") if c.strip()]
+        results["title_arxiv_merged_real"] = {
+            "title": arxiv["title"],
+            "authors": arxiv["authors"],
+            "cluster_count": len(arxiv_clusters),
+            "title_ok": arxiv["title"] == "Attention Is All You Need",
+            "authors_ok": (len(arxiv_clusters) == 8
+                           and "Ashish Vaswani" in arxiv_clusters
+                           and "Aidan N. Gomez" in arxiv_clusters
+                           and "Łukasz Kaiser" in arxiv_clusters
+                           and "Illia Polosukhin" in arxiv_clusters
+                           and "@" not in arxiv["authors"]),
+        }
+
+        # --- v1.3.7 回归：标题/作者提取失败或明显错误必须显式记 degradation +
+        # note（result 级），不得静默无痕。全小写正文 → title 无标题样式词。 ---
+        in_dir6 = base / "in_nodeg"; wk6 = base / "work_nodeg"; out6 = base / "out_nodeg"
+        in_dir6.mkdir(parents=True)
+        (in_dir6 / "case.json").write_text(
+            json.dumps({"case_id": "selftest-nodeg"}), encoding="utf-8")
+        (in_dir6 / "paper.txt").write_text(
+            "just some lowercase body text without any title case words in it\n",
+            encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir6)
+        _os.environ[C._ENV_WORK] = str(wk6)
+        _os.environ[C._ENV_OUTPUT] = str(out6)
+        main(["run"])
+        F.main([])
+        nodeg = C.read_json(out6 / "result.json", {})
+        nodeg_doc = nodeg.get("primary_result", {}).get("document", {}) or {}
+        nodeg_degs = [d for d in nodeg.get("degradations", [])
+                      if d.get("where") == "finalize.title_meta"]
+        results["title_degradation_on_failure"] = {
+            "degradations": nodeg_degs,
+            "notes": nodeg_doc.get("notes", ""),
+            "authors": nodeg_doc.get("authors", ""),
+            "ok": (bool(nodeg_degs)
+                   and "标题" in (nodeg_doc.get("notes", "") or "")
+                   and "作者" in (nodeg_doc.get("notes", "") or "")
+                   and nodeg_doc.get("authors", "x") == ""),
+        }
+
         # --- 单元级：字母间隔 References 标题开启参考文献区，区后条目判 ref ---
         segs_ref = _segments_from_text(
             "R EFERENCES\n\n[1] Armen Aghajanyan. Intrinsic Dimensionality. arXiv:2012.13255, 2020.\n\n"
@@ -1576,6 +1635,8 @@ def cmd_selftest() -> dict:
             "status": neg.get("status"),
             "fields": len([k for k in C._RESULT_FIELDS if k in neg]),
             "errors": len(neg.get("errors", [])),
+            "title_degradation_recorded": any(
+                d.get("where") == "finalize.title_meta" for d in neg.get("degradations", [])),
         }
     finally:
         for k, v in env_backup.items():

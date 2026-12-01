@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.6",
-    "prepare": "1.3.6",
-    "verify": "1.3.6",
-    "finalize": "1.3.6",
+    "_common": "1.3.7",
+    "prepare": "1.3.7",
+    "verify": "1.3.7",
+    "finalize": "1.3.7",
 }
 
 
@@ -151,14 +151,23 @@ def _title_run(text: str) -> str:
     return _title_run_span(text)[0]
 
 
+# 标题 run 之后与作者名粘连的上标标记（"Vaswani∗"、"Gomez∗†"、"Polosukhin∗‡"）：
+# 视为标题块的可裁剪尾巴（作者部分），不因此拒收标题 run。
+_MARKER_GLUED_TAIL_RE = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ.'’\-]*[∗*†‡§]+$")
+
+
 def _title_run_accepted(text: str, run: str, start_idx: int | None = None) -> bool:
     """Is a Title-Case run a plausible title for its line?
 
     Accept when the run covers the whole line, or when it is followed by a
     date/authors part (digit- or symbol-leading token, or an email/花括号
-    机构邮箱块) of a merged title block and has >=3 words. A run followed by
-    a lowercase word is body text (e.g. "The Transformer architecture is
-    proposed here."), not a title.
+    机构邮箱块) of a merged title block and has >=3 words. v1.3.7 起，run 之后
+    的 arXiv:1706.03762v7 / [cs.CL] / 日期（2 Aug 2023）等页首水印残片以及与
+    名字粘连的作者标记（Vaswani∗）也视为可裁剪尾巴：title 取 run 本身、尾巴
+    交给作者解析，而不是整行拒收后回退到错误行（attention.pdf v7 曾因此把
+    title 取成 "Conference on Neural Information Processing Systems NIPS"）。
+    A run followed by a lowercase word is body text (e.g. "The Transformer
+    architecture is proposed here."), not a title.
     """
     tokens = (text or "").split()
     run_tokens = run.split()
@@ -171,12 +180,23 @@ def _title_run_accepted(text: str, run: str, start_idx: int | None = None) -> bo
         idx = start_idx
     if idx + len(run_tokens) >= len(tokens):
         return True
-    nxt = tokens[idx + len(run_tokens)].strip(".,;:()[]\"'“”„«»")
+    nxt_raw = tokens[idx + len(run_tokens)]
+    nxt = nxt_raw.strip(".,;:()[]\"'“”„«»")
     if not nxt:
         return True
     if nxt[0].isdigit():
         return True
     if nxt[0] in "∗*†‡@&©" or "@" in nxt or nxt.startswith("{"):
+        return len(run_tokens) >= 3
+    # v1.3.7：水印/日期类尾巴与粘连标记尾巴 → 按标题块接受（可裁剪尾巴）。
+    # 纯数字括号（"[12]" 引用）不视为标题尾巴，避免把带引用的正文误判成标题。
+    wm_raw = _WATERMARK_TOKEN_RE.match(nxt_raw)
+    wm = _WATERMARK_TOKEN_RE.match(nxt)
+    if wm_raw or wm:
+        cand = (wm_raw or wm).group(0)
+        if not (cand.startswith("[") and not re.search(r"[A-Za-z]", cand)):
+            return len(run_tokens) >= 3
+    if _MARKER_GLUED_TAIL_RE.match(nxt):
         return len(run_tokens) >= 3
     return False
 
@@ -286,6 +306,9 @@ def _extract_authors_from_tail(tail_tokens: list) -> str:
     v1.3.5 增强：容忍中间名缩写（Aidan N. Gomez）、拉丁扩展字母（Łukasz Kaiser）；
     人名簇过长时按「下一词是缩写 + 簇内已有缩写」信号切分（attention.pdf 的
     第二作者行 Llion Jones | Aidan N. Gomez | Łukasz Kaiser），可完整取出 8 位作者。
+    v1.3.7 增强：上标作者标记与名字粘连（attention.pdf v7 的 "Vaswani∗"、
+    "Gomez∗†"、"Polosukhin∗‡"）——先剥尾随标记，剥出名字入簇后立即 flush
+    （标记 = 该作者簇的结束），不再把 "Ashish" 单独当成作者。
     """
     authors = []
     cur = []
@@ -301,6 +324,14 @@ def _extract_authors_from_tail(tail_tokens: list) -> str:
     for i, tok in enumerate(tail_tokens):
         raw = tok.strip(",;:()[]\"'")  # 保留尾随句点：中间名缩写 "N." 不丢点
         if not raw:
+            continue
+        # v1.3.7：剥掉与名字粘连的尾随作者标记（∗†‡§）；标记即作者簇结束信号。
+        raw_stripped = raw.rstrip(" ∗*†‡§")
+        trailing_marker = raw_stripped != raw
+        raw = raw_stripped
+        if not raw:  # 纯标记 token（如单独的 ∗）：与原来一样 flush + 退出机构模式
+            _flush()
+            affil_mode = False
             continue
         if _INITIAL_RE.match(raw):
             if not affil_mode:
@@ -325,13 +356,23 @@ def _extract_authors_from_tail(tail_tokens: list) -> str:
             continue
         prev_raw = tail_tokens[i - 1].strip(",;:()[]\"'") if i > 0 else ""
         if affil_mode:
-            if _NAME_WORD_RE.match(t2) and not _NAME_WORD_RE.match(prev_raw):
-                affil_mode = False  # 机构区后新起的人名行（邮箱/标记等非人名 token 之后）
+            # 机构区后新起的人名行（邮箱/标记等非人名 token 之后）。
+            # v1.3.7：前一个 token 是全小写字母词（"University of Toronto" 的
+            # of）时保持机构模式，防止把机构名尾词（如未知大学的 "Amsterdam"）
+            # 误当作者。带尾随标记的人名（"…gmail.com Vaswani∗"）立即成簇。
+            if (_NAME_WORD_RE.match(t2) and not _NAME_WORD_RE.match(prev_raw)
+                    and not (prev_raw.isalpha() and prev_raw.islower())):
+                affil_mode = False
                 cur = [t2]
+                if trailing_marker:
+                    _flush()
             continue
         if _NAME_WORD_RE.match(t2):
             nxt_raw = tail_tokens[i + 1].strip(",;:()[]\"'") if i + 1 < n else ""
-            if _INITIAL_RE.match(nxt_raw) and len(cur) >= 2:
+            if trailing_marker:
+                cur.append(t2)
+                _flush()
+            elif _INITIAL_RE.match(nxt_raw) and len(cur) >= 2:
                 _flush()  # "… Jones | Aidan N. Gomez"：缩写前的名字开启新簇
                 cur = [t2]
             elif len(cur) >= 3 and any(_INITIAL_RE.match(c) for c in cur):
@@ -367,6 +408,16 @@ def _title_meta(segments: list) -> dict:
             continue
         run, rtoks, start, end = _title_run_span(collapsed)
         if run and 4 <= len(rtoks) <= 120:
+            # v1.3.7：run 内混入月份/日期类水印残片（标题行与 arXiv 行合并、
+            # "Aug" 被读进 run，如 "…Is All You Need Aug 2023 …"）时，从第一个
+            # 此类 token 处截断 run（可裁剪尾巴），而不是整行拒收。
+            wm_cut = next((j for j, rt in enumerate(rtoks)
+                           if _WATERMARK_TOKEN_RE.match(rt)), None)
+            if (wm_cut is not None and wm_cut >= 4
+                    and not _TITLE_FUNC_RE.match(rtoks[wm_cut - 1])):
+                rtoks = rtoks[:wm_cut]
+                run = " ".join(rtoks)
+                end = start + wm_cut
             tail_toks = collapsed.split()[end:]
             tail_text = " ".join(tail_toks)
             # 行内作者簇裁剪（BERT 类标题块：标题+作者+机构+邮箱全在合并行）：
@@ -586,6 +637,45 @@ def build_primary_result(segments: list, tid_map: dict, glossary: list, meta: di
     }
 
 
+def _has_title_like_word(title: str) -> bool:
+    """title 是否含有标题样式词（首字母大写/全大写词）或 CJK 词。
+
+    用于「title 明显错误」的判定：像 "…is important for nlp." 这类全小写
+    残句不含任何标题样式词，属于提取失败；"LORA LOW-RANK …" 的全大写词
+    与 "Attention Is All You Need" 的 Title-Case 词都算有效标题词。
+    """
+    if re.search(r"[\u4e00-\u9fff]", title or ""):
+        return True
+    return any(_TITLE_WORD_RE.match(w.strip(".,;:()[]\"'“”„«»"))
+               for w in (title or "").split())
+
+
+def _record_title_meta_health(result: dict, primary: dict) -> None:
+    """标题/作者提取失败或明显错误时，在 result 级记录 degradation + note。
+
+    v1.3.7：此前 title/authors 提取失败时结果静默无痕（attention.pdf v7 曾把
+    title 取成 "Conference on Neural Information Processing Systems NIPS"、
+    authors 取成 "Long Beach" 却不留任何说明，status 照常判 ok）。现在：
+    title 为空、不含任何标题样式词，或 authors 为空时，记 degradation 并在
+    document.notes 追加说明，绝不静默。
+    """
+    doc = primary.get("document") or {}
+    title = (doc.get("title") or "").strip()
+    authors = (doc.get("authors") or "").strip()
+    problems = []
+    if not title:
+        problems.append("标题提取失败：document.title 为空，未识别出标题样式词串，请人工核对补齐。")
+    elif not _has_title_like_word(title):
+        problems.append(f"标题疑似错误：document.title={title[:100]!r} 不含标题样式词，请人工核对。")
+    if not authors:
+        problems.append("作者提取失败：document.authors 为空，未能可靠提取作者名单，请人工核对补充。")
+    for p in problems:
+        C.record_degradation(result, p, "finalize.title_meta")
+    if problems:
+        note = (doc.get("notes") or "").strip()
+        doc["notes"] = (note + " " + " ".join(problems)).strip()
+
+
 def _read_case(in_dir: Path) -> dict:
     """递归发现 case.json（与 prepare 的 discover_inputs 一致），避免只认根路径。"""
     root_case = C.read_json(in_dir / "case.json", {})
@@ -701,6 +791,7 @@ def main(argv=None):
 
     evidence = build_evidence(segments, tid_map, glossary)
     primary = build_primary_result(segments, tid_map, glossary, meta, coverage)
+    _record_title_meta_health(result, primary)
 
     # 状态自洽：先算必填字段缺口（missing_information），再由缺口定 status。
     # ok 只在「有材料、有译文、全覆盖、机械核验通过、证据通过、锁定术语有 quote、

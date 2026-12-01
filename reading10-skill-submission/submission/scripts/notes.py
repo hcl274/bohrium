@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.6）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.7）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.6"
+_VERSION = "1.3.7"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -1101,11 +1101,43 @@ def _title_merge_lines(t1: str, t2: str, gap: float, max_gap: float = 24.0) -> s
     return merged
 
 
+def _title_adjacent_lines_compatible(rl: dict, nxt: dict,
+                                     size_tol: float = 0.3) -> bool:
+    """跨文本块相邻两行是否像同一双行标题的两半（fitz 路径，回归 1.3.7）。
+
+    bert.pdf 的两行标题分属 blk 0 / blk 1（同 14.3pt、行顶距 15.9pt、中线对齐），
+    旧条件 `nxt["blk"] == rl["blk"]` 只允许同块合并，标题被截断成首行。
+    跨块放宽须同时满足（保守）：
+    * 字号一致（±0.3pt——挡住标题行与作者行/正文行跨块误合并，如 gpt3 标题
+      17.2pt 后接作者行 10.0pt）；
+    * 行顶垂直间距 ≤ 1.2 × 较小行高（同一行距内的自然换行）；
+    * 水平对齐兼容：两行中线对齐（居中标题）或左缘对齐（左对齐标题），
+      偏差 ≤ 0.5 × 较小行高。
+    内容层面的保守规则（首行以字母结尾、≥6 词；次行 1–3 词 Title Case；
+    断词 "-" 不合并）仍在 _title_merge_lines 中兜底。"""
+    h1 = float(rl.get("h") or 0.0)
+    h2 = float(nxt.get("h") or 0.0)
+    if h1 <= 0.0 or h2 <= 0.0:
+        return False
+    if abs(float(nxt.get("size") or 0.0) - float(rl.get("size") or 0.0)) > size_tol:
+        return False
+    hmin = min(h1, h2)
+    if float(nxt.get("y") or 0.0) - float(rl.get("y") or 0.0) > 1.2 * hmin:
+        return False
+    c1 = (float(rl.get("x0") or 0.0) + float(rl.get("x1") or 0.0)) / 2.0
+    c2 = (float(nxt.get("x0") or 0.0) + float(nxt.get("x1") or 0.0)) / 2.0
+    align = min(abs(c1 - c2), abs(float(rl.get("x0") or 0.0) -
+                                 float(nxt.get("x0") or 0.0)))
+    return align <= 0.5 * hmin
+
+
 def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
     """fitz 路径：取前 2 页 span 行，按字号优先打分（论文标题通常是首页最大字），
     作者/单位行（多人名、†∗ 脚注、机构、邮箱）被 _title_line_score 排除；
-    首页顶部（y 小）额外加分；首页同一文本块内紧邻的两行大字号行
-    （双行标题）按 _title_merge_lines 合并为完整标题。"""
+    首页顶部（y 小）额外加分；首页相邻两行大字号行（双行标题）按
+    _title_merge_lines 合并为完整标题——同一文本块内紧邻即合并；跨文本块
+    （bert.pdf 标题两行分属 blk 0/1）须字号一致（±0.3pt）、行顶距 ≤1.2× 行高
+    且中线/左缘对齐（_title_adjacent_lines_compatible）。"""
     raw_lines = []
     try:
         doc = fitz.open(str(pdf_path))
@@ -1124,10 +1156,13 @@ def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
                         size = max((sp.get("size", 0) for sp in ln.get("spans", [])), default=0)
                         if not text or size <= 0:
                             continue
-                        y = float(ln.get("bbox", blk.get("bbox") or [0, 0, 0, 0])[1])
+                        bb = ln.get("bbox", blk.get("bbox") or [0, 0, 0, 0])
+                        y = float(bb[1])
                         raw_lines.append({"text": text, "pno": pno, "y": y,
                                           "size": round(float(size), 1),
-                                          "blk": blk_idx})
+                                          "blk": blk_idx,
+                                          "x0": float(bb[0]), "x1": float(bb[2]),
+                                          "h": float(bb[3]) - float(bb[1])})
         finally:
             doc.close()
     except Exception:
@@ -1141,10 +1176,13 @@ def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
         text = rl["text"]
         y = rl["y"]
         size = rl["size"]
-        # 同一文本块内紧邻大字号行 → 双行标题合并（line bbox 间距放宽到 32pt）
+        # 首页相邻大字号行 → 双行标题合并（line bbox 间距放宽到 32pt）；
+        # 同块紧邻即合并，跨块须满足 _title_adjacent_lines_compatible
         if rl["pno"] == 0 and idx + 1 < len(raw_lines):
             nxt = raw_lines[idx + 1]
-            if nxt["pno"] == 0 and nxt["blk"] == rl["blk"] and size >= 12.0:
+            same_blk = nxt["blk"] == rl["blk"]
+            cross_ok = _title_adjacent_lines_compatible(rl, nxt)
+            if nxt["pno"] == 0 and size >= 12.0 and (same_blk or cross_ok):
                 merged = _title_merge_lines(text, nxt["text"], nxt["y"] - y,
                                             max_gap=32.0)
                 if merged and _title_line_score(merged, 0, 0, size) is not None:
@@ -2802,6 +2840,66 @@ def cmd_selftest() -> None:
              "text": "GUAGE M ODELS", "layout": True},
         ]
         ttl_nomerge_cands = _title_candidates_blocks(ttl_nomerge_blocks)
+        # --- 跨文本块双行标题（回归 1.3.7，bert.pdf：两行分属 blk 0 / blk 1）---
+        # 纯函数夹具：复刻 bert.pdf 首页两行标题的几何（14.3pt、行顶距 15.9、
+        # 中线对齐），验证跨块判定 + 内容规则合并为完整标题。
+        cross_rl = {"text": "BERT: Pre-training of Deep Bidirectional Transformers for",
+                    "pno": 0, "y": 70.7, "size": 14.3, "blk": 0,
+                    "x0": 116.5, "x1": 481.0, "h": 14.3}
+        cross_nxt = {"text": "Language Understanding", "pno": 0, "y": 86.6,
+                     "size": 14.3, "blk": 1, "x0": 220.9, "x1": 376.7, "h": 14.4}
+        cross_ok = _title_adjacent_lines_compatible(cross_rl, cross_nxt)
+        cross_merged = (_title_merge_lines(cross_rl["text"], cross_nxt["text"],
+                                           cross_nxt["y"] - cross_rl["y"],
+                                           max_gap=32.0) if cross_ok else None)
+        # 负例 1：字母间隔断词（lora "…L AN -"）跨块也不合并（首行末非字母）
+        lora_rl = {"text": "L O RA: L OW-R ANK A DAPTATION OF L ARGE L AN -",
+                   "pno": 0, "y": 80.5, "size": 17.2, "blk": 0,
+                   "x0": 108.4, "x1": 503.6, "h": 17.2}
+        lora_nxt = {"text": "GUAGE M ODELS", "pno": 0, "y": 100.4,
+                    "size": 17.2, "blk": 1, "x0": 108.4, "x1": 228.0, "h": 17.2}
+        lora_geom_ok = _title_adjacent_lines_compatible(lora_rl, lora_nxt)
+        lora_merged = (_title_merge_lines(lora_rl["text"], lora_nxt["text"],
+                                          lora_nxt["y"] - lora_rl["y"],
+                                          max_gap=32.0) if lora_geom_ok else None)
+        # 负例 2：字号不一致（gpt3 标题行 17.2pt vs 作者行 10.0pt）跨块不合并
+        gpt3_rl = {"text": "Language Models are Few-Shot Learners", "pno": 0,
+                   "y": 99.8, "size": 17.2, "blk": 0, "x0": 154.4, "x1": 457.6, "h": 17.2}
+        gpt3_nxt = {"text": "Tom B. Brown", "pno": 0, "y": 159.7,
+                    "size": 10.0, "blk": 1, "x0": 113.6, "x1": 179.3, "h": 11.4}
+        # 负例 3：行距过宽（同字号但行顶距 > 1.2× 行高）跨块不合并
+        gap_rl = {"text": "A Multi Line Title That Continues Here", "pno": 0,
+                  "y": 70.0, "size": 14.3, "blk": 0, "x0": 116.5, "x1": 481.0, "h": 14.3}
+        gap_nxt = {"text": "Second Line", "pno": 0, "y": 100.0,
+                   "size": 14.3, "blk": 1, "x0": 220.9, "x1": 376.7, "h": 14.3}
+        # fitz 可用时跑真实 _title_candidates_fitz 路径（两行分处两个文本块）
+        cross_fitz = {"fitz_available": False, "title": "", "merged_full_title": False}
+        _fz = _try_import_fitz()
+        if _fz is not None:
+            try:
+                cross_fitz["fitz_available"] = True
+                fz_pdf = base / "title_cross_blk.pdf"
+                _fz_doc = _fz.open()
+                _fz_page = _fz_doc.new_page(width=595.0, height=842.0)
+                try:  # 中线对齐（复刻 bert.pdf）：次行居中于首行
+                    _w1 = float(_fz.get_text_length(cross_rl["text"], fontsize=14.3))
+                    _cx = 116.5 + _w1 / 2.0
+                    _w2 = float(_fz.get_text_length(cross_nxt["text"], fontsize=14.3))
+                    _x2 = _cx - _w2 / 2.0
+                except Exception:
+                    _x2 = 116.5  # 无字体度量时退左对齐（x0 对齐分支）
+                _fz_page.insert_text((116.5, 85.0), cross_rl["text"], fontsize=14.3)
+                _fz_page.insert_text((_x2, 101.0), cross_nxt["text"], fontsize=14.3)
+                _fz_doc.save(str(fz_pdf))
+                _fz_doc.close()
+                _fz_cands = _title_candidates_fitz(fz_pdf, _fz)
+                cross_fitz["title"] = _fz_cands[0]["text"] if _fz_cands else ""
+                cross_fitz["merged_full_title"] = (
+                    cross_fitz["title"] ==
+                    "BERT: Pre-training of Deep Bidirectional Transformers for "
+                    "Language Understanding")
+            except Exception as _fz_exc:
+                cross_fitz["error"] = f"{type(_fz_exc).__name__}: {_fz_exc}"
         results["two_line_title_merge"] = {
             "title": ttl_merge_cands[0]["text"] if ttl_merge_cands else "",
             "merged_full_title": (ttl_merge_cands[0]["text"] ==
@@ -2814,6 +2912,16 @@ def cmd_selftest() -> None:
             "broken_word_not_merged": (ttl_nomerge_cands[0]["text"] ==
                                        "L O RA: L OW-R ANK A DAPTATION OF L ARGE L AN -")
                                        if ttl_nomerge_cands else False,
+            "cross_blk_compatible": cross_ok,
+            "cross_blk_merged_full_title": cross_merged ==
+                "BERT: Pre-training of Deep Bidirectional Transformers for "
+                "Language Understanding",
+            "cross_blk_lora_broken_word_not_merged": lora_merged is None,
+            "cross_blk_size_mismatch_not_merged":
+                not _title_adjacent_lines_compatible(gpt3_rl, gpt3_nxt),
+            "cross_blk_gap_too_wide_not_merged":
+                not _title_adjacent_lines_compatible(gap_rl, gap_nxt),
+            "cross_blk_fitz": cross_fitz,
         }
 
         # --- 被拒真实标题碎片进入 heading_uncertainty，目录页不误报（回归 1.3.5）---
