@@ -1,0 +1,8 @@
+{"role":"system","content":"You are an agent optimizing the reading01 Skill for the Bohrium product-arena challenge 阅读01｜文献文档解析 (product-arena-08-3027d350). Deliver a compilable, honest PDF-parsing workflow; do not fabricate hidden cases, answers, scores, or trajectories."}
+{"role":"user","content":"再提交一次最新的阅读01"}
+{"role":"assistant","content":"按当前规则，阅读01 已有 4 次出分，新提交不会进入前三次；仍按用户明确要求提交最新 v1.8。先复核真实论文回归、包结构和 dry-run，再创建 attempt。"}
+{"role":"tool","content":"bash: tests/real_regression.py --skill candidate-v1.8 => 5/5 papers pass. attention refs 40, tables 3; bert refs 59, tables 10; gpt3 refs 143, tables 23; resnet refs 66, tables 14; lora refs 64, tables 23; figure_caption_tables=0; bad_headings=[] for all five."}
+{"role":"tool","content":"bash: R01_TEST_SKILL=candidate-v1.8 tests/acceptance_fix_regression.py => 185/185 pass; tests/contract_regression.py => 12/12 pass; development 29/29, acceptance 28/28, holdout 28/28, scanned 11/11; parser selftest pass."}
+{"role":"tool","content":"bash: package audit candidate-v1.8 => 10 UTF-8 files, 224942 bytes, max 94694 bytes, no symlinks, no __pycache__. SKILL.md version 1.8.0, sha256 cf07fd497a3a554072bf876b950b8bfa3dae45555c8bd063c10390b24e231d45."}
+{"role":"tool","content":"bash: playground submit --dry-run --challenge-id product-arena-08-3027d350 --outputs candidate-v1.8 --trace submission-trace-v1.7.jsonl => status=dry_run, 10 expected outputs, 16 trace steps, bundle_bytes=481593, bundle_sha256=94230c58ecdbaf50d4b4e3c3ff24b16d1105a6aa1224e5fb747aae0ec994b9b8."}
+{"role":"assistant","content":"v1.8 的参考文献、表格和章节标题修正已通过真实论文与本地回归；现在用包含本轮修正的新 trace 提交。按前三次已出分规则，这次提交只作为独立验证记录，不声称会改变当前计分最高分。"}
