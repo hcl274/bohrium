@@ -1,1 +1,2 @@
-https://github.com/hcl274/bohrium/tree/ae9eefb49fbcb8b315dcf871989ce28a43c63ae0/writing08-skill-submission/submission
+https://github.com/hcl274/bohrium/tree/c10a2fdda42ec5c7266145ad1c57a69952b78a9b/writing08-skill-submission/submission
+SKILL.md
