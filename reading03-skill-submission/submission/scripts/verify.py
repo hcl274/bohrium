@@ -37,7 +37,6 @@ import json
 import re
 import sys
 import time
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import _common as C
@@ -46,31 +45,14 @@ _PLACEHOLDER_NOT_DONE = re.compile(r"〔待补:|〔未译:")
 _PLACEHOLDER_UNSURE = re.compile(r"〔存疑:")
 
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
-# S4 整词数字 token：千分位分组整体捕获（10,000 是一个 token 而非 "10"；
-# 逗号后可带空格："56, 355" 也是同一组；纯空格序列不按分组合并，
-# 避免表格单元格 "20 20 100 128" 被误并），紧贴字母的紧凑数字
-# （175B 的 175）也按 token 提取，避免 \b 边界漏报。
-_NUM_TOKEN_RE = re.compile(
-    r"\d{1,3}(?:,\s*\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?"
-    r"|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
-)
-# 量级词：175 billion -> 1750 亿 这类合法改写，数值按 ×10^k 缩放后视为保留
-# （v1.3.4 起实际判定走 _has_scale_word_after：中文量级词允许黏连"亿参数"，
-#  且缩放要求译文候选同样带同类显式量级；本正则保留供向后兼容引用。）
-_MAG_AFTER_RE = re.compile(
-    r"^\s*(?:billions?|trillions?|millions?|thousands?|hundreds?|"
-    r"亿|万|兆|千|百|十)\b",
-    re.IGNORECASE,
-)
-# 复合单位放前面，避免被单字符单位（如 m、s）提前截断；补裸 C（摄氏）与常见复合单位。
-_UNIT_PATTERN = (
-    r"\b\d+(?:\.\d+)?\s*(?:"
-    r"m/s|km/h|g/L|mg/L|mol/L|kW·h|kWh|W/m2|W/m²|J/kg|N·m|mPa·s|mm/s|cm/s|"
-    r"%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|µg|mol|mM|μM|µm|mL|L|°C|C|K|"
-    r"Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|V|mV|A|mA|W|kW|N|J|M|G|T|bit|byte|B"
-    r")\b"
-)
-_UNIT_RE = re.compile(_UNIT_PATTERN, re.IGNORECASE)
+# S4/S5/S5b 的数字与单位核验核心在 _common.py（verify 与 finalize 共用同一份
+# 量级缩放等价逻辑，见 C.missing_number_tokens / C.compute_unit_equivalence）：
+#   S4  数字 token 整词比对 + 千分位归一化（10,000↔10000 不误报，水印 "2106"
+#       中的 "10" 不掩盖 10,000→9,000，175B→176B 可捕获）；
+#   S4  量级改写容忍（×10^k，k=±1..3）：4.5 million↔450 万、175 billion↔
+#       1750 亿、110M↔0.11B、36M↔0.036B 合法；36M→360M 同后缀改数、
+#       裸数字 36→360 必须捕获；
+#   S5/S5b 单位后缀保留或精确换算（5 mg↔0.005 g、25 °C↔298.15 K 合法）。
 _CITE_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 _FORMULA_NUM_RE = re.compile(r"[\(\（]\d+(?:\.\d+)?[\)\）]")
 
@@ -96,133 +78,9 @@ _NEG_RE = re.compile(
     re.IGNORECASE,
 )
 
-# --- 单位换算基数表（value * base[unit] = SI 基准值；m 族与 M 族大小写敏感） ---
-_UNIT_BASE = {
-    # mass
-    "kg": Decimal("1e3"), "g": Decimal("1"), "mg": Decimal("1e-3"),
-    "μg": Decimal("1e-6"), "µg": Decimal("1e-6"),
-    # volume
-    "L": Decimal("1"), "mL": Decimal("1e-3"),
-    # length
-    "km": Decimal("1e3"), "m": Decimal("1"), "cm": Decimal("1e-2"),
-    "mm": Decimal("1e-3"), "μm": Decimal("1e-6"), "µm": Decimal("1e-6"),
-    "nm": Decimal("1e-9"),
-    # time
-    "h": Decimal("3600"), "min": Decimal("60"), "s": Decimal("1"),
-    "ms": Decimal("1e-3"),
-    # amount
-    "mol": Decimal("1"), "mM": Decimal("1e-3"),
-    "M": Decimal("1"), "μM": Decimal("1e-6"), "µM": Decimal("1e-6"),
-    # electric / energy / pressure / frequency
-    "Hz": Decimal("1"), "kHz": Decimal("1e3"), "MHz": Decimal("1e6"), "GHz": Decimal("1e9"),
-    "eV": Decimal("1"), "keV": Decimal("1e3"), "MeV": Decimal("1e6"), "GeV": Decimal("1e9"),
-    "Pa": Decimal("1"), "kPa": Decimal("1e3"), "MPa": Decimal("1e6"),
-    "V": Decimal("1"), "mV": Decimal("1e-3"), "kV": Decimal("1e3"),
-    "A": Decimal("1"), "mA": Decimal("1e-3"),
-    "W": Decimal("1"), "mW": Decimal("1e-3"), "kW": Decimal("1e3"),
-    "J": Decimal("1"), "kJ": Decimal("1e3"),
-    # temperature (handled by offset, not scale)
-    "°C": None, "C": None, "K": None,
-}
 
-
-def _num_tokens(text: str) -> list:
-    return [m.group(0) for m in _NUM_TOKEN_RE.finditer(text or "")]
-
-
-def _num_tokens_with_pos(text: str) -> list:
-    return [(m.group(0), m.end()) for m in _NUM_TOKEN_RE.finditer(text or "")]
-
-
-def _num_tokens_with_ctx(text: str) -> list:
-    """Number tokens plus their right-side context (value, after_text).
-
-    after_text = 数字后的原文，供量级改写核验判断该数字是否同样携带
-    显式量级（单位后缀字母 B/K/M/G 或量级词 billion/亿…），
-    防止 "110M" 经 ×10^-2 缩放宽到裸数字 "1.1"（SQuAD 1.1 的版本号）。
-    """
-    return [(m.group(0), (text or "")[m.end():]) for m in _NUM_TOKEN_RE.finditer(text or "")]
-
-
-_SCALE_WORD_CJK = ("亿", "万", "兆", "千", "百", "十")
-# 紧凑单位后缀字母的 10 的幂（K=1e3、M=1e6、G/B=1e9、T=1e12）：
-# ×10^k 缩放必须被「不同量级后缀」以 ×10^-k 抵消（真实值不变）才合法。
-_SUFFIX_MAG = {"K": 3, "M": 6, "G": 9, "B": 9, "T": 12}
-
-
-def _has_scale_word_after(after: str) -> bool:
-    """数字右侧是否紧跟量级词（billion/trillion/… 或 亿/万/兆/千/百/十）。
-
-    英文量级词要求词边界；中文量级词允许直接黏连（"1750 亿参数" 的 亿）。
-    """
-    a = (after or "").lstrip()
-    for w in _SCALE_WORD_CJK:
-        if a.startswith(w):
-            return True
-    return bool(re.match(
-        r"^\s*(billions?|trillions?|millions?|thousands?|hundreds?)\b",
-        after or "", re.IGNORECASE))
-
-
-def _norm_num_text(text: str) -> str:
-    """Remove thousands separators so 1,234 / 56, 355 == 1234 / 56355.
-
-    只处理「逗号（可带空格）」分组；纯空格序列（表格单元格 "20 20 100"、
-    小数后跟整数 "0.8 338"）不合并，避免把相邻独立数值并成一个 token。
-    """
-    return re.sub(r"(?<=\d),\s*(?=\d{3}(?:\D|$))", "", text or "")
-
-
-def _num_token_set(text: str) -> set:
-    """Whole numeric tokens of `text` (thousands separators normalized).
-
-    整词集合而非任意子串：水印 "2106" 中的 "10" 不再是 token，
-    10,000→9,000 这种改数不会被 "2106" 里恰好出现的 "10" 掩盖。
-    """
-    norm = _norm_num_text(text or "")
-    return {_norm_num_text(m.group(0)) for m in _NUM_TOKEN_RE.finditer(norm)}
-
-
-def _scaled_in(value: str, zh_ctx: list, kind: str, src_suffix: str | None = None) -> bool:
-    """value ×10^k（k=±1..3）是否在译文数字集合中（量级词改写容忍）。
-
-    v1.3.4 起收紧：缩放只在「译文候选数字与原文数字携带同类显式量级」时成立——
-      kind == "unit"：原文数字紧贴单位后缀字母（110M 的 M），候选也必须紧贴
-                      B/K/M/G 后缀（110M ↔ 0.11B 合法；110M ↔ 1.1 裸数字不合法，
-                      不再被 "SQuAD 1.1" 的版本号 1.1 放行）；
-      kind == "word"：原文数字后带量级词（175 billion），候选也必须后带量级词
-                      （175 billion ↔ 1750 亿 合法）；
-    裸数字之间不做任何缩放（只按精确相等比较），避免 1000→1 之类改数被漏报。
-
-    v1.3.5 再收紧（同后缀逃逸）：kind == "unit" 时数值 ×10^k 必须被候选后缀的
-    量级差 ×10^-k 抵消（真实值不变）——36M ↔ 0.036B（×10^-3 数值、M→B ×10^3
-    量级）合法；36M → 360M（×10 数值、后缀仍是 M）非法，必须捕获。
-    """
-    try:
-        v = Decimal(value)
-    except InvalidOperation:
-        return False
-    for k in (1, 2, 3, -1, -2, -3):
-        try:
-            scaled = str(v.scaleb(k))
-        except Exception:  # noqa: BLE001
-            continue
-        for w, after in zh_ctx:
-            if not _num_equal(scaled, w):
-                continue
-            if kind == "unit":
-                letter = (after or "").lstrip()[:1]
-                if letter in _SUFFIX_MAG and src_suffix in _SUFFIX_MAG:
-                    if _SUFFIX_MAG[letter] - _SUFFIX_MAG[src_suffix] == -k:
-                        return True
-            elif kind == "word":
-                if _has_scale_word_after(after):
-                    return True
-    return False
-
-
-def _unit_tokens(text: str) -> list:
-    return [m.group(0) for m in _UNIT_RE.finditer(text or "")]
+def _num_equal(a: str, b: str) -> bool:
+    return C.num_equal(a, b)
 
 
 def _cite_tokens(text: str) -> list:
@@ -241,13 +99,6 @@ def _protected_tokens(text: str) -> list:
             if token:
                 out.append(token)
     return out
-
-
-def _num_equal(a: str, b: str) -> bool:
-    try:
-        return Decimal(a) == Decimal(b)
-    except InvalidOperation:
-        return a == b
 
 
 # ---------------------------------------------------------------------------
@@ -310,58 +161,6 @@ def _swap_problems(src: str, zh: str) -> list:
     return problems
 
 
-# ---------------------------------------------------------------------------
-# S5b 单位等价换算（避免"5 mg ↔ 0.005 g"这类合法换算被误报）
-# ---------------------------------------------------------------------------
-
-def _decimal(text: str):
-    try:
-        return Decimal(text)
-    except InvalidOperation:
-        return None
-
-
-def _unit_equivalent(src_value: str, src_unit: str, zh_text: str) -> bool:
-    base1 = _UNIT_BASE.get(src_unit)
-    v1 = _decimal(src_value)
-    if v1 is None:
-        return False
-    if base1 is not None:  # scale equivalence
-        for m in _UNIT_RE.finditer(zh_text or ""):
-            parts = m.group(0).split()
-            if len(parts) < 2:
-                continue
-            v2 = _decimal(parts[0])
-            u2 = parts[-1]
-            base2 = _UNIT_BASE.get(u2)
-            if v2 is None or base2 is None or base1 is None:
-                continue
-            try:
-                if v1 * base1 == v2 * base2:
-                    return True
-            except Exception:  # noqa: BLE001
-                continue
-    # offset equivalence: °C <-> K（273.15）
-    if src_unit in ("°C", "C", "K"):
-        for m in re.finditer(r"\b\d+(?:\.\d+)?\s*(?:°C|K|C)\b", zh_text or ""):
-            parts = m.group(0).split()
-            if len(parts) < 2:
-                continue
-            v2 = _decimal(parts[0])
-            if v2 is None:
-                continue
-            try:
-                if src_unit == "K":
-                    if v1 - Decimal("273.15") == v2:
-                        return True
-                else:
-                    if v1 + Decimal("273.15") == v2:
-                        return True
-            except Exception:  # noqa: BLE001
-                continue
-    return False
-
-
 def _count_neg(text: str) -> int:
     return len(_NEG_RE.findall(text or ""))
 
@@ -378,44 +177,19 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
 
     # S5/S5b 单位（等价换算不误报）——先算，S4 排除等价换算的数值，
     # 保证 "5 mg ↔ 0.005 g"、"25 °C ↔ 298.15 K" 这类合法换算不被 S4 误报。
-    unit_equiv_values = set()
-    for u in _unit_tokens(src):
-        suffix = u.split()[-1]
-        if suffix.lower() in zh.lower():
-            continue
-        src_value = re.match(r"\d+(?:\.\d+)?", u)
-        value = src_value.group(0) if src_value else ""
-        if value and _unit_equivalent(value, suffix, zh):
-            unit_equiv_values.add(_norm_num_text(value))
-            warnings.append(f"unit_converted_equivalent={u}")
-        else:
-            warnings.append(f"unit_unverified={u}")
+    # v1.3.6：核心逻辑移入 _common.compute_unit_equivalence，与 finalize 共用。
+    unit_equiv_values, unit_notes = C.compute_unit_equivalence(src, zh)
+    warnings.extend(unit_notes)
 
     # S4 数字（千分位归一化后按整词 token 比对：Decimal 数值相等才算保留；
     # 不再做任意子串包含，水印 "2106" 含 "10" 不会掩盖 10,000→9,000 的改数，
     # 175B→176B 这类紧凑数字也能被捕获，28.5↔28.4 照常捕获；
-    # 单位等价换算的数值差由 S5b 记录，量级词改写（175 billion→1750 亿）不误报；
-    # v1.3.4：×10^k 缩放要求译文候选同样携带同类显式量级（单位后缀/量级词），
-    # 单位后缀数字不得经缩放匹配裸数字（110M→120M 不再被 "SQuAD 1.1" 放行）；
-    # v1.3.5：同后缀缩放非法——单位后缀数字 ×10^k 必须由「不同量级后缀」抵消
-    # （36M↔0.036B 合法；36M→360M 同后缀改数必须捕获；裸数字 36→360 照常捕获））
-    zh_num_set = _num_token_set(zh)
-    zh_num_ctx = _num_tokens_with_ctx(zh)
-    missing_nums = []
-    for tok, end in _num_tokens_with_pos(src):
-        tn = _norm_num_text(tok)
-        if tn in unit_equiv_values:
-            continue
-        if any(_num_equal(tn, w) for w in zh_num_set):
-            continue
-        mag_after = bool(_has_scale_word_after(src[end:]))
-        mag_attached = end < len(src) and src[end] in "BKMG"
-        if mag_after or mag_attached:
-            kind = "unit" if mag_attached else "word"
-            src_suffix = src[end] if mag_attached else None
-            if _scaled_in(tn, zh_num_ctx, kind, src_suffix=src_suffix):
-                continue
-        missing_nums.append(tok)
+    # 单位等价换算的数值差由 S5b 记录，量级词改写（175 billion→1750 亿、
+    # 4.5 million→450 万）不误报；v1.3.4：×10^k 缩放要求译文候选同样携带
+    # 同类显式量级（单位后缀/量级词）；v1.3.5：同后缀缩放非法（36M↔0.036B
+    # 合法；36M→360M 必须捕获；裸数字 36→360 照常捕获）；
+    # v1.3.6：核心逻辑移入 _common.missing_number_tokens，与 finalize 共用）。
+    missing_nums = C.missing_number_tokens(src, zh, unit_equiv_values=unit_equiv_values)
     if missing_nums:
         failures.append(f"numbers_missing={missing_nums[:5]}")
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.6（2026-12-01）
+
+修复（lora.pdf 真实论文测试发现）：
+
+- **字母间距标题复原（letter-spacing 折叠 + 跨行合并）**：lora.pdf 用 LaTeX 小大写字距渲染标题，原始提取为 "L O RA: L OW -R ANK A DAPTATION OF L ARGE L AN -" / "GUAGE M ODELS"，且 `pdftotext -bbox` 路径上第二行中位字高 12.31 < 0.95×15.39 被最大字号成员判定丢弃，标题被截断为 "…L ARGE L AN"。现在字体行聚合在选行/并行之前先做**字母链折叠**：相邻 token 间隙 ≤3pt 视为同一单词（词间间隙约 10.7pt 保留空格；fitz 自带前导空格的 span 按词界处理）；行内呈**小大写字号双峰**（大部分单词为「大首字母 + 小余部」，小/大字号比在 0.60–0.93）时，大字号字形回映大写、小字号回映小写，恢复 "LoRA: Low-Rank Adaptation of Large Lan-"；随后**合并相邻字母间距行**：首行以 "word-" 结尾（fitz 保留换行连字符）或次行以全小写片段开头（bbox 路径的孤立 "-" 被侧栏过滤器吃掉后剩 "Lan"+"guage"）时无缝拼接，得到 "Language"。字母间距行以**最高 token 字高**参与最大字号成员判定（第二行 15.39 不再被中位数 12.31 排除）。非字母间距行按原空格连接、大小写不变，普通标题不受影响。
+- selftest 新增回归组 `letter_spaced_title`：lora fitz 路径夹具（含换行连字符）、lora bbox 路径夹具（中位字高第二行 + 无连字符）、普通两行标题守卫（空格与大小写保持）。
+- 版本 1.1.5 → 1.1.6（SKILL.md frontmatter、脚本工具版本、README、example_result.json）。
+
+验证：lora.pdf extract 两种字体路径均得到 "LoRA: Low-Rank Adaptation of Large Language Models"（无空格伪影、无截断）；selftest 7/7 + 20 条样例回归 + v1.1.3 三组 + v1.1.4 三组 + v1.1.5 四组（含扩展的侧栏过滤组）+ 新增 v1.1.6 组全部通过；demo 合成/真实 PDF 两路径 exit 0；gpt3 标题（无作者尾巴）/year 2020、resnet/bert/attention 标题、连字符双向匹配均不回归。
+
 ## 1.1.5（2026-12-01）
 
 修复（gpt3.pdf 真实论文测试发现）：

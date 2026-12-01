@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 1.3.6
+
+- verify/finalize 数字口径统一（finalize.py + _common.py + verify.py）：S4/S5/S5b 核验核心（整词数字 token、千分位归一化、×10^k 量级缩放等价、单位等价换算）移入 `_common.py` 作为共享实现，`verify.check_segment` 与 `finalize._key_tokens_missing` 复用同一份逻辑。修复「verify 通过、finalize 误罚」：合法量级改写 "4.5 million"→"450 万" 此前 verify S4 判通过，但 finalize 用裸子串匹配把 '4.5' 判缺失 → evidence 未核验 → required 缺口压成 partial；现在两条路径同口径，合法改写不再被罚，丢量级词的 "4.5 million"→"450" 仍被捕获。新增 selftest 夹具 `finalize_magnitude_rewrite`（finalize e2e：evidence 全 verified、无 required 缺口、status=ok，含负例对照）。
+- 标题误分类修复（prepare.py）：编号行（"5 Training"、"3.2.1 Scaled Dot-Product Attention" 等）不再"有编号即标题"，改按收紧规则验收——编号后须为已知章节词 / Title-Case 短语 / ≥2 个内容词（小写非功能词 ≤1），并拒绝：编号整数部分为 0 或为年份、编号后以数字/小写/符号开头、含 URL/arXiv/邮箱 token、含纯年份 token、被数字/符号 token 主导、句散文行（≥2 小写非功能词）。行内数学下标（"1 n"）、表格行（"1024 128 …"、"1 512 512 5.29 24.9"）、脚注 URL 行（"1 http://…"）降级为独立正文段（不并入相邻段落，段号结构不变：attention 仍 458 段、bert 仍 642 段、lora 仍 1012 段、resnet 仍 578 段，heading 数 45→24 / 61→20 / 76→21 / 44→12）。新增 selftest 夹具 `heading_noise_tightened`。
+- resnet.pdf 首页合并块（标题+摘要+图注标签合一行）：保持诚实处理——title 取作者簇之前的标题部分（"Deep Residual Learning for Image Recognition" 正确）、authors 置空并在 document.notes 说明，不作强制分离（记录为已知限制）。
+- 版本 1.3.5 → 1.3.6（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.5
 
 - 单栏文档页边水印剔除（prepare.py）：arXiv 竖排水印词（"2023"/"24"/"[cs.CL]"/"arXiv:…"，x1≤10% 页宽）此前只在双栏文档剔除，v1.3.5 起单栏文档同样剔除——attention.pdf 首页 "2023"/"[cs.CL]" 不再混进标题-作者段打断作者提取；右侧对称水印（x0≥90%）仍只在双栏剔除（单栏右侧常是浮动图/公式，如 LoRA 首页重参数化图）。剔除后整行变空的纯水印行：会并入相邻正文段的一律丢弃，孤立的保留独立成段（lora 仍 1012 段、attention 仍 458 段，bert 仍 642 段）。

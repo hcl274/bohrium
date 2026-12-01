@@ -1,7 +1,7 @@
 ---
 name: paper-to-nanopublication
 description: 把科研论文关键结论拆成可独立判断真假的断言（subject/predicate/object/conditions），逐条绑定最小充分证据片段（逐字 quote + 页码/段落定位）与来源元数据，输出三段式可机器读取结构（assertions/provenance/publication）。当任务涉及 Nanopublication、断言拆解、证据绑定、来源追溯、知识单元、结构化导出时使用。触发词：Nanopublication、断言、知识单元、证据绑定、来源元数据、nanopub、assertion。
-version: 1.1.5
+version: 1.1.6
 license: MIT
 ---
 

@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.5",
-    "prepare": "1.3.5",
-    "verify": "1.3.5",
-    "finalize": "1.3.5",
+    "_common": "1.3.6",
+    "prepare": "1.3.6",
+    "verify": "1.3.6",
+    "finalize": "1.3.6",
 }
 
 
@@ -472,16 +472,7 @@ def build_glossary_csv(glossary: list, path: Path) -> str:
     return str(path)
 
 
-_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
 _CITE_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
-_UNIT_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*("
-    r"m/s|km/h|g/L|mg/L|mol/L|kW·h|kWh|W/m2|W/m²|J/kg|N·m|mPa·s|mm/s|cm/s|"
-    r"%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|µg|mol|mM|μM|µm|mL|L|°C|C|K|"
-    r"Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|V|mV|A|mA|W|kW|N|J|M|G|T|bit|byte|B"
-    r")\b",
-    re.IGNORECASE,
-)
 
 
 def _key_tokens_missing(src: str, zh: str) -> list:
@@ -489,11 +480,17 @@ def _key_tokens_missing(src: str, zh: str) -> list:
 
     避免 evidence.verified 变成「自指恒真」：这里做的是原文→译文的交叉校验，
     而不是把原文自身 join 成 corpus 后自匹配。
+
+    v1.3.6：数字与单位判定复用 verify 的共享实现（_common.missing_number_tokens /
+    _common.compute_unit_equivalence），与 verify S4/S5b 同一口径——合法量级
+    改写（4.5 million→450 万、175 billion→1750 亿）与合法单位换算
+    （5 mg→0.005 g）不再被裸子串匹配误判缺失；引用标记仍按整 token 比对。
     """
-    missing = [t for t in _NUM_RE.findall(src or "") if t not in (zh or "")]
+    unit_equiv_values, _unit_notes = C.compute_unit_equivalence(src or "", zh or "")
+    missing = C.missing_number_tokens(src or "", zh or "",
+                                      unit_equiv_values=unit_equiv_values)
     missing += [t for t in _CITE_RE.findall(src or "") if t not in (zh or "")]
-    zh_low = (zh or "").lower()
-    missing += [u for u in _UNIT_RE.findall(src or "") if u.lower() not in zh_low]
+    missing += C.missing_unit_suffixes(src or "", zh or "")
     return missing
 
 

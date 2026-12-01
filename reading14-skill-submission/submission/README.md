@@ -1,4 +1,4 @@
-# paper-to-nanopublication（v1.1.5）
+# paper-to-nanopublication（v1.1.6）
 
 把科研论文关键结论拆成**可独立判断真假、逐条绑定证据、来源可追溯、可机器读取**的 Nanopublication 结构（三段式：assertions / provenance / publication，对应标准 nanopub 的 assertion/provenance/pubinfo 图）。
 
@@ -74,7 +74,7 @@ python3 scripts/nanopub.py demo
 - `quote` 必须逐字（允许去换行、以及软换行连字符双向归一：保留 PDF 原始 `-\n` 或规范化回连字符 `English-to-German` 均可，命中形态记录在 `verification.quote_match_forms`；不改写/翻译/拼接），否则判 `bad_quote`。
 - **双栏 PDF 跨栏换行（已知限制）**：布局顺序提取会把右栏文字插进横跨栏缝的 quote 中间，导致逐字匹配失败。脚本会额外用内容流顺序（column-major，`pdftotext` 纯文本 / fitz 原始顺序）的语料兜底匹配一次，多数跨栏 quote 可命中；对仍失败的 quote，请改选**单行 quote**（一行之内不跨栏缝）。
 - `predicate` 只能在受控词表内，不发明新谓词。
-- 元数据拿不到写 `null`，不编造年份/版本；标题优先取第 1 页最大字号行的完整聚合（多行标题合并），优先于被截断的首行或 PDF 元数据标题；作者无法与机构/邮箱行可靠拆分时保持 `authors=[]` 并在 `provenance.paper.authors_note` 说明（case.json 提供 `authors` 时优先采用）。
+- 元数据拿不到写 `null`，不编造年份/版本；标题优先取第 1 页最大字号行的完整聚合（多行标题合并，字母间距/小大写标题自动折叠复原并跨行拼接，优先于被截断的首行或 PDF 元数据标题）；作者无法与机构/邮箱行可靠拆分时保持 `authors=[]` 并在 `provenance.paper.authors_note` 说明（case.json 提供 `authors` 时优先采用）。
 - 扫描件无文本层：写 degradation 且 `status=failed`，不伪造文字；PDF 解析工具全部缺失时如实记 `text_layer=null`（未知），不把工具缺失写成无文本层。
 - 断言找不到支撑证据：不写该断言，或 conditions 注明"待人工确认"且 confidence=low。
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.6 (2026-12-01)
+
+修复（bert/resnet 端到端测试发现）：
+
+- **output_contract 门禁点分路径误判**：`_check_contract` 对 `required` 列表里的点分字段规格（如 `primary_result.document.title`）只取末段 `title` 到 result.json 顶层 / primary_result 顶层平键查找，字段实际存在仍判缺失，导致 status=ok 被误降级 partial。新增 `_resolve_dotted`/`_contract_field_present`：点分路径沿 `result`（兼容 `result.` 前缀省略）逐层下钻 dict（`result.primary_result.document.title` → 逐层取键），`primary_result.*` 等价对 primary 直接下钻；纯名（不含点）保持原平键行为不变。selftest 新增 1 组端到端回归（contract_dotted_path，含 `primary_result.document.title` 与 `result.primary_result.coverage.core_coverage` 两种写法 + 缺失嵌套字段负例 + 纯名保持），26 组原有回归全部保持通过。
+- **finalize 重跑幂等**：此前 finalize 重跑时 `uncertainty`/`changes` 只追加不重建，上一次运行残留的条目（如契约门禁未通过、部分章节未笔记、旧 heading_uncertainty 相关提示）会随 `load_result` 累积重复。现在 finalize 从当前 extract 状态重建 `uncertainty`（按消息去重）、`changes` 按 step 去重重建、`pending_human` 按消息去重，重复 finalize 除 runtime 字段外结果完全一致。
+- 其他：`result.json.runtime.script_versions.notes` 同步 1.3.6。
+
 ## 1.3.5 (2026-12-01)
 
 修复（bert.pdf 16 页双栏 ACL 样式端到端发现，回归均通过 selftest 与 bert/lora/gpt3 extract 复跑）：

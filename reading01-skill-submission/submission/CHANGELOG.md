@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.5 (2026-12-01)
+
+修复（bert.pdf arXiv:1810.04805，16 页双栏真实论文端到端测试发现，5 处）：
+
+- **参考文献不再被条目行中断**：refs 结束启发式收紧——逗号连接的 Title-Case 姓名串（"Rami Al-Rfou, Dokook Choe, Noah Constant, Mandy"）判为条目作者行而非标题；非字母编号候选必须是 ≤8 词的单短语 Title-Case；显式 "Appendix for …" 页眉结束参考文献但只落正文（不生成伪章节）。双栏参考文献条目按各自栏内的悬挂缩进基准拆分（x0 聚成 ≥3 次的列基准，孤立的居中续行不再另立新列）。bert 参考文献 1→56，末条不再吞附录页眉与目录正文。
+- **伪标题 8 处清零**：`^\d{1,2} ` 标记后接小写词占比 >50% 的长句流（脚注 4/6/7/11/14 首行）与句末标点行不再成章节，gpt3 的 59 字符真标题 "4 Measuring and Preventing Memorization Of Benchmarks"（小写占比 0.33）与 lora 字母间距标题 "3 A REN ’ T … ?"（无小写、有问号）行为与 1.10.4 一致；"N." 开头的 FAQ 条目（"1. Question: …"、"2. Question: …"）与短句末标点条目不再成标题。
+- **附录 A/B/C 恢复**：`_lettered_appendix_heading` 字号阈值 1.15×→1.08×（bert A/B/C 高 10.8pt 对正文 9.7pt ≈1.11×），双大写标题词与 TOC 页码伴随块守卫不变；A "A Additional Details for BERT" 由 refs 区字母标题规则结束参考文献并记章节。lora A–H 与 gpt3 A–H 不受影响。
+- **标题两行合并与作者分离**：标题续行在“同左缘或同页心”二者居一时合并（bert 居中两行 "…for"+"Language Understanding" 页心对齐恢复全标题）；页一无逗号粘连姓名块按偶数 Title-Case 词对拆分（"Jacob Devlin Ming-Wei Chang"→"Jacob Devlin"+"Ming-Wei Chang"），逗号连接的作者行（gpt3/lora/resnet/attention）逐字不变。4/4 作者分离、标题与论文一致。
+- **Table 2 恢复与无题注碎片表过滤**：跨栏 run 同时挂住两侧 Table 题注且一侧题注侵入对方表格纵段（bert p7 Table 2 高于 Table 4）时按 gutter 拆分、各侧网格只就近挂本侧题注（Table 2 与 Table 4 均为干净网格，Table 1–8 全量）；同高双表题注均在下方（resnet p12 Table 13/14）保持 1.10.4 单网格行为；无题注表格新增 ≥75% 非空单元格要求（Figure 3 图解碎片 T15-2 0.60 填充去除；resnet 输出尺寸表 1.0 与 gpt3 目录网格 0.89 保留）。
+
+验证：selftest 双模式 pass；benchmark 倒置 12→0、字符保留率 1.0054、2 表网格、1 编号公式与 1.10.4 完全一致；lora.pdf（标题 "LoRA: Low-Rank Adaptation of Large Language Models" 逐字、8/8 作者、摘要、A–H 8 附录、18 表、8 图、0 伪标题、62 参考文献）、gpt3.pdf（31/31 作者、A–H、0 伪标题、22 表、143 参考文献、89 图）、resnet.pdf（14 表 / 7 图 / 0 伪标题 / 50 参考文献 / 13 章节）与 attention.pdf（24 章节 / 4 表 / 40 参考文献）标题/作者/摘要/章节/表题注/图题注/参考文献文本与 1.10.4 逐字节一致，无回归。
+
 ## 1.10.4 (2026-12-01)
 
 修复（lora.pdf arXiv:2106.09685v2，26 页双栏 + 首页混合版式真实论文端到端测试发现，6 处）：

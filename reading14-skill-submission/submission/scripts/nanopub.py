@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.5
+版本：1.1.6
 """
 
 from __future__ import annotations
@@ -396,6 +396,14 @@ def _page1_font_lines(pdf_path, fitz=None):
                     # as the bbox word filter, on the line bbox).
                     if _is_side_rail_word(lh, lw, float(bbox[0]), float(bbox[2]), text, page_w):
                         continue
+                    # v1.1.6: keep per-span geometry (x-range + font size) so a
+                    # letter-spaced / small-caps title line can be collapsed
+                    # back into real words later.
+                    tokens = []
+                    for s in spans:
+                        sb = s.get("bbox") or (0, 0, 0, 0)
+                        tokens.append({"t": s.get("text") or "", "x0": float(sb[0]), "x1": float(sb[2]),
+                                       "h": float(s.get("size") or lh)})
                     y0 = float(bbox[1])
                     h = lh
                     key = None
@@ -406,13 +414,14 @@ def _page1_font_lines(pdf_path, fitz=None):
                     if key is None:
                         key = y0
                         order.append(key)
-                    groups.setdefault(key, []).append((float(bbox[0]), text, h))
+                    groups.setdefault(key, []).append((float(bbox[0]), text, h, tokens))
             doc.close()
             for k in sorted(order):
                 items = sorted(groups[k])
-                text = " ".join(t for _, t, _ in items)
-                hs = sorted(h for _, _, h in items)
-                lines.append({"y": k, "h": hs[len(hs) // 2], "text": text})
+                text = " ".join(t for _, t, _, _ in items)
+                hs = sorted(h for _, _, h, _ in items)
+                lines.append({"y": k, "h": hs[len(hs) // 2], "text": text,
+                              "tokens": [tok for _, _, _, toks in items for tok in toks]})
             if lines:
                 return lines, page_h
         except Exception:
@@ -448,16 +457,117 @@ def _page1_font_lines(pdf_path, fitz=None):
                 if key is None:
                     key = y0
                     order.append(key)
-                groups.setdefault(key, []).append((x0, w, h))
+                groups.setdefault(key, []).append((x0, w, h, {"t": w, "x0": x0, "x1": x1, "h": h}))
             for k in sorted(order):
                 items = sorted(groups[k])
-                text = " ".join(t for _, t, _ in items)
-                hs = [h for _, _, h in items]
+                text = " ".join(t for _, t, _, _ in items)
+                hs = [h for _, _, h, _ in items]
                 hs.sort()
-                lines.append({"y": k, "h": hs[len(hs) // 2], "text": text})
+                lines.append({"y": k, "h": hs[len(hs) // 2], "text": text,
+                              "tokens": [tok for _, _, _, tok in items]})
             if lines:
                 return lines, page_h
     return [], page_h
+
+
+_LETTERSPACE_GAP = 1.5   # adjacent tokens closer than this => letter-spaced line
+_TITLE_JOIN_GAP = 3.0    # sub-word spacing: tokens closer than this form one word
+_SMALLCAP_LO, _SMALLCAP_HI = 0.60, 0.93  # small-caps size window (fraction of line max)
+
+
+def _line_is_letterspaced(tokens):
+    """v1.1.6: True when adjacent token runs sit closer than an inter-word
+    space (sub-word spacing, incl. touching/overlapping boxes — lora.pdf
+    title gaps are ~0.85pt vs ~10.7pt between words)."""
+    if len(tokens) < 2:
+        return False
+    return any(tokens[i + 1]["x0"] - tokens[i]["x1"] <= _LETTERSPACE_GAP
+               for i in range(len(tokens) - 1))
+
+
+def _collapse_title_line(tokens, fallback_text=""):
+    """v1.1.6: collapse letter-spacing into words and restore small-caps case.
+
+    lora.pdf renders its title with letter-spaced LaTeX small caps, so raw
+    extraction yields "L O RA: L OW -R ANK A DAPTATION OF L ARGE L AN -" /
+    "GUAGE M ODELS". Tokens closer than _TITLE_JOIN_GAP are concatenated into
+    one word (inter-word gaps stay spaces; a fitz span already carrying a
+    leading space is a word boundary even when its box touches the previous
+    run). When the line is bimodal like small caps — most words are [big
+    initial] + [small remainder], small/big size ratio within
+    [_SMALLCAP_LO, _SMALLCAP_HI] — big glyphs map back to uppercase and small
+    glyphs to lowercase, recovering "LoRA: Low-Rank Adaptation of Large Lan-".
+    Non-letter-spaced lines are returned as the plain space join, so ordinary
+    titles cannot be altered. Returns (text, letterspaced).
+    """
+    if not tokens:
+        return (fallback_text or "").strip(), False
+    tokens = sorted(tokens, key=lambda t: t["x0"])
+    ls = _line_is_letterspaced(tokens)
+    if not ls:
+        return " ".join((t["t"] or "").strip() for t in tokens), False
+    big = max(t["h"] for t in tokens)
+    smalls = sum(1 for t in tokens if _SMALLCAP_LO * big <= t["h"] <= _SMALLCAP_HI * big)
+    bigs = sum(1 for t in tokens if t["h"] >= _SMALLCAP_HI * big)
+    smallcaps = smalls >= 2 and bigs >= 1
+    words = []
+    cur = ""
+    prev = None
+    for t in tokens:
+        s = t["t"] or ""
+        if smallcaps:
+            if t["h"] >= _SMALLCAP_HI * big:
+                s = s.upper()
+            elif t["h"] >= _SMALLCAP_LO * big:
+                s = s.lower()
+        if prev is None:
+            cur = s
+        elif s.startswith(" "):
+            words.append(cur.strip())
+            cur = s.strip()
+        elif t["x0"] - prev["x1"] <= _TITLE_JOIN_GAP:
+            cur += s
+        else:
+            words.append(cur.strip())
+            cur = s
+        prev = t
+    if cur.strip():
+        words.append(cur.strip())
+    return " ".join(words), True
+
+
+def _join_title_parts(parts):
+    """v1.1.6: merge adjacent letter-spaced title lines whose boundary splits
+    a word: line 1 ending in "word-" + a line-2 continuation, or line 2
+    starting with an all-lowercase fragment (fitz keeps the wrap hyphen; the
+    pdftotext -bbox path drops the lone '-' via the side-rail filter, leaving
+    "Lan" + "guage"). Only letter-spaced pairs merge; everything else keeps a
+    normal space join, and intra-word hyphens like "Low-Rank" are already a
+    single word after the gap-join."""
+    if not parts:
+        return ""
+    texts = [p[0] for p in parts]
+    out = texts[0]
+    for i in range(1, len(parts)):
+        prev_ls, cur_ls = parts[i - 1][1], parts[i][1]
+        pw, cw = out.split(), texts[i].split()
+        merged = False
+        if prev_ls and cur_ls and pw and cw:
+            last, first = pw[-1], cw[0]
+            if first.isalpha() and first == first.lower() and len(first) >= 2:
+                head = " ".join(pw[:-1])
+                if last == "-":
+                    merged_word = first
+                elif len(last) > 1 and last.endswith("-"):
+                    merged_word = last[:-1] + first
+                else:
+                    merged_word = last + first
+                tail = " ".join(cw[1:])
+                out = (head + " " + merged_word if head else merged_word) + (" " + tail if tail else "")
+                merged = True
+        if not merged:
+            out = out + " " + texts[i]
+    return out
 
 
 def _title_from_font_lines(lines, page_h):
@@ -466,18 +576,31 @@ def _title_from_font_lines(lines, page_h):
     Two-column papers set the title larger than authors/body, so the full
     multi-line title is recovered even when line 1 alone is truncated (e.g.
     "BERT: Pre-training of Deep Bidirectional Transformers for" + "Language
-    Understanding"). Returns "" when the geometry is unusable or the run does
-    not look like a title (too short / too long).
+    Understanding"). v1.1.6: letter-spaced lines are first collapsed back into
+    real words (incl. small-caps case restoration) and adjacent letter-spaced
+    lines are merged across a split word (lora.pdf: "…Large Lan-" +
+    "guage Models" → "…Large Language Models"); a letter-spaced line is sized
+    by its tallest token so the small-caps continuation line is not dropped by
+    the median-height membership test (bbox path median 12.31 < 0.95*15.39).
+    Returns "" when the geometry is unusable or the run does not look like a
+    title (too short / too long).
     """
     if not lines:
         return ""
     top = [ln for ln in lines if ln["text"].strip() and (not page_h or ln["y"] < page_h * 0.6)]
     if not top:
         top = list(lines)
-    max_h = max(ln["h"] for ln in top)
+
+    def _eff_h(ln):
+        toks = ln.get("tokens")
+        if toks and _line_is_letterspaced(toks):
+            return max(t["h"] for t in toks)
+        return ln["h"]
+
+    max_h = max(_eff_h(ln) for ln in top)
     if max_h <= 0:
         return ""
-    cand = sorted((ln for ln in top if ln["h"] >= max_h * 0.95), key=lambda ln: (ln["y"], ))
+    cand = sorted((ln for ln in top if _eff_h(ln) >= max_h * 0.95), key=lambda ln: (ln["y"], ))
     if not cand:
         return ""
     gaps = [cand[i + 1]["y"] - cand[i]["y"] for i in range(len(cand) - 1)]
@@ -489,7 +612,8 @@ def _title_from_font_lines(lines, page_h):
             run.append(ln)
         else:
             break
-    joined = " ".join(ln["text"].strip() for ln in run)
+    parts = [_collapse_title_line(ln.get("tokens"), ln.get("text", "")) for ln in run]
+    joined = _join_title_parts(parts)
     words = len(joined.split())
     if words < 3 or words > 60 or len(joined) > 400:
         return ""
@@ -847,10 +971,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.5",
+                                                "version": "1.1.6",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.5",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.6",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -1372,6 +1496,65 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         and _resolve_year(None, 2019) == 2019
         and _resolve_year(None, None) is None
     )
+    # 1.1.6 regression: lora.pdf letter-spaced small-caps two-line title —
+    # letter chains must collapse into words ("L O RA:" → "LoRA:") and the
+    # second line ("GUAGE M ODELS") must merge with the split word ("Lan-" via
+    # fitz's wrap hyphen / "Lan" via the bbox path, whose side-rail filter
+    # drops the lone "-") into "Language". A plain (non-letter-spaced)
+    # two-line title must keep its spaces and case untouched.
+    lora_fitz_ok = _title_from_font_lines([
+        {"y": 80.5, "h": 17.22, "text": "L O RA: L OW -R ANK A DAPTATION OF L ARGE L AN -",
+         "tokens": [
+             {"t": "L", "x0": 108.4, "x1": 118.9, "h": 17.2}, {"t": "O", "x0": 119.8, "x1": 129.8, "h": 13.8},
+             {"t": "RA:", "x0": 130.6, "x1": 161.0, "h": 17.2}, {"t": "L", "x0": 171.7, "x1": 182.2, "h": 17.2},
+             {"t": "OW", "x0": 183.1, "x1": 206.4, "h": 13.8}, {"t": "-R", "x0": 206.3, "x1": 224.4, "h": 17.2},
+             {"t": "ANK", "x0": 225.2, "x1": 256.7, "h": 13.8}, {"t": "A", "x0": 267.4, "x1": 279.9, "h": 17.2},
+             {"t": "DAPTATION", "x0": 280.7, "x1": 363.0, "h": 13.8}, {"t": "OF", "x0": 373.6, "x1": 392.1, "h": 13.8},
+             {"t": "L", "x0": 402.8, "x1": 413.3, "h": 17.2}, {"t": "ARGE", "x0": 414.2, "x1": 454.2, "h": 13.8},
+             {"t": "L", "x0": 464.9, "x1": 475.4, "h": 17.2}, {"t": "AN", "x0": 476.2, "x1": 497.0, "h": 13.8},
+             {"t": "-", "x0": 497.8, "x1": 503.6, "h": 17.2},
+         ]},
+        {"y": 100.4, "h": 17.22, "text": "GUAGE M ODELS",
+         "tokens": [
+             {"t": "GUAGE", "x0": 108.4, "x1": 158.9, "h": 13.8},
+             {"t": " M", "x0": 158.9, "x1": 179.4, "h": 17.2},
+             {"t": "ODELS", "x0": 180.2, "x1": 228.0, "h": 13.8},
+         ]},
+        {"y": 135.4, "h": 11.47, "text": "Edward Hu ∗ Yelong Shen ∗ Phillip Wallis Zeyuan Allen-Zhu"},
+    ], 792.0) == "LoRA: Low-Rank Adaptation of Large Language Models"
+    lora_bbox_ok = _title_from_font_lines([
+        {"y": 81.9, "h": 15.39, "text": "L O RA: L OW -R ANK A DAPTATION OF L ARGE L AN",
+         "tokens": [
+             {"t": "L", "x0": 108.4, "x1": 118.9, "h": 15.39}, {"t": "O", "x0": 119.8, "x1": 129.8, "h": 12.31},
+             {"t": "RA:", "x0": 130.6, "x1": 161.0, "h": 15.39}, {"t": "L", "x0": 171.7, "x1": 182.2, "h": 15.39},
+             {"t": "OW", "x0": 183.1, "x1": 206.4, "h": 12.31}, {"t": "-R", "x0": 206.3, "x1": 224.4, "h": 15.39},
+             {"t": "ANK", "x0": 225.2, "x1": 256.7, "h": 12.31}, {"t": "A", "x0": 267.4, "x1": 279.9, "h": 15.39},
+             {"t": "DAPTATION", "x0": 280.7, "x1": 363.0, "h": 12.31}, {"t": "OF", "x0": 373.6, "x1": 392.1, "h": 12.31},
+             {"t": "L", "x0": 402.8, "x1": 413.3, "h": 15.39}, {"t": "ARGE", "x0": 414.2, "x1": 454.2, "h": 12.31},
+             {"t": "L", "x0": 464.9, "x1": 475.4, "h": 15.39}, {"t": "AN", "x0": 476.2, "x1": 497.0, "h": 12.31},
+         ]},
+        {"y": 104.1, "h": 12.31, "text": "GUAGE M ODELS",
+         "tokens": [
+             {"t": "GUAGE", "x0": 108.4, "x1": 158.9, "h": 12.31},
+             {"t": "M", "x0": 164.1, "x1": 179.4, "h": 15.39},
+             {"t": "ODELS", "x0": 180.2, "x1": 228.0, "h": 12.31},
+         ]},
+        {"y": 137.7, "h": 8.96, "text": "Edward Hu Yelong Shen Phillip Wallis Zeyuan Allen-Zhu"},
+    ], 792.0) == "LoRA: Low-Rank Adaptation of Large Language Models"
+    plain_two_line_ok = _title_from_font_lines([
+        {"y": 70.7, "h": 14.35, "text": "BERT: Pre-training of Deep Bidirectional Transformers for",
+         "tokens": [
+             {"t": "BERT:", "x0": 100.0, "x1": 158.9, "h": 14.35}, {"t": "Pre-training", "x0": 168.5, "x1": 290.0, "h": 14.35},
+             {"t": "of", "x0": 299.0, "x1": 320.0, "h": 14.35}, {"t": "Deep", "x0": 329.0, "x1": 380.0, "h": 14.35},
+             {"t": "Bidirectional", "x0": 389.0, "x1": 520.0, "h": 14.35}, {"t": "Transformers", "x0": 529.0, "x1": 680.0, "h": 14.35},
+             {"t": "for", "x0": 689.0, "x1": 720.0, "h": 14.35},
+         ]},
+        {"y": 86.6, "h": 14.35, "text": "Language Understanding",
+         "tokens": [
+             {"t": "Language", "x0": 100.0, "x1": 200.0, "h": 14.35}, {"t": "Understanding", "x0": 209.0, "x1": 380.0, "h": 14.35},
+         ]},
+        {"y": 130.8, "h": 11.96, "text": "Jacob Devlin Ming-Wei Chang Kenton Lee Kristina Toutanova"},
+    ], 841.89) == "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "demo_20_assertions": {"ok": demo_ok, **demo_detail},
@@ -1384,6 +1567,9 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         "first_block_fallback_cut": {"ok": fb_ok},
         "first_block_fallback_gpt3": {"ok": gpt3_fb_ok},
         "year_heuristics": {"ok": year_ok},
+        "letter_spaced_title": {"ok": lora_fitz_ok and lora_bbox_ok and plain_two_line_ok,
+                                 "lora_fitz_path": lora_fitz_ok, "lora_bbox_path": lora_bbox_ok,
+                                 "plain_two_line_guard": plain_two_line_ok},
     }, ensure_ascii=False))
 
 
@@ -1472,12 +1658,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.5", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.6", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.5",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.6",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1637,7 +1823,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.5"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.6"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.5）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.6）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.5"
+_VERSION = "1.3.6"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -1965,10 +1965,43 @@ _CONTRACT_META_KEYS = {
 }
 
 
+def _resolve_dotted(doc, path: str):
+    """沿点分路径逐层下钻 dict：primary_result.document.title →
+    doc["primary_result"]["document"]["title"]。
+    返回 (found, value)；中间层缺失或不是 dict 即未命中。"""
+    cur = doc
+    for part in path.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return False, None
+        cur = cur[part]
+    return True, cur
+
+
+def _contract_field_present(spec: str, result: dict, primary: dict) -> bool:
+    """契约字段规格是否已存在（回归 1.3.6）：
+    * 纯名（不含点）：平键查找 result 顶层或 primary_result（保持 v1.3.5 及以前行为）；
+    * 点分路径（result.primary_result.document.title / primary_result.coverage.rate）：
+      沿 result 递归下钻，兼容省略 `result.` 前缀与对 primary 直接下钻的写法。"""
+    if "." in spec:
+        parts = [p for p in spec.split(".") if p]
+        if parts and parts[0] == "result":
+            parts = parts[1:]
+        if not parts:
+            return False
+        path = ".".join(parts)
+        if _resolve_dotted(result, path)[0]:
+            return True
+        if parts[0] == "primary_result":
+            path = ".".join(parts[1:])
+        return bool(path) and _resolve_dotted(primary, path)[0]
+    return spec in result or spec in primary
+
+
 def _check_contract(contract, result: dict, primary: dict, out_dir: Path | None = None) -> dict:
     """output_contract 合规门禁（保守）：契约键必须在 result.json 顶层或
-    primary_result 中存在；JSON-Schema 风格 `required` 列表逐项核对；
-    `*_path`/`*_file` 等路径规格键则核对对应产物文件是否真实存在。
+    primary_result 中存在；JSON-Schema 风格 `required` 列表逐项核对
+    （点分路径按嵌套逐层解析，纯名保持平键查找）；`*_path`/`*_file` 等
+    路径规格键则核对对应产物文件是否真实存在。
     返回 {checked, passed, missing}。契约为空时 checked=0，不误报。
     """
     missing = []
@@ -1979,8 +2012,7 @@ def _check_contract(contract, result: dict, primary: dict, out_dir: Path | None 
             for f in req:
                 if isinstance(f, str):
                     checked += 1
-                    key = f.split(".")[-1]
-                    if key not in result and key not in primary:
+                    if not _contract_field_present(f, result, primary):
                         missing.append({
                             "field": f"output_contract.required.{f}",
                             "reason": "契约必填字段在 result.json/primary_result 中缺失"})
@@ -2002,7 +2034,7 @@ def _check_contract(contract, result: dict, primary: dict, out_dir: Path | None 
                             "field": f"output_contract.{k}",
                             "reason": f"契约指定产物 {v} 未生成"})
                 continue
-            if k in result or k in primary:
+            if _contract_field_present(str(k), result, primary):
                 continue
             missing.append({
                 "field": f"output_contract.{k}",
@@ -2122,10 +2154,20 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     # 缺失则 ok 降级 partial 并写入 uncertainty，绝不静默通过。
     contract_check = _check_contract(contract, result, primary, out_dir)
     result["verification"]["contract_check"] = contract_check
+
+    # finalize 重跑幂等（回归 1.3.6）：uncertainty 从当前 extract 状态重建、
+    # 不沿用上次 finalize 追加的旧条目（重复 finalize 不再累积，如契约门禁
+    # 已补齐后重跑不再残留旧的「字段缺失」条目）；changes 按 step 去重重建。
+    uncertainty = []
+
+    def add_uncertainty(msg: str) -> None:
+        if msg not in uncertainty:
+            uncertainty.append(msg)
+
     if contract_check["checked"] and not contract_check["passed"]:
         if result["status"] == "ok":
             result["status"] = "partial"
-        result.setdefault("uncertainty", []).append(
+        add_uncertainty(
             "output_contract 门禁未通过：result.json 缺失契约字段 "
             + "; ".join(m["field"] for m in contract_check["missing"][:8])
             + "（详见 verification.contract_check，请补齐后重跑 finalize）。")
@@ -2140,20 +2182,25 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     result["runtime"]["script_versions"] = {
         "_common": _COMMON_VERSION, "notes": _VERSION,
     }
-    result.setdefault("changes", []).append({
+    result["changes"] = [c for c in result.get("changes", [])
+                         if c.get("step") != "finalize"] + [{
         "step": "finalize", "at": C._now(),
         "summary": "组装 notes.md / knowledge.jsonl / result.json，output_contract 门禁与状态判定。",
-    })
+    }]
     if verify_missing:
-        result.setdefault("uncertainty", []).append(
+        add_uncertainty(
             "未找到 verification.json，逐字 quote/锚点机械校验未执行；status 因此不判 ok（见 missing_information），正式交付前请运行 check。")
     if status == "partial":
-        result.setdefault("uncertainty", []).append("部分章节未笔记或引文校验未通过，详见 verification.json。")
+        add_uncertainty("部分章节未笔记或引文校验未通过，详见 verification.json。")
         if verification.get("paper_card_missing"):
-            result.setdefault("uncertainty", []).append(
+            add_uncertainty(
                 f"论文卡片缺字段：{verification.get('paper_card_missing')}（未知项请用 〔未报告〕 标注，勿留空）。")
     if status == "failed":
-        result.setdefault("pending_human", []).append("无有效笔记，需人工确认材料与笔记执行是否正常。")
+        pending = list(result.get("pending_human", []))
+        if "无有效笔记，需人工确认材料与笔记执行是否正常。" not in pending:
+            pending.append("无有效笔记，需人工确认材料与笔记执行是否正常。")
+        result["pending_human"] = pending
+    result["uncertainty"] = uncertainty
     C.write_result(result)
     print(json.dumps({"status": status, "noted_sections": verification.get("noted_sections", 0),
                       "core_coverage": verification.get("core_coverage"),
@@ -2300,6 +2347,81 @@ def cmd_selftest() -> None:
             "missing_information": len(miss_info),
             "missing_fields": [m.get("field") for m in miss_info
                                if m.get("severity") == "required"],
+        }
+
+        # --- output_contract 点分路径：required 支持嵌套字段规格（回归 1.3.6）---
+        # 真实案例：required 写 primary_result.document.title，旧实现只取末段
+        # "title" 到 result/primary 顶层查找 → 字段实际存在仍判缺失、status=ok
+        # 被误降级 partial。修复后沿 result.primary_result.document.title 逐层下钻。
+        in_dot = base / "in_dotted"; wk_dot = base / "work_dotted"; out_dot = base / "out_dotted"
+        in_dot.mkdir(parents=True)
+        (in_dot / "case.json").write_text(
+            json.dumps({"case_id": "selftest-dotted",
+                        "output_contract": {
+                            "notes_path": "notes.md",
+                            "required": ["document", "paper_card", "coverage",
+                                         "primary_result.document.title",
+                                         "result.primary_result.coverage.core_coverage"]}}),
+            encoding="utf-8")
+        (in_dot / "paper.txt").write_text(
+            "Title: A Demo Paper\n\nAbstract\n\nWe study reading order detection for NLP.\n\n"
+            "1 Introduction\n\nReading order detection is important. We propose a method.\n\n"
+            "2 Methods\n\nWe use projection-profile method with 5 mM NaCl at 25 C.\n\n"
+            "3 Results\n\nThe accuracy is 0.97 on 3 datasets.\n",
+            encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dot)
+        _os.environ[C._ENV_WORK] = str(wk_dot)
+        _os.environ[C._ENV_OUTPUT] = str(out_dot)
+        main(["extract"])
+        secs_dot = C.read_json(wk_dot / "sections.json", {}).get("sections", [])
+        notes_dot = {
+            "paper_card": {"research_question": "如何检测阅读顺序", "data": "3 个数据集",
+                           "methods_conditions": "投影轮廓法", "findings": "准确率 0.97",
+                           "limitations": "〔未报告〕", "conclusion": "方法有效"},
+            "section_notes": [
+                {"id": s["id"], "heading": s["heading"], "purpose": "自检", "methods": "自检",
+                 "results": "自检", "conclusion": "自检",
+                 "evidence": [{"claim": "自检证据", "quote": s["text_preview"][:80].strip(),
+                               "anchor": f"p{s['page']} §{s['heading']} ¶1"}]}
+                for s in secs_dot if s.get("is_core")
+            ],
+            "knowledge_points": [{"id": "k1", "concept": "阅读顺序检测",
+                                  "definition": "自检", "anchor": "p1 §Introduction", "quote": "Reading order"}],
+        }
+        C.write_json(wk_dot / "notes.json", notes_dot)
+        main(["check"])
+        main(["finalize"])
+        dot1 = C.read_json(out_dot / "result.json", {})
+        # finalize 重跑幂等：再跑一次，除 runtime 字段外结果应完全一致
+        main(["finalize"])
+        dot2 = C.read_json(out_dot / "result.json", {})
+
+        def _strip_runtime(d):
+            dd = json.loads(json.dumps(d))
+            dd.pop("runtime", None)
+            for c in dd.get("changes", []):
+                c.pop("at", None)
+            return dd
+
+        # 点分路径缺层仍要被门禁拦住；纯名平键行为保持
+        _u = _check_contract({"required": ["primary_result.document.authors"]},
+                             dot1, dot1.get("primary_result", {}), None)
+        _f = _check_contract({"required": ["document", "status"]},
+                             dot1, dot1.get("primary_result", {}), None)
+        results["contract_dotted_path"] = {
+            "status": dot1.get("status"),
+            "contract_passed": dot1.get("verification", {}).get("contract_check", {}).get("passed"),
+            "contract_checked": dot1.get("verification", {}).get("contract_check", {}).get("checked"),
+            "contract_missing": dot1.get("verification", {}).get("contract_check", {}).get("missing"),
+            "title": dot1.get("primary_result", {}).get("document", {}).get("title"),
+            "uncertainty_entries": dot1.get("uncertainty", []),
+            "rerun_idempotent": _strip_runtime(dot1) == _strip_runtime(dot2),
+            "rerun_uncertainty_same": dot1.get("uncertainty") == dot2.get("uncertainty"),
+            "rerun_changes_count_same": len(dot1.get("changes", [])) == len(dot2.get("changes", [])),
+            "missing_nested_flagged": _u.get("passed") is False
+            and "output_contract.required.primary_result.document.authors" in
+            [m.get("field") for m in _u.get("missing", [])],
+            "flat_keys_still_pass": _f.get("passed") is True,
         }
 
         # --- 负例：空输入（只有 case.json）--- 

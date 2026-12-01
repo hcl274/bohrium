@@ -255,11 +255,12 @@ def _looks_like_heading_line(text: str) -> bool:
 
     字母间隔标题（"A Bstract"）折叠后再匹配；短全大写行（"ABSTRACT"）也算。
     论文标题行（"Attention Is All You Need"）不匹配，保持普通正文行身份。
+    v1.3.6：编号行改用收紧的 _is_heading_line 验收（表格行/下标行/脚注行不算）。
     """
     norm = C.collapse_letterspacing(text or "")
     if _WORD_HEADING_RE.match(norm) or _REF_HEADER_RE.match(norm):
         return True
-    if len(norm) <= 40 and _HEADING_RE.match(norm):
+    if len(norm) <= 40 and _is_heading_line(norm, text):
         return True
     compact = re.sub(r"\s+", "", norm)
     return bool(len(compact) <= 40 and compact.isalpha() and compact.isupper())
@@ -500,7 +501,7 @@ def assign_columns(blocks: list) -> list:
 # Semantic classification
 # ---------------------------------------------------------------------------
 
-# 单词型章节标题（不含编号行），供 _HEADING_RE 组合与参考文献区边界判定复用
+# 单词型章节标题（不含编号行），供 _is_heading_line 组合与参考文献区边界判定复用
 _WORD_HEADING_RE = re.compile(
     r"^(?:Abstract|Introduction|Background|Methods?|Materials?|Results?|"
     r"Discussion|Conclusion|Conclusions|References?|Acknowledgments?|"
@@ -508,10 +509,127 @@ _WORD_HEADING_RE = re.compile(
     r"摘要|引言|方法|结果|讨论|结论|参考文献|致谢|附录)\s*$",
     re.IGNORECASE,
 )
-_HEADING_RE = re.compile(
-    r"^\d+(\.\d+)*[\.\)]?\s+\S|" + _WORD_HEADING_RE.pattern,
+# 编号行（章节编号 + 至少一个非空白字符）：v1.3.6 起只作为「编号行模式」用于
+# 检测（是否判 heading 由 _is_heading_line 收紧验收），不再直接决定 heading。
+_NUM_LINE_RE = re.compile(r"^\d+(\.\d+)*[\.\)]?\s+\S")
+# 编号行验收（v1.3.6 收紧）：require ≥2 content words or a Title-Case phrase，
+# reject lines dominated by digits/tokens——
+# 行内数学下标/表格行（"1 n"、"1 2"、"1024 128 …"）、脚注 URL 行（"1 http://…"）、
+# 轴刻度/年份/引用行（"0.0 5.77 24.6"、"2014) methods…"、"2101.00121. arXiv:…"）
+# 不再误判为标题。合法标题（"5 Training"、"3 BERT"、"3.2.1 Scaled Dot-Product
+# Attention"、"4.2 SQuAD v1.1"、"5.1 B"）保持 heading。
+_HEADING_FUNC_RE = re.compile(
+    r"^(?:a|an|the|on|of|in|and|or|for|with|to|by|at|from|as|is|are|be|"
+    r"via|per|vs|over|under)$",
     re.IGNORECASE,
 )
+_HEADING_TITLE_WORD_RE = re.compile(r"^[A-Z][A-Za-z0-9'’\-]*$")
+_YEAR_TOKEN_RE = re.compile(r"^(?:19|20)\d{2}[a-z]?\.?$")
+_URLISH_TOKEN_RE = re.compile(r"^(?:https?://|www\.)|arxiv[:.]|@", re.IGNORECASE)
+
+
+def _numbered_heading_ok(text: str) -> bool:
+    """编号行是否真是章节标题（v1.3.6 收紧的验收规则）。
+
+    判定顺序：
+      1) 编号后为已知章节词（Introduction/参考文献等）→ 是；
+      2) 编号后为 Title-Case 短语（≥1 个 Title-Case 词，允许功能词/单字母/
+         版本号/纯符号 token）→ 是；
+      3) 编号后 ≥2 个内容词且小写非功能词 ≤1 个 → 是（"Scaling Up To
+         GPT-3 175B"、"Applications of Attention in our Model"）。
+    拒绝：编号整数部分为 0（"0.0 5.77…" 轴刻度）、编号是年份（2014) methods…）、
+    编号后以数字/小写/符号开头（"1024 128…"、"1 n"、"60 × 10 4"）、含 URL/arXiv/
+    邮箱 token（"1 http://…"、"2101.00121. arXiv:…"）、含纯年份 token、被数字/
+    符号 token 主导、句散文行（≥2 个小写非功能词："4 We note that…"）。
+    """
+    t = (text or "").strip()
+    m = re.match(r"^(\d+(?:\.\d+)*)[\.\)]?\s+(.+)$", t)
+    if not m:
+        return False
+    num, rest = m.group(1), m.group(2).strip()
+    ipart = num.split(".")[0]
+    if ipart == "0" or re.fullmatch(r"(?:19|20)\d{2}", ipart):
+        return False  # 0.x 轴刻度行 / 年份开头行
+    if not re.match(r"^[A-Z\u4e00-\u9fff]", rest):
+        return False  # 数字/小写/符号开头 → 表格行/脚注/下标行
+    if _WORD_HEADING_RE.match(rest):
+        return True  # "1 Introduction"
+    # 纯中文短语（≥2 个汉字、无长 ASCII 词、无数字）：按标题接受（"3.1 模型架构"），
+    # 避免中译英文档的编号小节被收紧规则误降级。
+    cjk_chars = sum(1 for ch in rest if "\u4e00" <= ch <= "\u9fff")
+    if cjk_chars >= 2 and not re.search(r"[A-Za-z]{2,}", rest) and not re.search(r"\d", rest):
+        return True
+    words = [w for w in rest.split() if w]
+    if not words:
+        return False
+    # 脚注/链接/邮箱行与纯年份引用行
+    if any(_URLISH_TOKEN_RE.search(w) for w in words):
+        return False
+    if any(_YEAR_TOKEN_RE.match(w) for w in words):
+        return False
+    # 单词且含数字（"2 ResNet-56" 图注/轴标签残片；"3 BERT" 等不含数字不受影响）
+    if len(words) == 1 and re.search(r"\d", words[0]):
+        return False
+    title_words = 0
+    lowercase_content = 0
+    content_words = 0
+    digitish_words = 0
+    phrase_ok = True
+    for w in words:
+        letters = re.sub(r"[^A-Za-z]", "", w)
+        has_cjk = bool(re.search(r"[\u4e00-\u9fff]", w))
+        if _HEADING_FUNC_RE.match(w):
+            content_words += 1
+            continue
+        if _HEADING_TITLE_WORD_RE.match(w) and len(letters) >= 2:
+            title_words += 1
+            content_words += 1
+            continue
+        if w.isupper() and len(letters) == 1 and "." in num:
+            title_words += 1  # "5.1 B" 单字母小节名（多级编号才放行）
+            content_words += 1
+            continue
+        if len(letters) <= 1 and not has_cjk and not re.search(r"[A-Za-z]{2,}", w):
+            # 单字母 / 纯数字 / 纯符号 token → 中性（"7.2 … RANK r FOR LORA?" 的 r）
+            if re.search(r"\d", w) or not has_cjk:
+                digitish_words += 1
+            continue
+        if re.match(r"^[a-z]", w):
+            if re.search(r"\d", w):
+                continue  # "v1.1" 版本号 → 中性
+            lowercase_content += 1
+            phrase_ok = False
+            continue
+        phrase_ok = False
+    if phrase_ok and title_words >= 1:
+        return True
+    if content_words >= 2 and lowercase_content <= 1 and digitish_words <= content_words:
+        return True
+    return False
+
+
+def _is_heading_line(text: str, raw: str | None = None) -> bool:
+    """行是否像章节标题（v1.3.6 收紧：编号行按 _numbered_heading_ok 验收）。
+
+    单词型章节标题（Abstract/Introduction/参考文献…）行为与旧版一致；
+    编号行不再"有编号即标题"，行内数学下标/表格行/脚注行不再误判。
+    `text` 通常为 collapse_letterspacing 后的归一化文本；`raw` 为原文——
+    字母间隔折叠可能把 "SQuAD v1.1" 黏成 "SQuADv1.1"（"D v" 被当字母间隔），
+    此时再对原文做一次编号行验收，避免合法标题被折叠产物误伤。
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    if _WORD_HEADING_RE.match(t) or _REF_HEADER_RE.match(t):
+        return True
+    if _numbered_heading_ok(t):
+        return True
+    r = (raw or "").strip()
+    if r and r != t:
+        return _numbered_heading_ok(r)
+    return False
+
+
 _CAPTION_RE = re.compile(
     r"^(Fig(?:ure)?\.?\s*\d+|图\s*\d+|Table\s+\d+|表\s*\d+|Scheme\s+\d+|Algorithm\s+\d+)",
     re.IGNORECASE,
@@ -582,7 +700,7 @@ def classify_blocks(blocks: list) -> list:
                 c = (text + " " + nxt_text).strip()
                 cn = C.collapse_letterspacing(c)
                 if (_WORD_HEADING_RE.match(cn) or _REF_HEADER_RE.match(cn)) \
-                        and not (_HEADING_RE.match(norm) or _REF_HEADER_RE.match(norm)):
+                        and not (_is_heading_line(norm, text) or _REF_HEADER_RE.match(norm)):
                     combo_text, combo_norm = c, cn
         if combo_text is not None:
             b["text"] = combo_text
@@ -594,7 +712,21 @@ def classify_blocks(blocks: list) -> list:
             continue
         if _CAPTION_RE.match(norm):
             b["type"] = "caption"
-        elif _HEADING_RE.match(norm) and len(text) <= 80:
+        elif _NUM_LINE_RE.match(norm) and len(text) <= 80:
+            # v1.3.6：编号行先按收紧规则验收——行内数学下标/表格行/脚注 URL 行
+            # 不再判 heading，降级为独立正文段（不并入相邻段落，段号结构不变）；
+            # 合法章节编号行（"5 Training"、"3.2.1 Scaled Dot-Product Attention"）
+            # 仍判 heading。
+            if _is_heading_line(norm, text):
+                b["type"] = "heading"
+                if _REF_HEADER_RE.match(norm):
+                    in_refs = True
+                elif _WORD_HEADING_RE.match(norm):
+                    in_refs = False  # 其他章节标题（Appendix/致谢等）结束参考文献区
+            else:
+                b["type"] = "text"
+                b["_standalone"] = True
+        elif _is_heading_line(norm, text) and len(text) <= 80:
             b["type"] = "heading"
             # "References/参考文献" 通常先被上面的通用标题规则命中：
             # 命中时同样开启参考文献区，供后续行首 [N] 条目判定使用。
@@ -672,6 +804,14 @@ def build_segments(blocks: list, x_guard: bool = False) -> list:
                 # 含数学符号的混排散文句（曾被公式规则命中，v1.3.5 改判正文）：
                 # 保持独立单元、不并入相邻段落，段号结构与旧版一致（bert/lora
                 # 段数不变），且类型为 text 后照常参与 S7/S8/S9 核验。
+                flush()
+                segments.append({"id": "", "page": b["page"], "col": b["col"],
+                                 "type": "text", "text": b["text"].strip()})
+                continue
+            if b.get("_standalone"):
+                # v1.3.6：编号行但非标题（行内数学下标/表格行/脚注行）降级为
+                # 独立正文段——不并入相邻段落，段号结构与旧版一致（attention
+                # 仍 458 段、bert 仍 642 段、lora 仍 1012 段）。
                 flush()
                 segments.append({"id": "", "page": b["page"], "col": b["col"],
                                  "type": "text", "text": b["text"].strip()})
@@ -923,7 +1063,7 @@ def _segments_from_text(text: str, page: int = 1) -> list:
         norm = C.collapse_letterspacing(p)
         if _CAPTION_RE.match(norm):
             seg_type = "caption"
-        elif _HEADING_RE.match(norm) and len(p) <= 80:
+        elif _is_heading_line(norm, p) and len(p) <= 80:
             seg_type = "heading"
             if _REF_HEADER_RE.match(norm):
                 in_refs = True
@@ -1263,6 +1403,80 @@ def cmd_selftest() -> dict:
             "legal_175billion_to_1750yi": not any(f.startswith("numbers_missing")
                                                   for f in chk_ss_ok["failures"]),
             "caught_plain_36_to_360": bool(plain_flags),
+        }
+
+        # --- v1.3.6 回归：finalize 关键 token 校验与 verify 共用同一量级缩放等价
+        # 逻辑（_common.missing_number_tokens）——合法改写 "4.5 million"→"450 万"
+        # 必须 verify S4 通过、finalize 不得判缺失（evidence verified=True、无
+        # required 缺口）；丢量级词的 "4.5 million"→"450" 必须捕获。 ---
+        fm_src = "The dataset contains 4.5 million parallel sentence pairs."
+        fm_zh_ok = "该数据集包含 450 万对平行句对。"
+        fm_missing_ok = F._key_tokens_missing(fm_src, fm_zh_ok)
+        fm_missing_bad = F._key_tokens_missing(fm_src, "该数据集包含 450 对平行句对。")
+        shared_missing = C.missing_number_tokens(fm_src, fm_zh_ok)
+        fm_chk = V4.check_segment(fm_src, fm_zh_ok, "text", has_basis=True)
+        in_dir5 = base / "in_mag"; wk5 = base / "work_mag"; out5 = base / "out_mag"
+        in_dir5.mkdir(parents=True)
+        (in_dir5 / "case.json").write_text(
+            json.dumps({"case_id": "selftest-mag", "output_contract": {"translation_path": "translation.md"}}),
+            encoding="utf-8")
+        (in_dir5 / "paper.txt").write_text(
+            "1 Introduction\n\nThe dataset contains 4.5 million parallel sentence pairs.\n",
+            encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir5)
+        _os.environ[C._ENV_WORK] = str(wk5)
+        _os.environ[C._ENV_OUTPUT] = str(out5)
+        main(["run"])
+        seg5 = C.read_json(wk5 / "segments.json", {}).get("segments", [])
+        tr5 = []
+        for s in seg5:
+            if "4.5 million" in s["text"]:
+                tr5.append({"id": s["id"], "zh": fm_zh_ok, "status": "done",
+                            "note": "", "basis": "4.5 million = 450 万（量级词改写，数值守恒）"})
+            else:
+                tr5.append({"id": s["id"], "zh": "译文：{}".format(s["text"]),
+                            "status": "done", "note": "", "basis": "自检直译"})
+        C.write_json(wk5 / "translations.json", {"translations": tr5})
+        V4.main([])
+        F.main([])
+        mag_res = C.read_json(out5 / "result.json", {})
+        mag_ev_ok = all(e.get("verified") for e in mag_res.get("evidence", []))
+        mag_gaps = [m for m in mag_res.get("missing_information", [])
+                    if m.get("field") in ("evidence[].verified", "verification.fail_count")]
+        results["finalize_magnitude_rewrite"] = {
+            "legal_rewrite_key_tokens_missing": fm_missing_ok,
+            "dropped_magnitude_flagged": "4.5" in fm_missing_bad,
+            "shared_helper_missing": shared_missing,
+            "verify_s4_pass": not any(f.startswith("numbers_missing")
+                                      for f in fm_chk["failures"]),
+            "evidence_verified_all": mag_ev_ok,
+            "no_required_gap": len(mag_gaps) == 0,
+            "status": mag_res.get("status"),
+            "ok": (fm_missing_ok == [] and shared_missing == []
+                   and "4.5" in fm_missing_bad and mag_ev_ok
+                   and len(mag_gaps) == 0 and mag_res.get("status") == "ok"),
+        }
+
+        # --- 单元级：编号行标题验收收紧（v1.3.6）——行内数学下标/表格行/脚注
+        # URL 行不再误判 heading；合法章节编号行保持 heading。 ---
+        segs_hd = _segments_from_text(
+            "1 n\n\n"
+            "1024 128 128 4.66 26.0 168\n\n"
+            "1 http://arxiv.org/abs/1706.03762\n\n"
+            "2014) methods. Pre-trained word embeddings\n\n"
+            "4 We note that in the literature the bidirectional Trans-\n\n"
+            "5 Training\n\n"
+            "3.2.1 Scaled Dot-Product Attention\n\n"
+            "4.2 SQuAD v1.1\n\n"
+            "3.2.3 Applications of Attention in our Model\n\n"
+            "5.1 B\n\n"
+            "3.1 模型架构\n")
+        hd_types = [s["type"] for s in segs_hd]
+        results["heading_noise_tightened"] = {
+            "types": hd_types,
+            "ok": hd_types == ["text", "text", "text", "text", "text",
+                               "heading", "heading", "heading", "heading",
+                               "heading", "heading"],
         }
 
         # --- 单元级：含数学符号（∑/∈/→）的完整句散文按正文分类（v1.3.5），

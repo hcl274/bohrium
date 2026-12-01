@@ -1004,11 +1004,23 @@ def _is_heading_text(text: str) -> bool:
         rest = m_big.group(1)
         if re.search(r"[a-z]", rest) or re.search(r"[.!?。！？]$", rest):
             return False
-    # A digit+space marker followed by a long sentence is footnote text
-    # ("2 This hypothesis, however, is still an open question. See [28]."),
-    # never a section title.  Real numbered headings keep a short title.
-    if re.match(r"^\d{1,2}\s+", text) and len(text) > 40 and re.search(r"[.!?。！？]$", text):
-        return False
+    # A digit+space marker followed by sentence flow is wrapped footnote text
+    # ("2 This hypothesis, however, is still an open question. See [28].",
+    # "4 We note that in the literature the bidirectional Trans-", "14 Note
+    # that we only report single-task fine-tuning results", the letterspaced
+    # "3 A REN ' T E XISTING S OLUTIONS G OOD E NOUGH ?"), never a section
+    # title.  Real numbered headings keep a short title ("1 Introduction"),
+    # and long real headings are Title-Case phrases with few lowercase words
+    # ("4 Measuring and Preventing Memorization Of Benchmarks"); multi-level
+    # numbers ("2.1 ...") do not match this pattern at all.
+    m_foot = re.match(r"^(\d{1,2})\s+(\S.*)$", text)
+    if m_foot:
+        rest = m_foot.group(2)
+        words = rest.split()
+        sentence_flow = bool(words and
+                             sum(1 for w in words if w[:1].islower()) / len(words) > 0.5)
+        if len(text) > 40 and (sentence_flow or re.search(r"[.!?。！？]$", rest)):
+            return False
     # A bare "N." followed by prose is a list number or a wrapped caption line
     # ("10. The responses are ...", "34. Right: ..."), not a section heading.
     # Real numbered sections use either a short title-like remainder or a
@@ -1026,6 +1038,13 @@ def _is_heading_text(text: str) -> bool:
                 first_word or "", re.I):
             return False
         if re.match(r"^(?:Left|Right|Top|Bottom|Middle|Center)\s*[:,.]", rest):
+            return False
+        # FAQ items inside an appendix ("1. Question: Does BERT really need
+        # such ...", "2. Answer: ...") open list entries, not sections, and a
+        # short "N." item that ends in sentence punctuation is prose too.
+        if re.match(r"^(?:Question|Answer|FAQ)\b", rest, re.I):
+            return False
+        if re.search(r"[.!?。！？]$", rest):
             return False
     return True
 
@@ -1139,10 +1158,19 @@ _REF_END_APPENDIX_RE = re.compile(r"^[A-H]\s+[A-Z][a-zA-Z]*(?:\s+[A-Z][a-zA-Z]*)
 
 
 def _ends_refs_heading(text: str, x0: float | None, base_x0: float | None) -> bool:
-    """A short flush-left capitalized line inside the reference section that is
-    not itself a reference is an appendix-style heading ("Attention
-    Visualizations").  Reference entries start with a marker, continuation
-    lines start deeper or with a venue word ("In:", "Proceedings", ...)."""
+    """A heading inside the reference section that is not itself a reference
+    ends the section ("Attention Visualizations", "Appendix for ...").
+    Reference entries start with a marker or with an author list; continuation
+    lines start deeper or with a venue word ("In:", "Proceedings", ...).
+
+    Reference entries frequently open with an author list — several Title-Case
+    names joined by commas ("Rami Al-Rfou, Dokook Choe, Noah Constant,
+    Mandy") — so those never qualify, and a plain (non-lettered) candidate
+    must be a single Title-Case phrase of at most eight words.  Lettered
+    appendix titles are matched separately by _REF_END_APPENDIX_RE.  An
+    explicit "Appendix ..." header may sit centred/indented (bert p12) and
+    still ends the section without needing the flush-left x0 condition.
+    """
     if not text or not text[0].isupper():
         return False
     if len(text) > 50:
@@ -1154,6 +1182,15 @@ def _ends_refs_heading(text: str, x0: float | None, base_x0: float | None) -> bo
     if _REF_START_SKIP_RE.match(text):
         return False
     if re.search(r"\d", text):
+        return False
+    if text.count(",") >= 2:
+        return False  # comma-joined author list of a reference entry
+    if re.match(r"^Appendix\b", text, re.I):
+        return True
+    words = text.split()
+    if not words or len(words) > 8:
+        return False  # stronger evidence needed: a short Title-Case phrase
+    if not all(w[:1].isupper() for w in words if w[:1].isalpha()):
         return False
     if x0 is not None and base_x0 is not None and x0 > base_x0 + 6:
         return False
@@ -1264,8 +1301,12 @@ def _lettered_appendix_heading(b: dict, blocks: list, toc_numbers: dict,
                 and other["x0"] >= b["x1"] + 40 and other["x0"] >= 460):
             return False  # TOC entry with its page number
     med = page_med_h.get(b["page"])
-    if med is not None and (b["y1"] - b["y0"]) < med * 1.15:
-        return False  # same size as body text: TOC or prose, not a heading
+    if med is not None and (b["y1"] - b["y0"]) < med * 1.08:
+        # Practically body-size text: TOC listing or prose, not a heading.
+        # bert's A/B/C appendix titles sit at ~1.11x, so the threshold must
+        # stay below that; the two-capitalised-words rule and the TOC
+        # companion check carry the rest of the discrimination.
+        return False
     return True
 
 
@@ -1348,8 +1389,16 @@ def classify_blocks(blocks: list) -> list:
                 or bool(_REF_END_APPENDIX_RE.match(norm))
                 or _ends_refs_heading(norm, b.get("x0"), refs_base_x0)))
             if ends_refs:
-                t = "heading"
-                in_refs = False
+                # An explicit "Appendix for ..." section header ends the
+                # reference section but is not a numbered/lettered section
+                # heading of its own (bert p12); keep it as text.  Lettered
+                # appendix titles stay real headings.
+                if re.match(r"^Appendix\b", norm, re.I) and not _REF_END_APPENDIX_RE.match(norm):
+                    in_refs = False
+                    t = "text"
+                else:
+                    t = "heading"
+                    in_refs = False
             elif _is_figure_label_line(text):
                 t = "text"
             else:
@@ -1861,6 +1910,14 @@ def _table_grid_has_data(rows: list) -> bool:
     filled_rows = sum(1 for row in rows if any(str(c).strip() for c in row))
     if filled_rows < 3:
         return False
+    # A real grid is dense: figure-diagram fragments (BERT Figure 3 token
+    # rows) reconstruct as sparse "tables" with most cells empty (T15-2 has a
+    # 0.60 fill ratio), while genuine captionless grids (ResNet's output-map
+    # table, GPT-3's TOC block) are full.  Require >= 75% non-empty cells.
+    if not rows or len(rows[0]) <= 0:
+        return False
+    if len(cells) / (len(rows) * len(rows[0])) < 0.75:
+        return False
     numeric = sum(1 for cell in cells if re.search(r"\d", cell))
     if numeric < 3 or numeric / len(cells) < 0.30:
         return False
@@ -2235,6 +2292,111 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                             claimed.update(capbs2)
                         if emitted:
                             continue
+            # Two real tables side by side, each with its own Table caption
+            # (bert p7: Table 2 left, Table 4 right): the merged cross-gutter
+            # run must be split by the gutter and each side emitted with its
+            # own caption, restricted to that side.  A genuine full-width
+            # table never triggers this (its caption has no side), and a run
+            # whose other side is prose has no second Table caption nearby.
+            if (page_gutter is not None and caption and _is_table_caption(caption)
+                    and caption_block):
+                cap_obj = caption_by_id.get(caption_block)
+                cap_side = None
+                if cap_obj is not None:
+                    if cap_obj["x0"] >= page_gutter:
+                        cap_side = "right"
+                    elif cap_obj["x1"] <= page_gutter:
+                        cap_side = "left"
+                any_left = any_right = False
+                for _key, _ws, cells in expanded:
+                    for c in cells:
+                        if (c[0] + c[1]) / 2 < page_gutter:
+                            any_left = True
+                        else:
+                            any_right = True
+                other_cap = None
+                # The split applies to vertically misaligned tables: one
+                # caption intrudes into the merged run's y-span (bert p7 —
+                # Table 2 is taller than Table 4, so Table 4's caption sits
+                # beside Table 2's lower rows).  Two same-height tables with
+                # both captions below (resnet p12, Tables 13/14) keep the
+                # pre-existing single-grid behaviour.
+                if (cap_side and any_left and any_right and cap_obj is not None
+                        and cap_obj["y0"] <= grid["bbox"][3] + 2
+                        and cap_obj["y1"] >= grid["bbox"][1] - 2):
+                    run_y0, run_y1 = grid["bbox"][1], grid["bbox"][3]
+                    for oc in caption_blocks.get(page, []):
+                        if oc["id"] in claimed or oc["id"] == cap_obj["id"]:
+                            continue
+                        otext = (oc.get("caption_full") or oc.get("text", "")).strip()
+                        if not _is_table_caption(otext):
+                            continue
+                        oside = ("right" if oc["x0"] >= page_gutter
+                                 else "left" if oc["x1"] <= page_gutter else None)
+                        if oside is None or oside == cap_side:
+                            continue
+                        if not (run_y0 - 80 <= oc["y0"] <= run_y1 + 80):
+                            continue
+                        other_cap = oc
+                        break
+                if other_cap is not None:
+                    emitted = 0
+                    for side in ("left", "right"):
+                        side_rows = []
+                        for key, ws, _cells in expanded:
+                            local_ws = [w for w in ws if (w[0] >= page_gutter if side == "right"
+                                                          else w[2] <= page_gutter)]
+                            if not local_ws:
+                                continue
+                            local_cells = _split_cells(local_ws, split_gap)
+                            if local_cells:
+                                side_rows.append((key, local_ws, local_cells))
+                        # Re-split the side-restricted rows by vertical gap so
+                        # two vertically separated tables stay two tables.
+                        sub_runs = []
+                        cur2, prev_key2 = [], None
+                        for key, ws2, cells2 in side_rows:
+                            if cur2 and prev_key2 is not None and (key - prev_key2) > max_gap:
+                                sub_runs.append(cur2)
+                                cur2 = []
+                            cur2.append((key, ws2, cells2))
+                            prev_key2 = key
+                        if cur2:
+                            sub_runs.append(cur2)
+                        side_caps = {page: [c for c in caption_blocks.get(page, [])
+                                            if (c["x0"] >= page_gutter if side == "right"
+                                                else c["x1"] <= page_gutter)]}
+                        for sub in sub_runs:
+                            if len(sub) < 2:
+                                continue
+                            grid2 = _grid_from_run(sub, split_gap)
+                            if not grid2:
+                                continue
+                            cap2, capb2, capbs2 = _attach_caption(page, grid2["bbox"], side_caps)
+                            if not cap2 or not _is_table_caption(cap2):
+                                continue
+                            tables.append({
+                                "id": f"T{page:02d}-{ti}",
+                                "page": page,
+                                "bbox": grid2["bbox"],
+                                "rows": grid2["rows"],
+                                "ncols": grid2["ncols"],
+                                "spans": grid2.get("spans", []),
+                                "method": "bbox-grid",
+                                "confidence": "medium" if not grid2.get("spans") else "low",
+                                "caption": cap2,
+                                "caption_block": capb2,
+                                "caption_blocks": capbs2,
+                                "note": ("Cell/row spans inferred from geometry; inspect source."
+                                         if grid2.get("spans") else ""),
+                                "text": "\n".join(" | ".join(r) for r in grid2["rows"]),
+                            })
+                            ti += 1
+                            emitted += 1
+                            claimed.add(capb2)
+                            claimed.update(capbs2)
+                    if emitted:
+                        continue
             if caption and not _is_table_caption(caption):
                 # A nearby Figure caption is not a table caption.  The bbox
                 # run was prose/formula/figure fragments, not a table.
@@ -2779,11 +2941,31 @@ def _extract_references(blocks: list) -> list:
                   if b["type"] == "ref" and not b.get("chrome")]
     if not ref_blocks:
         return []
-    base_x0 = min((b.get("x0", 0.0) for b in ref_blocks), default=None)
+    # Two-column reference sections (bert) run entries in both columns: entry
+    # first lines share the smallest x0 *of their own column* while
+    # continuation lines sit deeper.  Cluster the recurring x0 positions into
+    # column bases (>60pt apart) and judge each line against the nearest base.
+    # A lone off-margin line (a centred continuation in lora) never opens a
+    # new column of its own.
+    from collections import Counter
+    x0_counts = Counter(round(b.get("x0", 0.0) * 2) / 2 for b in ref_blocks)
+    recurring = sorted(x for x, n in x0_counts.items() if n >= 3)
+    bases = []
+    for x in recurring:
+        if not bases or x - bases[-1] > 60:
+            bases.append(x)
+    if not bases:
+        bases = [min((b.get("x0", 0.0) for b in ref_blocks), default=0.0)]
+
+    def _base_for(x0: float | None) -> float:
+        if x0 is None or len(bases) == 1:
+            return bases[0]
+        return min(bases, key=lambda b: abs(b - x0))
+
     refs = []
     for b in ref_blocks:
         value = b["text"].strip()
-        if not refs or _starts_reference_entry(value, b.get("x0"), base_x0):
+        if not refs or _starts_reference_entry(value, b.get("x0"), _base_for(b.get("x0"))):
             refs.append({"id": f"R{b['page']:02d}-{len(refs)+1}", "page": b["page"],
                          "text": value, "raw_text": value,
                          "normalization": "", "block": b["id"], "blocks": [b["id"]]})
@@ -2908,7 +3090,12 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
                 continue
             if b2["y0"] - prev["y1"] > (prev["y1"] - prev["y0"]) + 6:
                 continue  # not a directly adjacent continuation line
-            if abs(b2["x0"] - tb["x0"]) > 60:
+            # Continuation lines of the same display type share either a left
+            # edge (LoRA's flush-left title) or a page centre (BERT's centred
+            # "…for" + "Language Understanding" lines); require one of the two.
+            center_delta = abs((b2["x0"] + b2["x1"]) - (tb["x0"] + tb["x1"])) / 2.0
+            if abs(b2["x0"] - tb["x0"]) > 60 and center_delta > max(
+                    60.0, (tb["x1"] - tb["x0"]) / 4.0):
                 continue
             lines.append(_collapse_letterspacing(b2["text"].strip()))
             title_blocks.append(b2.get("id", ""))
@@ -2963,7 +3150,27 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
     # block per name); a generous character bound guards against pathological
     # pages without dropping real names.  No fabrication: the text comes from
     # the page-1 blocks verbatim.
-    authors = "; ".join(author_lines)[:1200]
+    def _split_glued_names(line: str) -> list:
+        """Separate comma-free glued name pairs on a page-1 author block.
+
+        Poppler merges names whose gaps fall under the line-split threshold
+        ("Jacob Devlin Ming-Wei Chang" is Jacob Devlin + Ming-Wei Chang; the
+        same happens for "Kenton Lee Kristina Toutanova").  Four-plus even
+        Title-Case tokens with no comma and no sentence punctuation are
+        unambiguous first-name/surname pairs; comma-joined author lists
+        (GPT-3, LoRA, ResNet, Attention) are returned untouched.
+        """
+        words = line.split()
+        if len(words) < 4 or len(words) % 2 or "," in line:
+            return [line]
+        if not all(re.fullmatch(r"[A-Z][A-Za-z.\-]*", w) for w in words):
+            return [line]
+        return [" ".join(words[i:i + 2]) for i in range(0, len(words), 2)]
+
+    author_lines_flat = []
+    for ln in author_lines:
+        author_lines_flat.extend(_split_glued_names(ln))
+    authors = "; ".join(author_lines_flat)[:1200]
     affiliations = "; ".join(affil_lines[:14])[:400]
 
     # Abstract: same column as the "Abstract" heading, until the next heading
