@@ -324,7 +324,8 @@ def _finalize_section(section: dict) -> None:
     cur = None
     last_y1 = None
     for b in blocks:
-        new_para = cur is None or (b["y0"] - last_y1) > gap_thresh
+        new_para = cur is None or (
+            last_y1 is None or (b["y0"] - last_y1) > gap_thresh)
         if cur is not None and new_para:
             cur["char_end"] = max(offset - 1, cur["char_start"])
             cur.pop("last_y1", None)
@@ -337,6 +338,7 @@ def _finalize_section(section: dict) -> None:
             cur["last_y1"] = b["y1"]
         parts.append(b["text"])
         offset += len(b["text"]) + 1
+        last_y1 = b["y1"]
     if cur is not None:
         cur["char_end"] = max(offset - 1, cur["char_start"])
         cur.pop("last_y1", None)

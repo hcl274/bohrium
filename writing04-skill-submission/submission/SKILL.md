@@ -1,7 +1,7 @@
 ---
 name: citation-management
 description: 从稿件与文献库（BibTeX/RIS/JSON）出发，完成引用提取（数值 [N]、LaTeX \cite{key}、著者—出版年、脚注）、确定性去重、按正文首次出现顺序的编号同步、论断级引用重定位（把段末整段引用落到具体论断句并产出 citation_placement 映射）、论断—文献匹配核验（离线内容词重叠 + 可选 CrossRef DOI 核验）、格式转换（GB/T 7714 / 著者-出版年制 / APA）与正文—文献一致性核验，交付可继续编辑的稿件与同步文献表（manuscript.md / bibliography.csv / bibliography.bib / bibliography.ris / ledger.csv / dedup_report.md / citation_placement.json）。当任务涉及参考文献、引用管理、编号更新、文献去重、格式转换、引用核验时使用。触发词：参考文献、引用、citation、reference、bibliography、去重、编号、重定位、核验、GB/T 7714、APA。不适用：纯写作/润色；联网核验仅在 WEEKLY_ALLOW_NETWORK=1 时按需启用（本 Skill 默认离线，不承诺联网核验）。
-version: 1.4.0
+version: 1.4.1
 license: MIT
 ---
 

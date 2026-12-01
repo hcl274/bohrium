@@ -1552,7 +1552,9 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     try:
         # bibliography/biblatex 声明可位于被 \input 的章节，而非主文件中。
         # 扫描当前源码树的所有 .tex，避免漏跑 bib 工具导致引用始终未收敛。
-        all_tex_text = "\n".join(C.read_text(p) or "" for p in sorted(src_dir.rglob("*.tex")))
+        # 先剔除注释与 verbatim 环境：被注释掉的 \bibliography 不得触发 bibtex 链。
+        all_tex_text = "\n".join(
+            _strip_latex_noncontent(C.read_text(p) or "") for p in sorted(src_dir.rglob("*.tex")))
         uses_bib = bool(re.search(r"\\bibliography\s*\{", all_tex_text) or re.search(r"\\addbibresource", all_tex_text))
         uses_biblatex = bool(re.search(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bbiblatex\b", all_tex_text)) \
             or bool(re.search(r"\\addbibresource", all_tex_text))
@@ -1587,6 +1589,21 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
         if failed_steps or "Emergency stop" in log_text or "! " in log_text:
             build_status = "error"
             root_causes = _classify_log(log_text, rules, pkgs, project, src_dir)
+            # 多轮编译日志里，早期轮的 undefined ref/cite 常在后续轮收敛；
+            # 只保留最终轮仍未解析的键，避免把已收敛的瞬态警告当成最终根因。
+            if root_causes:
+                final_keys = {
+                    "undefined_ref": set(final_issues.get("references") or []),
+                    "undefined_cite": set(final_issues.get("citations") or []),
+                    "duplicate_label": set(final_issues.get("duplicate_labels") or []),
+                }
+                root_causes = [
+                    r for r in root_causes
+                    if not (r.get("class") in final_keys and r.get("key")
+                            and r.get("key") not in final_keys[r.get("class")])
+                ]
+                for idx, r in enumerate(root_causes, 1):
+                    r["id"] = f"E{idx:03d}"
             if not root_causes:
                 root_causes = [{"class": "unknown_error", "severity": "error",
                                 "file": main_name, "line": None,
@@ -1905,6 +1922,13 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> dict:
         for pp in found["pdfs"][:3]:
             manuscript_text += _read_pdf_text(in_dir / pp) + "\n\n"
     case_text, engine, title = _read_case_manuscript(in_dir)
+    # 已有 .tex 工程时 case.json 的 engine 字段同样是指定的编译引擎，
+    # 不得因未内嵌稿件文本而丢失（文档声明 case.json engine 优先于默认引擎）。
+    if not engine:
+        case = _load_primary_case(in_dir)
+        req_engine = (case.get("engine") or "").strip().lower() if isinstance(case, dict) else ""
+        if req_engine in ("xelatex", "pdflatex", "lualatex"):
+            engine = req_engine
     if not manuscript_text and case_text:
         manuscript_text = case_text
     constraints = _read_constraints(in_dir)

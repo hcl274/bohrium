@@ -681,7 +681,10 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
     seen = set()
     for c in citations:
         for old in c["numbers"]:
-            pos = old_to_merged.get(old, old)
+            canon = old_to_canonical.get(old, old)
+            pos = old_to_merged.get(old, canon)
+            if pos < 1 or pos > len(entries):
+                continue
             if pos not in seen:
                 seen.add(pos)
                 first_seen.append(pos)
@@ -694,17 +697,36 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
 
     def repl(m):
         nums = _parse_marker_nums(m.group(1))
-        new_marker = _rebuild_marker(nums, old_to_merged, pos_to_new)
+        new_nums = []
+        seen_new = set()
         for old in nums:
+            canon = old_to_canonical.get(old, old)
+            pos = old_to_merged.get(old, canon)
             old_key = original_keys[old - 1] if 1 <= old <= len(original_keys) else f"idx{old}"
-            pos = old_to_merged.get(old, old)
+            if pos < 1 or pos > len(entries):
+                # Cited number has no corresponding bibliography entry: keep the
+                # original number so check can report citation_without_entry.
+                if old not in seen_new:
+                    seen_new.add(old)
+                    new_nums.append(old)
+                marker_changes.append({
+                    "original_key": old_key, "old_number": old,
+                    "new_number": old,
+                    "action": "citation_without_entry",
+                    "note": f"正文标记 [{old}] 在文献库中无对应条目，保持原编号并标记",
+                })
+                continue
+            new = pos_to_new.get(pos, pos)
+            if new not in seen_new:
+                seen_new.add(new)
+                new_nums.append(new)
             marker_changes.append({
                 "original_key": old_key, "old_number": old,
-                "new_number": pos_to_new.get(pos, pos),
+                "new_number": new,
                 "action": "renumber_marker",
                 "note": f"正文标记 [{old}] -> 新编号（按首次出现顺序）",
             })
-        return new_marker
+        return "[" + _fmt_numbers(new_nums) + "]"
 
     renumbered_text = _NUM_CITE_RE.sub(repl, manuscript_text)
 
@@ -1260,7 +1282,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
                     issues.append(f"key_without_entry={key}")
     # numbering continuity among cited set
     if cited:
-        mx = max(cited)
+        in_range = [i for i in cited if 1 <= i <= n_entries]
+        mx = max(in_range) if in_range else 0
         missing = [i for i in range(1, mx + 1) if i not in cited]
         if missing:
             issues.append(f"number_gap={missing[:10]}")
@@ -1305,7 +1328,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         uncited = [i for i in range(1, n_entries + 1)
                    if _norm_key(entries[i - 1].get("key", "")) not in cited]
     else:
-        cited_unique = len(cited)
+        cited_unique = len([i for i in cited if 1 <= i <= n_entries])
         uncited = [i for i in range(1, n_entries + 1) if i not in cited]
     # 著者—出版年引用与条目一致性（正文 (作者, 年) 的姓氏+年份须能落回文献库）
     author_year = citations_data.get("author_year_citations", [])
@@ -1350,7 +1373,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
                           "fail_count": len(issues), "warnings": len(warnings)}
     C.write_result(result)
     print(json.dumps({"citations": len(citations), "entries": n_entries,
-                      "uncited": n_entries - len(cited), "duplicates": len(dups),
+                      "uncited": len(uncited), "duplicates": len(dups),
                       "fail_count": len(issues), "issues": issues[:20]}, ensure_ascii=False))
     return verification
 

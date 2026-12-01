@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 (2026-12-01)
+
+修复（真实论文端到端测试发现）：
+
+- PDF 主路径崩溃：`_finalize_section` 中 `last_y1` 初始化后从未更新，任何 PDF 的文本块循环必抛 TypeError（selftest 未覆盖 PDF 输入故未暴露）。修复为 `last_y1 is None or` 守卫 + 循环末尾更新。修复后 attention.pdf（15 页）全流程 status=ok、C1/C2 34/34、覆盖 1.0。
+
 ## 1.3.0 (2026-12-01)
 
 新增（对照评分维度「实际效果 / 可靠体验 / 创新增益」）：

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.1 — 2026-12-01
+
+修复（真实论文源码端到端测试发现，材料：arXiv 1706.03762 Attention Is All You Need 多文件源码）：
+
+- 被注释掉的 `%\bibliography{...}` 误触发 bibtex 链（bibtex exit 2 判硬失败）→ 文献链检测先剔除注释与 verbatim 环境。
+- 根因分类扫全量多轮日志，把第 1 轮已收敛的 44 个 undefined ref/cite 报为最终错误 → 只保留最终轮仍未解析的键。
+- 已有 .tex 工程时 case.json 的 `engine` 字段被丢弃 → 修复后按指定引擎编译。修复后该论文 pdflatex 3 轮收敛、15 页 PDF、三连构建 byte_identical=true。
+
 ## 1.7.0 — 2026-12-01
 
 - 新增 `cites`：句级引用审计。每个 `\cite` 键输出所在句子上下文与 `.bib`/`.bibitem` 命中情况（work/citations.json），结果随 `result.citation_audit` 交付；明确「键存在 ≠ 引用支持该句」，不支持时移除/改写并记录，无法判断标 `needs_human_check`。
