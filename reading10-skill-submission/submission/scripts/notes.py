@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.0）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.2）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.0"
+_VERSION = "1.3.2"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -56,6 +56,15 @@ _NUM_TOKEN_RE = re.compile(
 )
 _CITED_MARKER_RE = re.compile(
     r"\[\d+(?:\s*[-,]\s*\d+)*\]|\bet\s+al\.|先前研究|已有研究|文献\s*\[", re.IGNORECASE)
+
+# pdftotext -layout 段落切分辅助：公式行（含 =/∈/数学符号）不作为新段起点，
+# 上一行以续行提示结尾（逗号/冒号/连词等）时缩进也不开新段。
+_EQUATION_LINE_RE = re.compile(r"[A-Za-z]\s*[=∈≈≠≤≥]\s*|[√∑∏∫∂∇]")
+_CONTINUATION_CUE_RE = re.compile(
+    r"(?:[,;:(\[]|\u2212|\u2013|\u2014|-)\s*$|"
+    r"\b(?:and|of|the|a|an|to|with|for|in|by|on|at|from|or|that|this)\s*$",
+    re.IGNORECASE,
+)
 
 
 def _norm_num(raw: str) -> str:
@@ -158,6 +167,8 @@ def _blocks_from_fitz(pdf_path: Path, fitz) -> tuple:
 
 
 def _blocks_from_pdftotext_layout(pdf_path: Path) -> list:
+    """pdftotext -layout 回退：保留每行的左缘缩进（x0）、行尾位置（x1）、
+    空行信号（blank_before）与 layout 标记，供段落切分与标题居中判定使用。"""
     blocks = []
     try:
         rc, out, _ = C.run_cmd(["pdftotext", "-layout", str(pdf_path), "-"], timeout=300)
@@ -165,11 +176,19 @@ def _blocks_from_pdftotext_layout(pdf_path: Path) -> list:
             return blocks
         for pno, page in enumerate(out.split("\f"), start=1):
             y = 0
+            blank_before = False
             for line in page.splitlines():
-                if line.strip():
-                    blocks.append({"id": f"U{pno:04d}{y:03d}", "page": pno,
-                                   "x0": 0, "y0": y, "x1": 0, "y1": y + 12,
-                                   "text": line.strip(), "type": "text", "col": 0})
+                if not line.strip():
+                    y += 36  # 空行把行距拉开，gap 信号与 blank_before 双保险
+                    blank_before = True
+                    continue
+                indent = len(line) - len(line.lstrip(" \t"))
+                blocks.append({"id": f"U{pno:04d}{y:03d}", "page": pno,
+                               "x0": float(indent), "y0": float(y),
+                               "x1": float(len(line)), "y1": float(y + 12),
+                               "text": line.strip(), "type": "text", "col": 0,
+                               "layout": True, "blank_before": blank_before})
+                blank_before = False
                 y += 12
     except Exception:
         pass
@@ -181,39 +200,57 @@ def _extract_blocks(pdf_path: Path) -> tuple:
     if fitz:
         b, two_col = _blocks_from_fitz(pdf_path, fitz)
         if b:
-            return b, two_col
-    return _blocks_from_pdftotext_layout(pdf_path), 0
+            return b, two_col, fitz
+    return _blocks_from_pdftotext_layout(pdf_path), 0, None
 
 
 # ---------------------------------------------------------------------------
 # Section detection
 # ---------------------------------------------------------------------------
 
-_HEADING_RE = re.compile(
-    r"^\d+(\.\d+)*[\.\)]?\s+\S|"
-    r"^#{1,6}\s+\S|"
+_HEADING_NUMBER_RE = re.compile(r"^\d+(\.\d+)*[\.\)]?\s+\S")
+_HEADING_MD_RE = re.compile(r"^#{1,6}\s+\S")
+_HEADING_KEYWORD_RE = re.compile(
     r"^(?:Abstract|Introduction|Background|Methods?|Materials?|Results?|"
     r"Discussion|Conclusion|Conclusions|References?|Acknowledgments?|"
     r"Appendix|Supplementary|Related Works?|Experimental Setup|"
     r"摘要|引言|方法|结果|讨论|结论|参考文献|致谢|附录)\b",
     re.IGNORECASE,
 )
+# 标题里允许小写的短功能词（其余词须首字母大写，用于排除句子残片）
+_HEADING_EXEMPT_WORDS = {
+    "and", "of", "the", "for", "in", "on", "to", "a", "an", "with", "by",
+    "at", "from", "or", "per", "our", "this", "their",
+}
 
 _CORE_HEADING = re.compile(
     r"Introduction|Background|Methods?|Materials?|Results?|Discussion|Conclusion|"
     r"Experimental|Approach|Proposed|Evaluation|Experiments|Analysis|"
+    r"Training|Attention|Model|Architecture|"
     r"引言|方法|结果|讨论|结论|实验|方法|评估",
     re.IGNORECASE,
 )
 
 
 def _is_heading(text: str) -> bool:
+    """判别一行是否为标题。三类来源：
+
+    * markdown `#` 标题：直接信任；
+    * 编号标题（`1`/`3.2.1`）：短、不以句末标点结尾、编号后首词大写或含中文，
+      避免把 "5 mM NaCl at 25 C" 之类的句首数字误切成标题；
+    * 关键词标题（Abstract/Results/…）：必须是「标题形态」——首字母大写或中文、
+      不以句末标点结尾、≤8 词、除短功能词外各词首字母大写（Title Case），
+      从而把 "results to the base model." 这类断行残句挡在标题之外。
+    """
     t = text.strip()
-    if not _HEADING_RE.match(t) or len(t) > 80:
+    if not t or len(t) > 80:
         return False
-    if re.match(r"^\d", t):
-        # 编号标题更严格的判据：短、不以句末标点结尾、首词大写或含中文，
-        # 避免把 "5 mM NaCl at 25 C" 之类的句首数字误切成标题。
+    if _HEADING_MD_RE.match(t):
+        return True
+    numbered = bool(re.match(r"^\d", t))
+    if numbered:
+        if not _HEADING_NUMBER_RE.match(t):
+            return False
         if t[-1] in ".。;；,，:：!！?":
             return False
         words = t.split()
@@ -225,7 +262,46 @@ def _is_heading(text: str) -> bool:
         first = rest.split()[0]
         if not (first[0].isupper() or re.search(r"[\u4e00-\u9fff]", first)):
             return False
+        return True
+    if not _HEADING_KEYWORD_RE.match(t):
+        return False
+    if t[-1] in ".。;；,，:：!！?":
+        return False
+    first = t[0]
+    if not (first.isupper() or re.search(r"[\u4e00-\u9fff]", first)):
+        return False
+    words = t.split()
+    if len(words) > 8:
+        return False
+    for w in words:
+        wl = w.lower()
+        if wl in _HEADING_EXEMPT_WORDS or not w[0].isalpha() or re.search(r"[\u4e00-\u9fff]", w):
+            continue
+        if not w[0].isupper():
+            return False
     return True
+
+
+def _heading_suspicion(text: str) -> str:
+    """返回「像标题但未被 _is_heading 接受」的原因（用于 heading_uncertainty），
+    非可疑行返回空串。只收录短行，避免把正文句子刷进不确定性清单。"""
+    t = (text or "").strip()
+    if not t or len(t) > 80:
+        return ""
+    words = t.split()
+    if not words or len(words) > 12:
+        return ""
+    if re.search(r"[=()\[\]{}<>√∑∏∫∂∇≈∈@∗*©]", t):
+        return ""
+    # 同一词反复出现（作者名列表/表格列头 "The The The"）不算标题
+    for w in words:
+        if len(w) >= 2 and sum(1 for x in words if x.lower() == w.lower()) >= 3:
+            return ""
+    if _HEADING_KEYWORD_RE.match(t):
+        return "heading_keyword_fragment"
+    if _looks_like_heading(t):
+        return "title_case_short_line"
+    return ""
 
 
 def _clean_heading(text: str) -> str:
@@ -267,6 +343,7 @@ def detect_sections(blocks: list) -> list:
     """
     sections = []
     uncertain = []
+    seen_uncertain = set()
     cur = None
     for b in blocks:
         if _is_heading(b["text"]):
@@ -282,10 +359,20 @@ def detect_sections(blocks: list) -> list:
             cur = {"id": "", "heading": "Front matter", "page": b["page"],
                    "block_ids": [], "blocks": [], "text": "", "char_count": 0,
                    "level": 0, "is_core": False}
-        if not cur["block_ids"] and _looks_like_heading(b["text"]):
-            uncertain.append({"heading": b["text"].strip(), "page": b["page"]})
+        reason = _heading_suspicion(b["text"])
+        if reason:
+            key = C.normalize_quote(b["text"]).lower()
+            if key not in seen_uncertain:
+                seen_uncertain.add(key)
+                uncertain.append({"heading": b["text"].strip(), "page": b["page"],
+                                  "reason": reason})
         cur["block_ids"].append(b["id"])
-        cur["blocks"].append({"page": b["page"], "y0": b["y0"], "y1": b["y1"], "text": b["text"]})
+        # 保留 layout/blank_before/x0/x1：pdftotext 回退路径的段落切分靠这些信号
+        cur["blocks"].append({
+            "page": b["page"], "y0": b["y0"], "y1": b["y1"], "text": b["text"],
+            "layout": b.get("layout", False), "blank_before": b.get("blank_before", False),
+            "x0": b.get("x0", 0), "x1": b.get("x1", 0),
+        })
     if cur is not None:
         sections.append(cur)
 
@@ -300,10 +387,12 @@ def detect_sections(blocks: list) -> list:
 def _finalize_section(section: dict) -> None:
     """Build section text, char offsets and paragraph-level anchors in one pass.
 
-    Paragraph break = vertical gap > 1.8x median line pitch (block path) or blank
-    line (text path). Each paragraph gets anchor_id `P{page}-S{sec}-Para{n}`,
-    exact char span [char_start, char_end) inside section text, and a 12-char
-    sha256 prefix of its normalised text (tamper-evident).
+    Paragraph break = vertical gap > 1.8x median line pitch (block path), or
+    blank line / left-edge indentation signals (pdftotext -layout fallback path;
+    synthetic 12pt line spacing has no gaps). Each paragraph gets anchor_id
+    `P{page}-S{sec}-Para{n}`, exact char span [char_start, char_end) inside
+    section text, and a 12-char sha256 prefix of its normalised text
+    (tamper-evident).
     """
     blocks = section.pop("blocks", [])
     if not blocks:
@@ -311,6 +400,7 @@ def _finalize_section(section: dict) -> None:
         section["char_count"] = 0
         section["paragraphs"] = []
         return
+    layout_mode = bool(blocks) and all(b.get("layout") for b in blocks)
     gaps = sorted(
         b2["y0"] - b1["y1"]
         for b1, b2 in zip(blocks, blocks[1:])
@@ -323,25 +413,43 @@ def _finalize_section(section: dict) -> None:
     offset = 0
     cur = None
     last_y1 = None
+    prev_indent = None
+    prev_text = ""
     for b in blocks:
-        new_para = cur is None or (
+        # pdftotext -layout：空行信号优先；其次左缘缩进增加 >= 4 个字符且
+        # 上一行不是续行提示、当前行不是公式/短行时，视为新段起点。
+        indented_new_para = False
+        if layout_mode and cur is not None and not b.get("blank_before"):
+            ind = b.get("x0", 0) or 0
+            if (prev_indent is not None and ind >= prev_indent + 4
+                    and len(b["text"]) >= 8
+                    and not _EQUATION_LINE_RE.search(b["text"])
+                    and not _CONTINUATION_CUE_RE.search(prev_text)):
+                indented_new_para = True
+        new_para = cur is None or bool(b.get("blank_before")) or indented_new_para or (
             last_y1 is None or (b["y0"] - last_y1) > gap_thresh)
         if cur is not None and new_para:
             cur["char_end"] = max(offset - 1, cur["char_start"])
             cur.pop("last_y1", None)
+            cur.pop("indent", None)
             paras.append(cur)
         if cur is None or new_para:
             cur = {"page": b["page"], "char_start": offset,
-                   "last_y1": b["y1"], "text": b["text"]}
+                   "last_y1": b["y1"], "indent": b.get("x0", 0) or 0,
+                   "text": b["text"]}
         else:
             cur["text"] += "\n" + b["text"]
             cur["last_y1"] = b["y1"]
+            cur["indent"] = b.get("x0", 0) or 0
         parts.append(b["text"])
         offset += len(b["text"]) + 1
         last_y1 = b["y1"]
+        prev_indent = b.get("x0", 0) or 0
+        prev_text = b["text"].rstrip()
     if cur is not None:
         cur["char_end"] = max(offset - 1, cur["char_start"])
         cur.pop("last_y1", None)
+        cur.pop("indent", None)
         paras.append(cur)
     section["text"] = "\n".join(parts)
     section["char_count"] = len(section["text"])
@@ -440,6 +548,7 @@ def _sections_from_text(text: str) -> list:
     paras = re.split(r"\n\s*\n", text)
     sections = []
     uncertain = []
+    seen_uncertain = set()
     cur = None
     for p in paras:
         p = p.strip()
@@ -455,8 +564,12 @@ def _sections_from_text(text: str) -> list:
         if cur is None:
             cur = {"id": "", "heading": "Front matter", "page": 1, "block_ids": [],
                    "text": "", "char_count": 0, "level": 0, "is_core": False, "paras": []}
-        if not cur["paras"] and _looks_like_heading(p):
-            uncertain.append({"heading": p, "page": 1})
+        reason = _heading_suspicion(p)
+        if reason:
+            key = C.normalize_quote(p).lower()
+            if key not in seen_uncertain:
+                seen_uncertain.add(key)
+                uncertain.append({"heading": p, "page": 1, "reason": reason})
         cur["paras"].append({"text": p, "char_start": len(cur["text"])})
         cur["text"] += p + "\n"
         cur["char_count"] += len(p) + 1
@@ -480,6 +593,165 @@ def _sections_from_text(text: str) -> list:
 
 
 # ---------------------------------------------------------------------------
+# Title detection
+# ---------------------------------------------------------------------------
+
+_TITLE_BAD_RE = re.compile(
+    r"arxiv|http|www\.|doi|©|\(c\)|@|permission|journalistic|conference on|"
+    r"proceedings|∗|\*|granted|license|reproduce",
+    re.IGNORECASE,
+)
+
+
+def _title_line_score(text: str, indent: float, line_end: float,
+                      font_size: float | None = None) -> float | None:
+    """Score one line as a paper title; None = not title-like.
+
+    判据：6–120 字符、首字符大写或中文、无句末标点、无版权/arXiv/作者信息、
+    字母占比足够、无高重复词（作者/单位行）；有字号时字号优先，无字号时按
+    居中程度（左缩进为主，行尾空白被裁剪时退化为纯左缩进）。
+    """
+    t = (text or "").strip()
+    if not t or not (6 <= len(t) <= 120):
+        return None
+    if not (t[0].isupper() or re.search(r"[\u4e00-\u9fff]", t[0])):
+        return None
+    if t[-1] in ".。;；,，:：!！?":
+        return None
+    if _TITLE_BAD_RE.search(t):
+        return None
+    words = t.split()
+    if len(words) > 14:
+        return None
+    letters = sum(1 for ch in t if ch.isalpha() or re.search(r"[\u4e00-\u9fff]", ch))
+    if letters < 0.6 * len(t):
+        return None
+    if not font_size:
+        # 无字号信息：标题通常是 ≥2 词的短行，且同一词不反复出现（作者/单位行）
+        if len(words) < 2:
+            return None
+        for w in words:
+            if len(w) >= 2 and sum(1 for x in words if x.lower() == w.lower()) >= 3:
+                return None
+    if font_size:
+        return font_size * 1000.0 + min(len(t), 60)
+    if line_end and line_end > indent + len(t):
+        right = line_end - indent - len(t)
+        balance = 2.0 * min(indent, right) - abs(indent - right)
+    else:
+        balance = float(indent)
+    return balance + min(len(t), 60)
+
+
+def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
+    """fitz 路径：取前 2 页 span 行，按字号优先打分（论文标题通常是首页最大字）。"""
+    cands = []
+    seen = set()
+    try:
+        doc = fitz.open(str(pdf_path))
+        try:
+            for pno in range(min(2, doc.page_count)):
+                page = doc[pno]
+                try:
+                    d = page.get_text("dict", sort=True)
+                except TypeError:  # 旧版 fitz 不支持 sort 参数
+                    d = page.get_text("dict")
+                for blk in d.get("blocks", []):
+                    if blk.get("type") != 0:
+                        continue
+                    for ln in blk.get("lines", []):
+                        text = "".join(sp.get("text", "") for sp in ln.get("spans", [])).strip()
+                        size = max((sp.get("size", 0) for sp in ln.get("spans", [])), default=0)
+                        if not text or size <= 0:
+                            continue
+                        score = _title_line_score(text, 0, 0, size)
+                        if score is None:
+                            continue
+                        key = C.normalize_quote(text).lower()
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        cands.append({"text": text, "page": pno + 1,
+                                      "size": round(float(size), 1), "score": score})
+        finally:
+            doc.close()
+    except Exception:
+        pass
+    cands.sort(key=lambda c: (-c["score"], c["page"]))
+    return cands[:8]
+
+
+def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
+    """pdftotext -layout 回退：在前几页的短行里按「居中程度 + 标题形态」打分。
+    版权/许可行（含 permission/reproduce/arXiv 等）被 _title_line_score 排除；
+    位于 Abstract 标题行之前的候选（即真正的首页标题区）优先于正文行。"""
+    abstract_y = None
+    for b in blocks:
+        if b.get("page", 99) > 1:
+            break
+        if (b.get("text") or "").strip().lower() == "abstract":
+            abstract_y = b.get("y0")
+            break
+    cands = []
+    seen = set()
+    for b in blocks:
+        if b.get("page", 99) > first_pages:
+            break
+        score = _title_line_score(b["text"], b.get("x0", 0) or 0, b.get("x1", 0) or 0, None)
+        if score is None:
+            continue
+        key = C.normalize_quote(b["text"]).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cands.append({"text": b["text"].strip(), "page": b["page"],
+                      "y": b.get("y0", 0), "score": round(score, 2)})
+    if abstract_y is not None:
+        cands.sort(key=lambda c: (0 if c["y"] < abstract_y else 1, -c["score"], c["page"]))
+    else:
+        cands.sort(key=lambda c: (-c["score"], c["page"]))
+    return cands[:8]
+
+
+def _title_basic_ok(t: str) -> bool:
+    """文本回退路径的标题形态过滤（与 _title_line_score 同口径的宽松版）。"""
+    if not t or not (4 <= len(t) <= 200):
+        return False
+    if not (t[0].isupper() or re.search(r"[\u4e00-\u9fff]", t[0])):
+        return False
+    if t[-1] in ".。;；,，:：!！?":
+        return False
+    if _TITLE_BAD_RE.search(t):
+        return False
+    letters = sum(1 for ch in t if ch.isalpha() or re.search(r"[\u4e00-\u9fff]", ch))
+    return letters >= 0.5 * len(t)
+
+
+def _extract_title(sections: list, meta: dict | None = None) -> str:
+    """论文标题：优先 extract 算出的 title_candidates（首页最大/居中文本 +
+    标题形态），其次 Front matter 里通过标题形态过滤的首行，最后才回退到
+    首节标题。避免把版权/许可行当标题。"""
+    if meta:
+        for c in meta.get("title_candidates") or []:
+            t = (c.get("text") or "").strip()
+            if _title_basic_ok(t):
+                return t[:200]
+        t = (meta.get("title") or "").strip()
+        if _title_basic_ok(t):
+            return t[:200]
+    for s in sections:
+        if s.get("heading") == "Front matter":
+            for line in (s.get("text", "") or "").splitlines():
+                line = line.strip()
+                if _title_basic_ok(line):
+                    return line[:200]
+    for s in sections:
+        if s.get("heading") != "Front matter":
+            return s.get("heading", "")[:200]
+    return ""
+
+
+# ---------------------------------------------------------------------------
 # extract
 # ---------------------------------------------------------------------------
 
@@ -495,9 +767,18 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     if kind == "pdf":
         meta["pages"] = _page_count(path)
         meta["text_layer"] = _text_layer_present(path)
-        blocks, meta["two_column_pages"] = _extract_blocks(path)
+        blocks, meta["two_column_pages"], fitz_mod = _extract_blocks(path)
         sections, heading_uncertainty = detect_sections(blocks)
         full_text = "\n".join(b["text"] for b in blocks)
+        if fitz_mod is not None:
+            meta["title_candidates"] = _title_candidates_fitz(path, fitz_mod)
+            if not meta["title_candidates"]:
+                # fitz 无候选（异常/无字号）时退回按块居中打分
+                meta["title_candidates"] = _title_candidates_blocks(blocks)
+        else:
+            meta["title_candidates"] = _title_candidates_blocks(blocks)
+        if meta["title_candidates"]:
+            meta["title"] = meta["title_candidates"][0]["text"]
     elif kind in ("text", "embedded"):
         meta["text_layer"] = True
         sections, heading_uncertainty = _sections_from_text(text)
@@ -532,10 +813,17 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     for m in _FLOAT_REF_RE.finditer(full_text):
         key = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", m.group(0).lower())
         float_refs.setdefault(key, m.start())
-    # 每节数值 token（C5 数值保真检查用）
+    # 每节数值 token（C5 数值保真检查用）；文档级全集：数值排序、不去重遗漏、
+    # 不设 40 项上限（表格多的节此前被截断，导致真实脚注值如 6.0/9.5 误报）。
+    def _num_sort_key(raw: str):
+        try:
+            return (0, float(raw.replace(",", "")))
+        except ValueError:
+            return (1, raw)
+    doc_nums = sorted(set(_NUM_TOKEN_RE.findall(full_text)), key=_num_sort_key)
     for s in sections:
         nums = _NUM_TOKEN_RE.findall(s.get("text", ""))
-        s["numbers"] = sorted(set(nums))[:40]
+        s["numbers"] = sorted(set(nums), key=_num_sort_key)
 
     # task.md 摘录：任务问题边界是完成度的基准，写入索引供 show 呈现
     task_text = ""
@@ -550,6 +838,7 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
         "heading_uncertainty": heading_uncertainty,
         "anchor_map": anchor_map,
         "float_refs": sorted(float_refs.keys()),
+        "numbers": doc_nums,
         "task": task_text,
         "pages": sorted({b["page"] for b in blocks}) if blocks else [1],
         "page_max": page_max,
@@ -818,7 +1107,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     ]
 
     # C4–C6 机械预警（advisory，不阻断 status，写入 warnings 供逐条复核）
-    warnings = _advisory_warnings(paper_card, section_notes, knowledge, sections)
+    warnings = _advisory_warnings(paper_card, section_notes, knowledge, sections,
+                                  idx.get("numbers") or [])
 
     verification = {
         "checks": checks,
@@ -860,7 +1150,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
 
 
 def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
-                       sections: list) -> list:
+                       sections: list, doc_numbers: list | None = None) -> list:
     """C4 知识点去重 / C5 数值保真 / C6 出处归属 —— 只预警不阻断，逐条人工核对。"""
     warnings = []
 
@@ -877,8 +1167,23 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
                              "message": f"知识点概念重复（建议合并或加 aliases）: {c[:100]}",
                              "ids": ids})
 
-    # C5：数值保真 —— 笔记数值不在原文数值集 → 疑似位数颠倒 / 未核验数值
-    src_nums = {_norm_num(n) for s in sections for n in s.get("numbers", [])}
+    # C5：数值保真 —— 原文数值集取文档级全集（含标题/表格/脚注行），按数值
+    # 相等（float）匹配：真实脚注值 6.0/9.5 等不再误报；仍支持位数颠倒检测。
+    src_vals = {}
+    src_nums = set()
+    if doc_numbers:
+        raw_src = doc_numbers
+    else:
+        raw_src = [n for s in sections for n in s.get("numbers", [])]
+    for raw in raw_src:
+        n = _norm_num(raw)
+        if not n:
+            continue
+        src_nums.add(n)
+        try:
+            src_vals.setdefault(float(n), n)
+        except ValueError:
+            pass
     note_fields = [str(paper_card.get(k) or "") for k in paper_card]
     for sn in section_notes:
         note_fields.append(str(sn.get("results") or ""))
@@ -890,7 +1195,12 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
     seen_warn = set()
     for raw in note_nums:
         n = _norm_num(raw)
-        if n in src_nums or n in seen_warn:
+        try:
+            f = float(n)
+        except ValueError:
+            f = None
+        if (n in src_nums or (f is not None and f in src_vals)
+                or raw in seen_warn):
             continue
         digits = _digits_only(n)
         if len(digits) < 2:
@@ -898,13 +1208,13 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
         transposed = next((s for s in src_nums
                            if s != n and sorted(_digits_only(s)) == sorted(digits)), None)
         if transposed:
-            seen_warn.add(n)
+            seen_warn.add(raw)
             warnings.append({"id": "C5", "level": "critical_review",
                              "name": "possible_digit_transposition",
                              "message": f"笔记数值 {raw} 在原文中不存在，疑似位数颠倒（原文近邻: {transposed}），请核对原文",
                              "note_value": raw, "source_value": transposed})
         else:
-            seen_warn.add(n)
+            seen_warn.add(raw)
             warnings.append({"id": "C5", "level": "advisory",
                              "name": "unverified_number",
                              "message": f"笔记数值 {raw} 未在原文数值集中命中，请回到原文核对",
@@ -1033,20 +1343,6 @@ def _decide_status(verification: dict, sections: list, notes: dict,
     if noted >= 1:
         return "partial", gaps
     return "failed", gaps
-
-
-def _extract_title(sections: list) -> str:
-    """从 Front matter 文本取第一行作为论文标题，避免把 'Front matter' 当标题。"""
-    for s in sections:
-        if s.get("heading") == "Front matter":
-            for line in (s.get("text", "") or "").splitlines():
-                line = line.strip()
-                if line and len(line) >= 4:
-                    return line[:200]
-    for s in sections:
-        if s.get("heading") != "Front matter":
-            return s.get("heading", "")[:200]
-    return ""
 
 
 def _build_notes_md(sections: list, notes: dict) -> str:
@@ -1187,7 +1483,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     paper_card = notes.get("paper_card", {}) or {}
     max_page = max([s["page"] for s in sections], default=0)
     primary = {
-        "document": {"title": _extract_title(sections),
+        "document": {"title": _extract_title(sections, idx.get("meta", {})),
                       "pages": idx.get("meta", {}).get("pages", 0) or max_page},
         "paper_card": paper_card,
         "sections": [{"id": s["id"], "heading": s["heading"], "page": s["page"],
@@ -1227,7 +1523,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     artifacts = []
     for rel in ("notes.md", "knowledge.jsonl", "extraction_index.json", "extracted_text.md"):
         if (out_dir / rel).exists():
-            artifacts.append({"path": f"outputs/{rel}", "kind": "output"})
+            # 绝对路径：从环境输出目录派生，保证 artifacts.path 指向真实产物
+            artifacts.append({"path": str((out_dir / rel).resolve()), "kind": "output"})
 
     case = C.read_json(C.input_dir() / "case.json", {})
     result["case_id"] = C.find_case_id(case) if case else "unknown"
@@ -1382,7 +1679,10 @@ def cmd_selftest() -> None:
         results["positive"] = {
             "status": pos.get("status"),
             "fields": len([k for k in C._RESULT_FIELDS if k in pos]),
-            "artifacts_exist": all((out / a["path"].split("/", 1)[-1]).exists() for a in pos.get("artifacts", [])),
+            "artifacts_exist": all(
+                (out / Path(a["path"]).name).exists() for a in pos.get("artifacts", [])),
+            "artifacts_absolute": all(
+                Path(a["path"]).is_absolute() for a in pos.get("artifacts", [])),
             "anchor_map_nonempty": bool(anchor_map),
             "fig_anchor_verified": any(
                 c.get("anchor") == "Fig. 2" and c.get("anchor_state") == "verified_loose"
@@ -1479,6 +1779,100 @@ def cmd_selftest() -> None:
         results["two_column_order"] = {
             "reordered": [b["id"] for b in ordered] == ["L0", "L1", "L2", "L3", "R0", "R1", "R2", "R3"],
             "cols_assigned": all(b.get("col") in (0, 1) for b in ordered),
+        }
+
+        # --- 标题检测：小写残句不得成为标题；真实标题形态通过（回归 1.3.2）---
+        results["heading_detection"] = {
+            "fragment_rejected": not _is_heading("results to the base model."),
+            "fragment_lowercase_rejected": not _is_heading("results to the base model"),
+            "sentence_rejected": not _is_heading("Results to the base model"),
+            "real_keyword_heading": _is_heading("Results and Discussion"),
+            "real_numbered_heading": _is_heading("3.2.1 Scaled Dot-Product Attention"),
+            "suspicion_fragment": _heading_suspicion("results to the base model.") == "heading_keyword_fragment",
+            "suspicion_none": _heading_suspicion("We propose a method based on attention.") == "",
+        }
+
+        # --- heading_uncertainty：可疑行进入不确定性清单，不静默漏切（回归 1.3.2）---
+        frag_blocks = [
+            {"id": "b1", "page": 1, "x0": 0, "y0": 0, "y1": 12, "text": "1 Introduction"},
+            {"id": "b2", "page": 1, "x0": 0, "y0": 12, "y1": 24, "text": "Body paragraph one."},
+            {"id": "b3", "page": 1, "x0": 0, "y0": 24, "y1": 36, "text": "results to the base model."},
+        ]
+        _secs, _unc = detect_sections(frag_blocks)
+        results["heading_uncertainty_populated"] = {
+            "sections": [s["heading"] for s in _secs],
+            "uncertain": [u["heading"] for u in _unc],
+            "fragment_not_section": all(
+                s["heading"] != "results to the base model." for s in _secs),
+            "fragment_in_uncertainty": any(
+                u["heading"] == "results to the base model." for u in _unc),
+        }
+
+        # --- pdftotext -layout 段落切分：空行 + 缩进信号保持段落粒度（回归 1.3.2）---
+        lay_blocks = [
+            {"id": "L1", "page": 1, "x0": 0, "y0": 0, "y1": 12, "text": "First paragraph line one.",
+             "layout": True, "blank_before": False},
+            {"id": "L2", "page": 1, "x0": 0, "y0": 12, "y1": 24, "text": "First paragraph line two.",
+             "layout": True, "blank_before": False},
+            {"id": "L3", "page": 1, "x0": 0, "y0": 48, "y1": 60, "text": "Second paragraph after blank line.",
+             "layout": True, "blank_before": True},
+            {"id": "L4", "page": 1, "x0": 0, "y0": 60, "y1": 72, "text": "Intro paragraph with an indented list.",
+             "layout": True, "blank_before": False},
+            {"id": "L5", "page": 1, "x0": 6, "y0": 72, "y1": 84, "text": "Indented item starts a new paragraph.",
+             "layout": True, "blank_before": False},
+            {"id": "L6", "page": 1, "x0": 8, "y0": 84, "y1": 96, "text": "Wrapped continuation of the item.",
+             "layout": True, "blank_before": False},
+        ]
+        lay_sec = {"id": "sx", "index": 1, "blocks": lay_blocks}
+        _finalize_section(lay_sec)
+        lay_paras = [p["text"].splitlines()[0] for p in lay_sec.get("paragraphs", [])]
+        results["pdftotext_paragraph_grouping"] = {
+            "paras": lay_paras,
+            "blank_line_split": any(
+                p["text"].startswith("Second paragraph") for p in lay_sec.get("paragraphs", [])),
+            "indent_split": any(
+                p["text"].startswith("Indented item") for p in lay_sec.get("paragraphs", [])),
+            "continuation_kept": any(
+                p["text"].startswith("Indented item") and "Wrapped continuation" in p["text"]
+                for p in lay_sec.get("paragraphs", [])),
+        }
+
+        # --- 标题选取：版权行不得胜出，居中标题行胜出（回归 1.3.2）---
+        ttl_blocks = [
+            {"id": "T1", "page": 1, "x0": 44, "y0": 0, "y1": 12,
+             "text": "Provided proper attribution is provided, Google hereby grants permission to",
+             "layout": True},
+            {"id": "T2", "page": 1, "x0": 20, "y0": 24, "y1": 36,
+             "text": "reproduce the tables and figures in this paper solely for use in journalistic or",
+             "layout": True},
+            {"id": "T3", "page": 1, "x0": 69, "y0": 48, "y1": 60,
+             "text": "Attention Is All You Need", "x1": 163, "layout": True},
+        ]
+        ttl_cands = _title_candidates_blocks(ttl_blocks)
+        results["title_detection"] = {
+            "candidates": ttl_cands[:3],
+            "title": ttl_cands[0]["text"] if ttl_cands else "",
+        }
+
+        # --- C5 数值保真：数值排序 + 数值相等（6.0/9.5 不误报；颠倒仍报）---
+        doc_nums = ["0.1", "0.3", "0.6", "1.0", "2.0", "2.8", "3.7", "6.0", "9.5",
+                    "14.2", "27.3", "28.4", "38.1", "41.0", "41.8", "512"]
+        pc_ok = {"findings": "BLEU 28.4, footnote values 6.0 and 9.5 TFLOPS, cost 2.8."}
+        w5 = _advisory_warnings(pc_ok, [], [], [], doc_nums)
+        pc_bad = {"findings": "BLEU 41.2 (typo)."}
+        w5_bad = _advisory_warnings(pc_bad, [], [], [], doc_nums)
+        pc_other = {"findings": "BLEU 28.3 (unverified)."}
+        w5_other = _advisory_warnings(pc_other, [], [], [], doc_nums)
+        results["c5_numeric_set"] = {
+            "warnings_for_real_footnote_values": w5,
+            "no_60_95_false_positive": not any(
+                w.get("note_value") in ("6.0", "9.5", "28.4", "2.8") for w in w5),
+            "transposition_detected": any(
+                w.get("level") == "critical_review" and w.get("note_value") == "41.2"
+                for w in w5_bad),
+            "unverified_detected": any(
+                w.get("level") == "advisory" and w.get("note_value") == "28.3"
+                for w in w5_other),
         }
     finally:
         for k, v in env_backup.items():

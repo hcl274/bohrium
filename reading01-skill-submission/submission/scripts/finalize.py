@@ -1239,12 +1239,23 @@ def main():
                        + tuple(contract_check["produced_files"])):
         if path.is_file():
             result.setdefault("artifacts", []).append({"path": str(path), "kind": kind})
+    # One entry per real file, spelled consistently: deduplicate on the
+    # resolved path and rewrite every path to the resolved form, so a symlinked
+    # output directory can never list the same artifact twice under two
+    # spellings (the raw path and the resolved path are both valid strings for
+    # one file).
     unique_artifacts = []
     seen_paths = set()
     for item in result.get("artifacts", []):
-        if isinstance(item, dict) and item.get("path") and item["path"] not in seen_paths:
-            seen_paths.add(item["path"])
-            unique_artifacts.append(item)
+        if isinstance(item, dict) and item.get("path"):
+            try:
+                key = str(Path(item["path"]).resolve())
+            except OSError:
+                key = str(item["path"])
+            if key not in seen_paths:
+                seen_paths.add(key)
+                item["path"] = key
+                unique_artifacts.append(item)
     result["artifacts"] = unique_artifacts
 
     # honest status: derived from actual required-field values + verification,
@@ -1378,8 +1389,8 @@ def main():
     result["runtime"]["elapsed_seconds"] = round(float(previous_elapsed) + time.time() - t0, 1)
     result["runtime"]["finalize_seconds"] = round(time.time() - t0, 1)
     result["runtime"]["script_versions"] = {
-        "_common": "1.9", "parse_pdf": "1.9", "build_deck": "1.1",
-        "render_preview": "1.1", "finalize": "1.9",
+        "_common": "1.10", "parse_pdf": "1.10", "build_deck": "1.1",
+        "render_preview": "1.1", "finalize": "1.10",
     }
 
     C.write_result(result)

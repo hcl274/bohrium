@@ -303,6 +303,17 @@ _CAPTION_RE = re.compile(
     re.IGNORECASE,
 )
 _REF_MARKER_RE = re.compile(r"^\[\d+\]|^\[\d+[-,]\d+\]")
+# 文献条目特征（年份 / arXiv / 会议期刊 / 页码卷期等）：
+# 参考文献区之外的正文行可能以 "[16]" 开头（引用标记恰好落在行首），
+# 只有同时具备文献条目特征才判 ref，避免正文被误伤。
+_REF_ENTRY_HINT_RE = re.compile(
+    r"(?:19|20)\d{2}[a-z]?\b"
+    r"|\b(?:arXiv|ICLR|NIPS|NeurIPS|ICML|ACL|EMNLP|CVPR|AAAI|IJCAI|"
+    r"Proceedings?|Conference|Workshop|Symposium|Journal|Transactions?|"
+    r"Press|Springer|ACM|IEEE|MIT\s*Press|University\s*Press|"
+    r"pp?\.|vol(?:ume)?s?\.?|et\s+al\.?|\bEds?\.|\beditors?)\b",
+    re.IGNORECASE,
+)
 _FORMULA_HINT_RE = re.compile(r"[=<>≤≥±×÷∫∑∏√∞∂∇≈≠]|\\[a-zA-Z]+")
 
 
@@ -314,11 +325,21 @@ def classify_blocks(blocks: list) -> list:
             b["type"] = "caption"
         elif _HEADING_RE.match(text) and len(text) <= 80:
             b["type"] = "heading"
+            # "References/参考文献" 通常先被上面的通用标题规则命中：
+            # 命中时同样开启参考文献区，供后续行首 [N] 条目判定使用。
+            if re.match(r"^(References?|参考文献)\b", text, re.IGNORECASE):
+                in_refs = True
         elif re.match(r"^(References?|参考文献)\b", text, re.IGNORECASE):
             b["type"] = "heading"
             in_refs = True
-        elif _REF_MARKER_RE.match(text) or in_refs:
-            b["type"] = "ref"
+        elif _REF_MARKER_RE.match(text):
+            # 行首 "[N]" 片段：仅当处于参考文献区（References 标题之后）或
+            # 同时具备文献条目特征（年份/venue/arXiv 等）才判 ref；
+            # 正文被换行拆出的 "[16] …" 片段按正文处理。
+            if in_refs or _REF_ENTRY_HINT_RE.search(text):
+                b["type"] = "ref"
+            else:
+                b["type"] = "text"
         elif text.count("=") >= 1 and len(text) < 160 and _FORMULA_HINT_RE.search(text):
             b["type"] = "formula"
         else:
@@ -352,6 +373,14 @@ def build_segments(blocks: list) -> list:
     for b in blocks:
         t = b["type"]
         if t == "text":
+            if _REF_MARKER_RE.match(b["text"].strip()):
+                # 正文中以 "[N]" 开头的行（引用标记恰好落在行首）：保持独立段
+                # 边界（前后都不合并），既避免与相邻行合并造成段号漂移，
+                # 也与旧版把这类行当参考文献条目时的切分结构兼容。
+                flush()
+                segments.append({"id": "", "page": b["page"], "col": b["col"],
+                                 "type": "text", "text": b["text"].strip()})
+                continue
             if buf is not None and buf["page"] == b["page"] and buf["col"] == b["col"] \
                     and len(b["text"]) < 80 and not re.search(r"[.!?。！？]\s*$", buf["parts"][-1]):
                 buf["parts"].append(b["text"])
@@ -586,11 +615,15 @@ def _segments_from_text(text: str, page: int = 1) -> list:
             seg_type = "caption"
         elif _HEADING_RE.match(p) and len(p) <= 80:
             seg_type = "heading"
+            if re.match(r"^(References?|参考文献)\b", p, re.IGNORECASE):
+                in_refs = True
         elif re.match(r"^(References?|参考文献)\b", p, re.IGNORECASE):
             seg_type = "heading"
             in_refs = True
-        elif _REF_MARKER_RE.match(p) or in_refs:
-            seg_type = "ref"
+        elif _REF_MARKER_RE.match(p):
+            # 与 PDF 路径一致：仅当处于参考文献区或同时具备文献条目特征
+            # （年份/venue/arXiv 等）才判 ref；正文段首 "[16] …" 不误判。
+            seg_type = "ref" if (in_refs or _REF_ENTRY_HINT_RE.search(p)) else "text"
         elif p.count("=") >= 1 and len(p) < 160 and _FORMULA_HINT_RE.search(p):
             seg_type = "formula"
         # 不截断段落：长段落按句子切分会导致段号与原文不对应，直接保留全文，

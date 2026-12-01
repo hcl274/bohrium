@@ -9,3 +9,9 @@
 ## 处置记录
 
 所有合并/冲突/不合并判定写入 `graph.alignments[]`，含 node_a、node_b、kind、basis、evidence；否则判定不可复核。
+
+**跨篇合并（same_as 且两端属不同论文）必须额外携带**：
+- `merge_rationale`：显式理由——引原文（哪句、为何指向同一对象），不许只写"名称相同"；
+- `evidence`：`{quote, source_id, paragraph_id}` 完整记录，quote 必须逐字通过段落级校验。
+
+缺一，check 判 `missing_merge_rationale` / `missing_merge_evidence` 并进入 missing_information。

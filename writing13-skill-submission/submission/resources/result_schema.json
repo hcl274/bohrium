@@ -192,6 +192,10 @@
         },
         "warn_count": {
           "type": "integer"
+        },
+        "waived_required_fields": {
+          "type": "array",
+          "description": "case.json/task.md 显式声明不要求的模板必填字段（explicit waiver only）；无声明不豁免"
         }
       }
     },
@@ -234,7 +238,8 @@
       "type": [
         "object",
         "array"
-      ]
+      ],
+      "description": "按 case.json 契约原结构回填的实际产物值（主稿路径、PDF、编译状态、artifacts 真实路径等）；确实无法回填的键保持 null 并记入 missing_information（字段+原因）。契约字段 required:false 或 case/task 显式声明的可选字段不因空值降级"
     },
     "missing_information": {
       "type": "array",

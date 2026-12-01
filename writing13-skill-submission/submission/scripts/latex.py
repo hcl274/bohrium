@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.7.0）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.7.2）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -148,6 +148,115 @@ def _read_constraints(in_dir: Path) -> dict:
     except Exception:
         pass
     return cons
+
+
+_FIELD_NAME_MAP = {
+    "关键词": "keywords", "关键字": "keywords", "键词": "keywords",
+    "摘要": "abstract", "作者": "author", "标题": "title",
+    "单位": "institution", "机构": "institution",
+    "参考文献": "bibliography", "文献": "bibliography", "引用文献": "bibliography",
+}
+
+
+def _field_name(name) -> str:
+    """Map a field identifier (Chinese/English) to the template_required key name."""
+    n = str(name).strip()
+    mapped = _FIELD_NAME_MAP.get(n)
+    if mapped is None:
+        mapped = _FIELD_NAME_MAP.get(n.lower())
+    return _field_key(mapped or n)
+
+
+def _contract_field_specs(contract) -> dict:
+    """Flat name → spec map for contract fields (dict / fields-list / fields-dict / list)."""
+    out = {}
+    if isinstance(contract, dict):
+        fields = contract.get("fields")
+        if isinstance(fields, list):
+            for item in fields:
+                if isinstance(item, dict):
+                    name = str(item.get("name") or item.get("field") or item.get("key") or "")
+                    if name:
+                        out[name] = item
+                elif str(item).strip():
+                    out[str(item).strip()] = {}
+        elif isinstance(fields, dict):
+            for k, v in fields.items():
+                out[str(k)] = v if isinstance(v, dict) else {}
+    elif isinstance(contract, list):
+        for item in contract:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("field") or item.get("key") or "")
+                if name:
+                    out[name] = item
+            elif str(item).strip():
+                out[str(item).strip()] = {}
+    return out
+
+
+def _waived_required_fields(in_dir: Path) -> set:
+    """Fields the case/task EXPLICITLY declares not required (explicit waiver only).
+
+    Recognised declarations (case.json): `optional_fields` / `not_required_fields` /
+    `waived_fields` / `optional` lists; `field_requirements` or `template_fields`
+    specs with `required: false` (or false/"optional"); a `required_fields`
+    whitelist (fields NOT listed are not required); contract fields with
+    `required: false`. task.md: explicit statements like
+    「关键词：不要求 / keywords not required / optional / 可不写 / 非必填」.
+
+    Without such a declaration the field keeps failing honestly — the contract
+    still REQUIRES it. Never inferred from absence or from the paper's content.
+    """
+    waived = set()
+    req_names = {_field_name(n) for n in (
+        C.read_json(C.skill_root() / "resources" / "template_required.json", {})
+        .get("required_fields") or {})}
+    try:
+        for rel in C.discover_inputs(in_dir)["case_json"]:
+            case = C.read_json(in_dir / rel, {}) or {}
+            if not isinstance(case, dict):
+                continue
+            for key in ("optional_fields", "not_required_fields", "waived_fields", "optional"):
+                value = case.get(key)
+                items = value if isinstance(value, list) else ([value] if isinstance(value, (str, dict)) and value else [])
+                for item in items:
+                    if isinstance(item, dict):
+                        name = str(item.get("name") or item.get("field") or item.get("key") or "")
+                    else:
+                        name = str(item)
+                    if name:
+                        waived.add(_field_name(name))
+            specs = case.get("field_requirements") or case.get("template_fields")
+            if isinstance(specs, dict):
+                for name, spec in specs.items():
+                    opt = False
+                    if isinstance(spec, dict):
+                        opt = spec.get("required") is False
+                    elif isinstance(spec, bool):
+                        opt = spec is False
+                    elif isinstance(spec, str):
+                        opt = spec.strip().lower() in ("optional", "not_required", "not required", "false", "no")
+                    if opt:
+                        waived.add(_field_name(str(name)))
+            whitelist = case.get("required_fields")
+            if isinstance(whitelist, list) and whitelist:
+                allowed = {_field_name(str(x.get("name") or x.get("field") or x.get("key")))
+                           if isinstance(x, dict) else _field_name(str(x)) for x in whitelist}
+                waived |= req_names - allowed
+            for name, spec in _contract_field_specs(C.find_output_contract(case)).items():
+                if isinstance(spec, dict) and spec.get("required") is False:
+                    waived.add(_field_name(name))
+        for rel in C.discover_inputs(in_dir)["task_md"]:
+            txt = C.read_text(in_dir / rel) or ""
+            for m in re.finditer(
+                    r"(关键词|关键字|摘要|作者|标题|单位|参考文献|keywords?|abstract|author|title|institution|bibliography)"
+                    r"\s*(?:[：:]\s*)?"
+                    r"(?:不要求|不必要求|无需提供|可选|可不写|非必填|not\s+required|optional|not\s+mandatory)",
+                    txt, re.I | re.S):
+                waived.add(_field_name(m.group(1)))
+    except Exception:
+        pass
+    return waived
 
 
 def _seed_task_ledger(in_dir: Path, wk_dir: Path) -> dict:
@@ -1762,6 +1871,9 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     text = "\n".join(texts.values()) if texts else (proj.get("text") or "")
     issues = []
     req = C.read_json(C.skill_root() / "resources" / "template_required.json", {}).get("required_fields", {})
+    # case.json/task.md 显式声明「不要求」的模板字段不强制（explicit waiver only）；
+    # 无此声明时保持如实失败——契约要求的关键词缺失仍会报 missing_required=keywords。
+    waived = _waived_required_fields(C.input_dir())
     uses_template = bool([p for p in proj.get("template_files", []) if str(p).lower().endswith(".cls")]) or bool(
         re.search(r"\\documentclass\{(?!article\b)[^}]*\}", text)) or bool(
         (proj.get("constraints") or {}).get("template") or (proj.get("constraints") or {}).get("venue"))
@@ -1773,6 +1885,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     # 不写 \bibliography/\bibliographystyle；不得据此误报缺参考文献。
     uses_biblatex = bool(re.search(r"\\printbibliography\b|\\addbibresource\b", text))
     for name, spec in req.items():
+        if _field_name(name) in waived:
+            continue  # 契约显式声明该字段不要求，不因缺失强制失败
         if name == "bibliography" and not (_CITE_RE.search(text) or proj.get("bib_files")):
             # A class file alone does not require a bibliography; only citations
             # or a supplied .bib make it a real deliverable requirement.
@@ -1800,6 +1914,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
             "keywords": r"\\(?:keywords|keyword)\s*\{([^{}]*)\}",
         }
         for name, pat in empty_patterns.items():
+            if _field_name(name) in waived:
+                continue
             m = re.search(pat, text, re.S | re.I)
             if not m:
                 continue
@@ -1855,11 +1971,13 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
             task_warnings.append(f"preview_not_rendered：{preview_state.get('reason', '')[:120]}")
     verification_record = {"issues": issues, "fail_count": len(issues),
                            "warn_count": len(task_warnings), "warnings": task_warnings,
+                           "waived_required_fields": sorted(waived),
                            "visual_check": preview_state.get("visual_check") if preview_state else None,
                            "preview_pages": preview_state.get("pages", []) if preview_state else []}
     C.write_json(wk_dir / "verification.json", verification_record)
     result["verification"] = {"checks": [], "fail_count": len(issues),
-                              "warn_count": len(task_warnings), "warnings": task_warnings}
+                              "warn_count": len(task_warnings), "warnings": task_warnings,
+                              "waived_required_fields": sorted(waived)}
     C.write_result(result)
     print(json.dumps({"issues": issues[:25], "fail_count": len(issues)}, ensure_ascii=False))
     return {"issues": issues, "fail_count": len(issues)}
@@ -2075,14 +2193,22 @@ def _contract_names(contract):
 
 
 def _required_contract_fields(contract):
-    """契约中必须非空的字段（status 自身与「空即正常」字段除外）。"""
+    """契约中必须非空的字段（status 自身与「空即正常」字段除外）。
+
+    契约里显式声明 `required: false` 的字段不算必填：空值不进入
+    missing_information / required_null，也不因空值降级。
+    """
     out = []
     empty_ok = {_field_key(x) for x in _EMPTY_OK_FIELDS}
     status_keys = {_field_key(x) for x in _STATUS_FIELDS}
+    specs = _contract_field_specs(contract)
     for k in _contract_names(contract):
         lk = _field_key(k)
         if lk in status_keys or lk in empty_ok:
             continue
+        spec = specs.get(k)
+        if isinstance(spec, dict) and spec.get("required") is False:
+            continue  # 契约显式声明该字段可选
         out.append(k)
     return out
 
@@ -2333,7 +2459,8 @@ def _build_evidence(records: list, src_dir: Path, build: dict,
 
 def _fill_contract(contract, status, build, records, main_rel, pdf_name, remaining,
                    existing=None, evidence=None, sources=None, verification=None,
-                   requirements=None, fact_guard=None, case_id=None, summary=None):
+                   requirements=None, fact_guard=None, case_id=None, summary=None,
+                   extra_deliverables=None):
     """Map output_contract fields to real values.
 
     Handles common LaTeX deliverable names and preserves any non-empty value the
@@ -2372,9 +2499,13 @@ def _fill_contract(contract, status, build, records, main_rel, pdf_name, remaini
                        "engine": build.get("engine"), "commands": build.get("commands", []),
                        "byte_identical": build.get("byte_identical"),
                        "evidence": "build.json"}
+    # 契约字段 artifacts 回填真实产物路径：源码树/主稿、构建记录、日志、预览页、结果文件与 PDF。
     deliverables = ["src/", "BUILD.md", "changes.diff", "change_log.json",
-                    "build.json", "verification.json", "result.json"]
-    if pdf_name:
+                    "build.json", "verification.json", "requirements.json", "result.json"]
+    for rel in (extra_deliverables or []):
+        if rel and rel not in deliverables:
+            deliverables.append(rel)
+    if pdf_name and pdf_name not in deliverables:
         deliverables.append(pdf_name)
     for n in names:
         k = str(n)
@@ -2485,6 +2616,103 @@ def _fill_contract(contract, status, build, records, main_rel, pdf_name, remaini
     return out
 
 
+def _filled_contract(contract, filled: dict):
+    """Write the output_contract with the actual filled values (deliverable record).
+
+    The result.json `output_contract` mirrors the case contract shape but carries
+    real artifact values instead of the null template; keys that remain genuinely
+    unfulfilled keep their original (null) value and are reported separately in
+    `missing_information`.
+    """
+    filled = filled or {}
+    if isinstance(contract, dict):
+        fields = contract.get("fields")
+        if isinstance(fields, list):
+            new_fields = []
+            for item in fields:
+                if isinstance(item, dict):
+                    name = str(item.get("name") or item.get("field") or item.get("key") or "")
+                    entry = dict(item)
+                    if name and name in filled:
+                        entry["value"] = filled[name]
+                    new_fields.append(entry)
+                elif str(item).strip():
+                    new_fields.append({"name": str(item).strip(), "value": filled.get(str(item).strip())})
+                else:
+                    new_fields.append(item)
+            out = dict(contract)
+            out["fields"] = new_fields
+            return out
+        if isinstance(fields, dict):
+            new_fields = {}
+            for k, spec in fields.items():
+                entry = dict(spec) if isinstance(spec, dict) else {}
+                if k in filled:
+                    entry["value"] = filled[k]
+                new_fields[k] = entry
+            out = dict(contract)
+            out["fields"] = new_fields
+            return out
+        out = dict(contract)
+        for k in contract:
+            if k in filled:
+                out[k] = filled[k]
+        return out
+    if isinstance(contract, list):
+        out = []
+        for item in contract:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("field") or item.get("key") or "")
+                entry = dict(item)
+                if name and name in filled:
+                    entry["value"] = filled[name]
+                out.append(entry)
+            elif str(item).strip():
+                name = str(item).strip()
+                out.append({"name": name, "value": filled.get(name)})
+            else:
+                out.append(item)
+        return out
+    return dict(filled)
+
+
+_CONTRACT_MISSING = object()
+
+
+def _contract_value(data: dict, k: str):
+    """Value of contract field `k` inside result.json, preferring output_contract."""
+    oc = data.get("output_contract")
+    if isinstance(oc, dict):
+        fields = oc.get("fields")
+        if isinstance(fields, list):
+            for item in fields:
+                name = None
+                if isinstance(item, dict):
+                    name = str(item.get("name") or item.get("field") or item.get("key") or "")
+                elif str(item).strip():
+                    name = str(item).strip()
+                if name == k:
+                    return item.get("value") if isinstance(item, dict) else None
+        elif isinstance(fields, dict):
+            if k in fields:
+                spec = fields[k]
+                return spec.get("value") if isinstance(spec, dict) else None
+        elif k in oc:
+            return oc[k]
+    elif isinstance(oc, list):
+        for item in oc:
+            name = None
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("field") or item.get("key") or "")
+            elif str(item).strip():
+                name = str(item).strip()
+            if name == k:
+                return item.get("value") if isinstance(item, dict) else None
+    if k in data:
+        return data[k]
+    return _CONTRACT_MISSING
+
+
 def _bibliography_records(records: list) -> list:
     """Only bibliography-related edits, not the whole source diff."""
     out = []
@@ -2544,32 +2772,42 @@ def _diff_all(orig_dir: Path, src_dir: Path) -> list:
 
 
 def _validate_contract(result_path: Path, contract, out_dir: Path) -> dict:
-    """Re-read result.json and verify fields plus every declared output path exists."""
+    """Re-read result.json and verify fields plus every declared output path exists.
+
+    Values are read from the written `output_contract` record first (falling back
+    to top-level fields), so a stale null template in output_contract is caught
+    exactly like a missing top-level field.
+    """
     data = C.read_json(result_path, {})
     names = _contract_names(contract)
     missing, null, bad_path = [], [], []
+    filled_names = []
     for n in names:
         k = str(n)
         if k == "fields":
             continue
         kk = _field_key(k)
-        if k not in data:
+        val = _contract_value(data, k)
+        if val is _CONTRACT_MISSING:
             missing.append(k)
-        elif data[k] is None or (isinstance(data[k], str) and not data[k].strip()):
+            continue
+        if _non_empty(val):
+            filled_names.append(k)
+        if val is None or (isinstance(val, str) and not val.strip()):
             null.append(k)
-        elif kk in ("compiledpdf", "pdf", "pdfpath", "outputpdf") and not (out_dir / str(data[k])).exists():
+        elif kk in ("compiledpdf", "pdf", "pdfpath", "outputpdf") and not (out_dir / str(val)).exists():
             bad_path.append(k)
-        elif kk == "fixedtex" and isinstance(data[k], str):
-            rel = Path(str(data[k]))
+        elif kk == "fixedtex" and isinstance(val, str):
+            rel = Path(str(val))
             if not ((out_dir / "src" / rel).exists() or (out_dir / rel).exists()):
                 bad_path.append(k)
-        elif kk in ("fixedsource", "source") and isinstance(data[k], dict):
+        elif kk in ("fixedsource", "source") and isinstance(val, dict):
             for sub in ("source_dir", "diff", "change_log", "build_record", "pdf"):
-                rel = data[k].get(sub)
+                rel = val.get(sub)
                 if rel and not (out_dir / str(rel)).exists():
                     bad_path.append(f"{k}.{sub}")
-            source_dir = data[k].get("source_dir") or "src/"
-            main_rel = data[k].get("main_tex")
+            source_dir = val.get("source_dir") or "src/"
+            main_rel = val.get("main_tex")
             if main_rel and not (out_dir / str(source_dir) / str(main_rel)).exists():
                 bad_path.append(f"{k}.main_tex")
     for art in data.get("artifacts", []):
@@ -2579,8 +2817,10 @@ def _validate_contract(result_path: Path, contract, out_dir: Path) -> dict:
         elif not (out_dir / str(rel)).exists():
             bad_path.append(f"artifacts:{rel}")
     required_null = [k for k in null if k in _required_contract_fields(contract)]
+    unfilled = [k for k in names if k != "fields" and k not in filled_names]
     return {"contract_fields": list(names), "missing": missing, "null": null,
             "required_null": required_null, "bad_path": bad_path,
+            "filled": filled_names, "unfilled": unfilled,
             "ok": not (missing or required_null or bad_path)}
 
 
@@ -2754,6 +2994,28 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     except Exception:
         pass
 
+    # 页面预览与目检：把 work/preview/*.png 复制进输出，供审阅者直接查看；
+    # 未目检时如实标 not_inspected，不把“渲染过”冒充“核对过”。
+    # （先于契约回填执行：preview 路径是 output_contract.artifacts 的一部分。）
+    preview_state = C.read_json(wk_dir / "preview.json", {})
+    preview_artifacts = []
+    preview_pages = [str(p) for p in (preview_state.get("pages") or [])]
+    if preview_pages:
+        try:
+            (out_dir / "preview").mkdir(parents=True, exist_ok=True)
+            for rel in preview_pages:
+                src_p = wk_dir / rel
+                if src_p.is_file():
+                    shutil.copyfile(src_p, out_dir / "preview" / src_p.name)
+                    preview_artifacts.append(f"preview/{src_p.name}")
+        except Exception:
+            preview_artifacts = []
+    extra_deliverables = []
+    for lab in ("logs/build.log", "logs/main.log"):
+        if (out_dir / lab).exists():
+            extra_deliverables.append(lab)
+    extra_deliverables.extend(preview_artifacts)
+
     orig_dir = wk_dir / "orig"
     records = _diff_all(orig_dir, src_dir)
     fact_guard = _fact_guard(records, orig_dir)
@@ -2780,7 +3042,6 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     case_id = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
     result["case_id"] = case_id
-    result["output_contract"] = contract if contract else result.get("output_contract", {})
     remaining = verification.get("issues", []) + [e.get("hint", "") for e in root_causes]
     sources = list(result.get("sources", []) or [])
     sources += _source_records(proj, C.input_dir(), orig_dir)
@@ -2819,7 +3080,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     contract_fields = _fill_contract(contract, None, build, records, main_rel, pdf_name, remaining,
                                      existing=result, evidence=evidence, sources=sources,
                                      verification=verification, requirements=requirements,
-                                     fact_guard=fact_guard, case_id=case_id, summary=summary)
+                                     fact_guard=fact_guard, case_id=case_id, summary=summary,
+                                     extra_deliverables=extra_deliverables)
     missing_info = [
         {"field": k, "reason": _missing_reason(k, build)}
         for k in _required_contract_fields(contract)
@@ -2831,6 +3093,9 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     for key in ("status", "run_status"):
         if key in contract_fields:
             contract_fields[key] = status
+    # output_contract 按契约结构回填实际值（主稿/构建日志/预览/结果路径），
+    # 不再保留原始 null 模板；真正无法回填的键保持 null 并记入 missing_information。
+    result["output_contract"] = _filled_contract(contract, contract_fields)
     result["status"] = status
     result["missing_information"] = missing_info
     result["summary"] = summary
@@ -2863,6 +3128,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         "warn_count": verification.get("warn_count", 0),
         "warnings": verification.get("warnings", []),
         "issues": verification.get("issues", []),
+        "waived_required_fields": verification.get("waived_required_fields", []),
     }
     result["compile_receipt"] = {
         "engine": build.get("engine"), "bibtool": build.get("bibtool"),
@@ -2875,21 +3141,6 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     for k, v in contract_fields.items():
         if k not in ("status",):
             result[k] = v
-    # 页面预览与目检：把 work/preview/*.png 复制进输出，供审阅者直接查看；
-    # 未目检时如实标 not_inspected，不把“渲染过”冒充“核对过”。
-    preview_state = C.read_json(wk_dir / "preview.json", {})
-    preview_artifacts = []
-    preview_pages = [str(p) for p in (preview_state.get("pages") or [])]
-    if preview_pages:
-        try:
-            (out_dir / "preview").mkdir(parents=True, exist_ok=True)
-            for rel in preview_pages:
-                src_p = wk_dir / rel
-                if src_p.is_file():
-                    shutil.copyfile(src_p, out_dir / "preview" / src_p.name)
-                    preview_artifacts.append(f"preview/{src_p.name}")
-        except Exception:
-            preview_artifacts = []
     visual_check = dict(preview_state.get("visual_check") or {})
     visual_check.setdefault("inspected", False)
     visual_check["rendered"] = bool(preview_artifacts)
@@ -2951,6 +3202,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     print(json.dumps({"status": status, "build": build.get("status", "unknown"),
                       "root_causes": len(root_causes), "changes": len(records),
                       "contract_fields": list(contract_fields.keys()),
+                      "output_contract_filled": validation.get("filled", []),
+                      "output_contract_unfilled": validation.get("unfilled", []),
                       "missing_information": missing_info,
                       "contract_validation": validation,
                       "evidence": len(evidence), "sources": len(sources)}, ensure_ascii=False))
@@ -3038,7 +3291,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.7.0", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.7.2", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}

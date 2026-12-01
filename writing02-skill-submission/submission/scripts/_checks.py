@@ -15,13 +15,14 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 # ---------------------------------------------------------------------------
 # Protected span detection
 # ---------------------------------------------------------------------------
 
-_NUMBER_RE = re.compile(r"(?<![A-Za-z])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z])")
+# 数字不紧跟在字母/数字之后（避免把 P100、abc123 等 token 的片段误当数字）
+_NUMBER_RE = re.compile(r"(?<![A-Za-z\d])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z])")
 _CITE_BRACKET_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 _CITE_AUTHYEAR_RE = re.compile(r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)?\s*\(\d{4}[a-z]?\)")
 _FORMULA_RE = re.compile(r"\$[^$]+\$|\\\([^)]*\\\)|\\\[[^\]]*\\\]")
@@ -38,20 +39,33 @@ _JA_KANA_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff]")
 
 
 def find_protected_spans(text: str) -> list:
-    """Return list of {span, type} that must be preserved verbatim (deduped)."""
+    """Return list of {span, type} that must be preserved verbatim (deduped).
+
+    引用括号（如 [13]、[35, 2, 5]）与公式整体已是保护 span，其内部的数字
+    不再重复注册为 number，避免同一数字被双重保护、产生重复告警/重复记录。
+    """
     spans = []
     seen = set()
+    covered = []  # 已由外层 span 整体保护的范围 (start, end)
     for m in _FORMULA_RE.finditer(text):
         _add_span(spans, seen, m.group(0), "formula")
+        covered.append(m.span())
     for m in _CITE_BRACKET_RE.finditer(text):
         _add_span(spans, seen, m.group(0), "citation")
+        covered.append(m.span())
     for m in _CITE_AUTHYEAR_RE.finditer(text):
         _add_span(spans, seen, m.group(0), "citation")
+        covered.append(m.span())
     for m in _FIGREF_RE.finditer(text):
         _add_span(spans, seen, m.group(0), "figure_ref")
+        covered.append(m.span())
     for m in _UNIT_RE.finditer(text):
         _add_span(spans, seen, m.group(0), "number_unit")
+        covered.append(m.span())
     for m in _NUMBER_RE.finditer(text):
+        start, end = m.span()
+        if any(cs <= start and end <= ce for cs, ce in covered):
+            continue  # 引用/公式/图表/单位内部的数字由外层 span 保护，不重复注册
         _add_span(spans, seen, m.group(0), "number")
     return spans
 
@@ -116,33 +130,37 @@ def _split_segments(text: str) -> list:
 def load_glossary(in_dir: Path, skill_root: Path) -> list:
     """Load a term table from case.json (glossary/term_table/terminology) or
     resources/glossary.json / input glossary files. Accepts list-of-objects or
-    {glossary:[...]} / {terms:[...]} shapes."""
+    {glossary:[...]} / {terms:[...]} shapes.
+
+    Each normalized item carries an "origin" tag: "case"（case.json 内嵌）、
+    "default"（包内 resources/glossary.json 兜底）、"input"（输入目录 glossary.* 文件）。
+    """
     items = []
     # case.json first
     for rel in C.discover_inputs(in_dir)["case_json"]:
         case = C.read_json(in_dir / rel, {})
-        items.extend(_extract_glossary_items(case))
-    # resources/glossary.json
+        items.extend(_extract_glossary_items(case, "case"))
+    # resources/glossary.json (package defaults)
     g = C.read_json(skill_root / "resources" / "glossary.json", None)
     if g:
-        items.extend(_extract_glossary_items(g))
+        items.extend(_extract_glossary_items(g, "default"))
     # any input file literally named glossary.*
     for rel in C.discover_inputs(in_dir)["files"]:
         p = in_dir / rel
         if p.name.lower().startswith("glossary") and p.name.lower().endswith((".json",)):
-            items.extend(_extract_glossary_items(C.read_json(p, None)))
+            items.extend(_extract_glossary_items(C.read_json(p, None), "input"))
     return _normalize_glossary(items)
 
 
-def _extract_glossary_items(obj):
+def _extract_glossary_items(obj, origin: str = "input"):
     if isinstance(obj, list):
-        return [x for x in obj if isinstance(x, dict)]
+        return [dict(x, _origin=origin) for x in obj if isinstance(x, dict)]
     if not isinstance(obj, dict):
         return []
     for key in ("glossary", "terms", "term_table", "terminology"):
         v = obj.get(key)
         if isinstance(v, list):
-            return [x for x in v if isinstance(x, dict)]
+            return [dict(x, _origin=origin) for x in v if isinstance(x, dict)]
     return []
 
 
@@ -161,6 +179,7 @@ def _normalize_glossary(items: list) -> list:
             "first_use": it.get("first_use", ""),
             "status": str(it.get("status", "")).strip().lower(),
             "full": full, "abbr": abbr,
+            "origin": it.get("_origin", "input"),
         })
     return out
 
@@ -275,7 +294,11 @@ def _light_consistency_warnings(pol_text: str) -> list:
 
 
 def _glossary_checks(segments: list, polished_map: dict, glossary: list) -> tuple:
-    """Locked terms must be applied uniformly; abbreviation first-use is a warning."""
+    """Locked terms must be applied uniformly; abbreviation first-use is a warning.
+
+    term_table 只收录「实际命中」的条目；包内默认术语（origin=default）在
+    原文/改文中均未命中时不进表（避免 0/0 噪声），命中时标注 default=true。
+    """
     issues, warnings, term_table = [], [], []
     full_text = "\n".join(s["text"] for s in segments)
     pol_text = "\n".join(polished_map.get(s["id"], "") for s in segments)
@@ -288,10 +311,14 @@ def _glossary_checks(segments: list, polished_map: dict, glossary: list) -> tupl
         consistent = not (locked and orig_hits > 0 and pol_hits == 0)
         if not consistent:
             issues.append(f"locked_term_missing={g.get('target')}")
+        is_default = g.get("origin") == "default"
+        if is_default and orig_hits == 0 and pol_hits == 0:
+            continue  # 默认术语未命中：不进 term_table，避免 0/0 噪声
         term_table.append({
             "source": sources, "target": targets, "domain": g.get("domain", ""),
             "first_use": g.get("first_use", ""), "status": g.get("status") or "open",
             "hits_original": orig_hits, "hits_polished": pol_hits, "consistent": consistent,
+            "default": is_default,
         })
         # abbreviation first-use: warning only
         if g.get("full") and g.get("abbr"):
@@ -365,8 +392,23 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
         "changes_count": len(changes), "glossary_terms": len(glossary),
         "issues": issues[:60], "warnings": warnings[:60],
     }
+    # 保留此前已落盘的 selftest 等自检结果（merge 而非覆盖）：
+    # 先取 result.json 里已有的 selftest，再回退到 verification.json。
+    selftest = None
+    prev_rv = result.get("verification")
+    if isinstance(prev_rv, dict) and prev_rv.get("selftest") is not None:
+        selftest = prev_rv["selftest"]
+    else:
+        prev_ver = C.read_json(wk_dir / "verification.json", {})
+        if isinstance(prev_ver, dict):
+            selftest = prev_ver.get("selftest")
+    if selftest is not None:
+        verification["selftest"] = selftest
     C.write_json(wk_dir / "verification.json", verification)
-    result["verification"] = {"checks": checks, "fail_count": fail_count, "warn_count": len(warnings)}
+    new_rv = {"checks": checks, "fail_count": fail_count, "warn_count": len(warnings)}
+    if selftest is not None:
+        new_rv["selftest"] = selftest
+    result["verification"] = new_rv
     result["coverage"] = {"segments_total": len(segments), "segments_polished": coverage_done,
                           "changes": len(changes), "fail_count": fail_count,
                           "glossary_terms": len(glossary), "warnings": len(warnings)}
@@ -531,9 +573,15 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
         problems.extend(_sentence_checks(orig, pol, weak, strong))
         (caught if problems else missed).append(name)
     out = {"cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught)}
-    # 自检结果落盘到 result.json，供第三方复核（增益可验证性）
+    # 自检结果落盘 result.json（merge 进 verification，不覆盖其余字段），
+    # 同时写进 work/verification.json，使后续 verify/repair/finalize 都能保留。
     ver = result.setdefault("verification", {})
     ver["selftest"] = out
     C.write_result(result)
+    vjson = C.read_json(wk_dir / "verification.json", {})
+    if not isinstance(vjson, dict):
+        vjson = {}
+    vjson["selftest"] = out
+    C.write_json(wk_dir / "verification.json", vjson)
     print(json.dumps(out, ensure_ascii=False))
     return out

@@ -18,10 +18,10 @@
              + citation_placement.json + ledger.json（重定位在 renumber 之后执行）
   check     校验：每个 [N] 有对应条目、编号连续、无未合并重复、DOI 格式、元数据缺失标
              unknown、著者—出版年引用与条目一致；存在 fail 时退出码 1（便于 Harness 探测）
-  verify    来源核验（对得上）：离线论断-条目匹配（锚句与条目题名/摘要/关键词内容词重叠，
-             低重叠标 claim_entry_mismatch 待复核）+ 可选 CrossRef DOI 核验
-             （WEEKLY_ALLOW_NETWORK=1 时启用，8 秒超时，失败自动降级离线并如实记录）；
-             存在 mismatch 或网络核验失败时退出码 1
+  verify    来源核验（对得上）：分级离线论断-条目匹配（内容词重叠为主，作者姓氏+年份为辅，
+             仅年份+出处等元数据的条目跳过不判；零重叠标 claim_entry_mismatch 待复核）
+             + 可选 CrossRef DOI 核验（WEEKLY_ALLOW_NETWORK=1 时启用，8 秒超时，
+             失败自动降级离线并如实记录）；存在 mismatch 或网络核验失败时退出码 1
   selftest  负例：编号缺条目/编号断裂/重复条目/重排顺序/去重合并/DOI 格式/论断级重定位/
              著者-出版年提取/脚注提取/区间压缩/嵌套字段 JSON 解析
   finalize  无条件组装 manuscript.md + bibliography.csv + bibliography.bib + ledger.csv
@@ -654,7 +654,9 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
         ordered = [entries[idx - 1] for idx in first_seen if 1 <= idx <= len(entries)]
         entry_ledger = [{"original_key": entries[idx - 1].get("key", ""), "old_number": idx,
                          "new_number": new, "action": "reorder",
-                         "note": "文末列表按正文首次出现顺序重排"}
+                         "note": ("未被正文引用，保留并移至文末列表末尾（不删除，不计硬失败）"
+                                  if idx not in seen
+                                  else "文末列表按正文首次出现顺序重排")}
                         for new, idx in enumerate(first_seen, start=1)]
         ledger = entry_ledger + marker_changes
         C.write_json(wk_dir / "manuscript.json", {"text": manuscript_text,
@@ -739,7 +741,9 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
         entry_ledger.append({"original_key": e.get("key", ""), "old_number": pos,
                              "new_number": pos_to_new.get(pos, pos),
                              "action": "reorder",
-                             "note": "文末列表按正文首次出现顺序重排"})
+                             "note": ("未被正文引用，保留并移至文末列表末尾（不删除，不计硬失败）"
+                                      if pos not in seen
+                                      else "文末列表按正文首次出现顺序重排")})
     ledger = entry_ledger + marker_changes
     C.write_json(wk_dir / "manuscript.json", {"text": renumbered_text,
                                               "source": citations_data.get("manuscript", ""),
@@ -1255,6 +1259,20 @@ def _find_uncited_claims(text: str) -> list:
     return uncited
 
 
+def _uncited_entries(entries: list, cited) -> dict:
+    """Documented behavior for entries never cited in the manuscript (1.4.2):
+
+    they are KEPT (never deleted), moved after the cited entries at the end of the
+    final list, reported via verification.uncited_entries / coverage.uncited /
+    warnings / pending_human — and are NOT hard fails (an uncited bibliography
+    entry is not a manuscript defect; deleting it would destroy information).
+    Returns {"keys": [...], "count": N}."""
+    cited = {int(n) for n in cited if str(n).isdigit()}
+    keys = [e.get("key", "") or f"idx{i}" for i, e in enumerate(entries, start=1)
+            if i not in cited]
+    return {"keys": keys, "count": len(keys)}
+
+
 def cmd_check(wk_dir: Path, result: dict) -> dict:
     citations_data = C.read_json(wk_dir / "citations.json", {})
     bib_data = C.read_json(wk_dir / "bibliography.json", {})
@@ -1330,6 +1348,14 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     else:
         cited_unique = len([i for i in cited if 1 <= i <= n_entries])
         uncited = [i for i in range(1, n_entries + 1) if i not in cited]
+    # 未引用条目：保留不删除、移至文末列表末尾，报告 warning（非硬失败）
+    if key_citations and not citations:
+        uncited_info = {"keys": [entries[i - 1].get("key", "") or f"idx{i}" for i in uncited],
+                        "count": len(uncited)}
+    else:
+        uncited_info = _uncited_entries(entries, cited)
+    if uncited_info["count"]:
+        warnings.append(f"uncited_entries={uncited_info['keys'][:10]}")
     # 著者—出版年引用与条目一致性（正文 (作者, 年) 的姓氏+年份须能落回文献库）
     author_year = citations_data.get("author_year_citations", [])
     ay_matched, ay_unmatched = 0, []
@@ -1356,6 +1382,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         "citation_count": len(citations) + (len(key_citations) if key_citations else 0),
         "entry_count": n_entries,
         "cited_unique": cited_unique, "uncited_entries": uncited,
+        "uncited_entry_keys": uncited_info["keys"],
         "duplicates": dups, "missing_doi": missing_doi, "missing_title": missing_title,
         "uncited_claims": uncited_claims[:10],
         "citation_placement": placement_summary,
@@ -1391,7 +1418,7 @@ def _crossref_check_doi(doi: str, timeout: int = 8) -> dict:
     import urllib.request
     url = "https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="")
     req = urllib.request.Request(url, headers={
-        "User-Agent": "citation-management-skill/1.4.0 (mailto:offline-first;no-spam)"})
+        "User-Agent": "citation-management-skill/1.4.2 (mailto:offline-first;no-spam)"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
@@ -1423,6 +1450,116 @@ def _title_similarity(a: str, b: str) -> float:
     return len(ta & tb) / max(len(ta), len(tb))
 
 
+# ---------------------------------------------------------------------------
+# 论断—条目匹配判据（verify，1.4.2 细化）
+# ---------------------------------------------------------------------------
+#
+# 1.4.2 起不再只用「锚句 ↔ 条目题名/摘要/关键词」零重叠就判 mismatch（对题名-only
+# 短条目过于严格），改为分级判据（仍只用于检出疑似问题，不能证明匹配）：
+#   1. 锚句内容词重叠 > 0                       → matched(content_word_overlap)
+#   2. 引用上下文出现作者姓氏 + 年份             → matched(author_year)（辅判据，弱信号）
+#   3. 条目无题名/摘要/关键词（仅年份+出处等元数据）→ skipped(no_content_fields)，
+#      无法离线判定，不计 mismatch、不冒充已核验
+#   4. 题名-only 短条目锚句零重叠时放宽到整段上下文 → matched(content_word_overlap_paragraph)
+#   5. 其余零重叠                               → mismatch(no_overlap)，needs_review=True
+
+def _author_surnames(authors: str) -> set:
+    """Extract lowercase surname tokens from an author list.
+
+    Handles "First Last and First Last", "Last, First", "Last, F." and CJK names;
+    skips editorial tokens ("others"/"et"/"al")."""
+    out = set()
+    for part in re.split(r"\s+and\s+|;\s*|，|；", (authors or "")):
+        part = part.strip()
+        if not part:
+            continue
+        if "," in part:  # "Last, First" / "Last, F." style
+            part = part.split(",")[0].strip()
+        toks = [t for t in re.split(r"\s+", part) if t]
+        if not toks:
+            continue
+        name = toks[-1].strip().rstrip(".,")
+        low = name.lower()
+        if low in ("others", "et", "al", "and") or len(low) < 2:
+            continue
+        out.add(low)
+    return out
+
+
+def _surname_in_text(surname: str, haystack: str) -> bool:
+    """Surname presence: word-boundary match for Latin, substring for CJK names."""
+    if re.search(r"[\u4e00-\u9fff]", surname):
+        return surname in haystack
+    return bool(re.search(r"\b" + re.escape(surname) + r"\b", haystack))
+
+
+def _entry_has_content_fields(e: dict) -> bool:
+    """True when the entry carries title/abstract/keywords content to compare."""
+    f = e.get("fields", {}) or {}
+    return bool(
+        (e.get("title") or "").strip()
+        or (e.get("abstract") or "").strip()
+        or (f.get("abstract") or f.get("ab") or "").strip()
+        or (f.get("keywords") or f.get("kw") or "").strip()
+    )
+
+
+def _anchor_paragraph(text: str, pos: int) -> str:
+    """Return the paragraph containing position pos (wider context for verify)."""
+    if not text:
+        return ""
+    start = text.rfind("\n", 0, pos) + 1
+    end = text.find("\n", pos)
+    if end == -1:
+        end = len(text)
+    return text[start:end]
+
+
+def _claim_entry_match(e: dict, sentence: str, context: str = "") -> dict:
+    """分级离线论断—条目匹配（纯函数，verify 与 selftest 共用）。
+
+    Returns {"status": "matched|mismatch|skipped", "basis": str,
+             "overlap_tokens": int, "needs_review": bool, "note": str}."""
+    etoks = _entry_content_tokens(e)
+    overlap = len(etoks & _content_tokens(sentence)) if etoks else 0
+    if overlap > 0:
+        return {"status": "matched", "basis": "content_word_overlap",
+                "overlap_tokens": overlap, "needs_review": False,
+                "note": f"锚句与条目内容词重叠 {overlap} 个（离线匹配判据）"}
+    # 辅判据（弱信号）：引用上下文出现作者姓氏 + 年份
+    hay = C.normalize_quote(f"{sentence} {context}").lower()
+    surnames = _author_surnames(e.get("authors", ""))
+    year = str(e.get("year") or "").strip()[:4]
+    if surnames and year and year.isdigit() and year in hay:
+        if any(_surname_in_text(s, hay) for s in surnames):
+            return {"status": "matched", "basis": "author_year",
+                    "overlap_tokens": 0, "needs_review": False,
+                    "note": "锚句零内容词重叠，但引用上下文出现作者姓氏与年份"
+                            "（辅判据，弱信号，仍需人工抽查）"}
+    if not _entry_has_content_fields(e):
+        return {"status": "skipped", "basis": "no_content_fields",
+                "overlap_tokens": 0, "needs_review": False,
+                "note": "条目仅有年份/出处等元数据（无题名/摘要/关键词），"
+                        "离线无法判定，跳过且不判 mismatch"}
+    # 题名-only 短条目：锚句零重叠时放宽到整段上下文（仍只算内容词重叠）
+    f = e.get("fields", {}) or {}
+    extra = ((e.get("abstract") or "").strip()
+             or (f.get("abstract") or f.get("ab") or "").strip()
+             or (f.get("keywords") or f.get("kw") or "").strip())
+    ctx = C.normalize_quote(context or "").lower()
+    if not extra and ctx:
+        ctx_overlap = len(etoks & _content_tokens(ctx))
+        if ctx_overlap > 0:
+            return {"status": "matched", "basis": "content_word_overlap_paragraph",
+                    "overlap_tokens": ctx_overlap, "needs_review": False,
+                    "note": f"题名-only 短条目锚句零重叠，整段上下文内容词重叠 {ctx_overlap} 个"
+                            "（放宽判据，弱信号）"}
+    return {"status": "mismatch", "basis": "no_overlap",
+            "overlap_tokens": overlap, "needs_review": True,
+            "note": "锚句与条目题名/摘要/关键词无内容词重叠，疑似论断-文献不匹配，"
+                    "需人工复核（离线判据，不承诺联网核验）"}
+
+
 def cmd_verify(wk_dir: Path, result: dict) -> dict:
     """来源核验：论断-条目匹配（离线）+ 可选 CrossRef DOI 核验（显式开启）。"""
     import os
@@ -1435,27 +1572,28 @@ def cmd_verify(wk_dir: Path, result: dict) -> dict:
 
     claims = []
     mismatch_count = 0
+    skipped_count = 0
     for c in extract_citations_ordered(text):
         sent = _anchor_sentence(text, c["pos"])
+        para = _anchor_paragraph(text, c["pos"])
         for num in c["numbers"]:
             if not (1 <= num <= len(entries)):
                 continue
             e = entries[num - 1]
-            etoks = _entry_content_tokens(e)
-            overlap = len(etoks & _content_tokens(sent)) if etoks else -1
-            needs_review = bool(etoks and overlap == 0)
-            if needs_review:
+            m = _claim_entry_match(e, sent, para)
+            is_mismatch = m["status"] == "mismatch"
+            if is_mismatch:
                 mismatch_count += 1
+            elif m["status"] == "skipped":
+                skipped_count += 1
             claims.append({
                 "marker": f"[{num}]", "ref_key": e.get("key", ""),
                 "ref_title": e.get("title", ""),
-                "sentence": sent[:240], "overlap_tokens": overlap,
-                "claim_entry_mismatch": needs_review,
-                "needs_review": needs_review,
-                "reason": (
-                    "锚句与条目题名/摘要/关键词无内容词重叠，疑似论断-文献不匹配，"
-                    "需人工复核（离线判据，不承诺联网核验）" if needs_review
-                    else f"锚句与条目内容词重叠 {overlap} 个（离线匹配判据）"),
+                "sentence": sent[:240], "overlap_tokens": m["overlap_tokens"],
+                "match_status": m["status"], "match_basis": m["basis"],
+                "claim_entry_mismatch": is_mismatch,
+                "needs_review": m["needs_review"],
+                "reason": m["note"],
             })
 
     # optional CrossRef DOI verification (off by default, honest degradation)
@@ -1488,13 +1626,16 @@ def cmd_verify(wk_dir: Path, result: dict) -> dict:
         result.setdefault("runtime", {})["network"] = "offline"
 
     payload = {"claims": claims, "doi_results": doi_results,
-               "mismatch_count": mismatch_count, "network_fail_count": network_fail_count,
-               "note": ("离线论断-条目匹配判据 + 可选 CrossRef 核验（WEEKLY_ALLOW_NETWORK=1 开启；"
-                        "未开启或失败时如实标注，不编造核验结果）。")}
+               "mismatch_count": mismatch_count, "skipped_count": skipped_count,
+               "network_fail_count": network_fail_count,
+               "note": ("分级离线论断-条目匹配判据（内容词重叠为主；作者姓氏+年份为辅；"
+                        "仅年份+出处等元数据的条目跳过不判） + 可选 CrossRef 核验"
+                        "（WEEKLY_ALLOW_NETWORK=1 开启；未开启或失败时如实标注，不编造核验结果）。")}
     C.write_json(wk_dir / "verification_claim.json", payload)
     result["verification"] = dict(result.get("verification") or {})
     result["verification"]["claim_verification"] = {
         "checked": len(claims), "mismatch_count": mismatch_count,
+        "skipped": skipped_count,
         "doi_checked": len([d for d in doi_results
                             if d.get("status") in ("verified", "mismatch", "unresolved")]),
         "doi_mismatch": len([d for d in doi_results if d.get("status") == "mismatch"]),
@@ -1502,15 +1643,21 @@ def cmd_verify(wk_dir: Path, result: dict) -> dict:
     }
     if mismatch_count:
         result.setdefault("pending_human", []).append(
-            f"{mismatch_count} 处正文引用与所引条目内容词无重叠，疑似论断-文献不匹配，需人工复核"
+            f"{mismatch_count} 处正文引用与所引条目内容词无重叠且上下文无作者姓氏+年份信号，"
+            "疑似论断-文献不匹配，需人工复核"
             "（详见 work/verification_claim.json）。")
         result.setdefault("uncertainty", []).append(
             "离线匹配判据只能检出疑似不匹配，不能证明匹配；逐句判定以人工复核为准。")
+    if skipped_count:
+        result.setdefault("pending_human", []).append(
+            f"{skipped_count} 处引用对应条目仅有年份/出处等元数据（无题名/摘要/关键词），"
+            "离线无法判定匹配与否，已跳过不判。")
     if network_fail_count:
         result.setdefault("degradations", []).append(
             f"CrossRef 核验 {network_fail_count} 次网络失败，已降级为离线判据并如实记录。")
     C.write_result(result)
     print(json.dumps({"claims_checked": len(claims), "mismatch_count": mismatch_count,
+                       "skipped": skipped_count,
                        "doi_checked": len(doi_results), "network_fail": network_fail_count},
                       ensure_ascii=False))
     return payload
@@ -1641,6 +1788,67 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
               == "基于深度学习的文")
     cases.append(("cjk_title_prefix", None, None, "cjk_title_prefix"))
     (caught if cjk_ok else missed).append("cjk_title_prefix")
+    # 论断—条目匹配辅判据（1.4.2）：无题名条目靠作者姓氏+年份匹配；仅年份+出处条目跳过；
+    # 题名-only 且零重叠无姓氏信号仍判 mismatch
+    ay_entry = entry("smith2020", "", "", "Smith, John and Doe, Jane", "2020")
+    m_ay = _claim_entry_match(ay_entry, "results were reported by Smith (2020)", "")
+    meta_only = entry("meta2021", "", "", "", "2021")
+    meta_only["venue"] = "Some Journal"
+    m_skip = _claim_entry_match(meta_only, "anything about a result", "")
+    m_mis = _claim_entry_match(
+        entry("gehring2017", "Convolutional sequence to sequence learning", "", "Gehring, J", "2017"),
+        "At each step the model is auto-regressive",
+        "The decoder produces output elements one at a time.")
+    claim_match_ok = (
+        m_ay["status"] == "matched" and m_ay["basis"] == "author_year" and not m_ay["needs_review"]
+        and m_skip["status"] == "skipped" and m_skip["basis"] == "no_content_fields"
+        and not m_skip["needs_review"]
+        and m_mis["status"] == "mismatch" and m_mis["needs_review"]
+    )
+    cases.append(("claim_entry_author_year_match", None, None, "claim_entry_author_year_match"))
+    (caught if claim_match_ok else missed).append("claim_entry_author_year_match")
+    # output_contract 回填真实值（1.4.2）：实际产物路径 / 合并后条目数 / 计算计数，不再 null/默认串
+    demo_result = {
+        "case_id": "case-1", "status": "ok", "summary": "s", "artifacts": [],
+        "primary_result": {}, "evidence": [], "sources": [], "coverage": {},
+        "verification": {"checks": [], "fail_count": 0, "warn_count": 0},
+        "uncertainty": [], "pending_human": [], "errors": [], "degradations": [],
+        "changes": [], "runtime": {}, "output_contract": {}, "missing_information": [],
+    }
+    contract_demo = {
+        "manuscript": {"type": "string", "description": "稿件路径"},
+        "bibliography_count": {"type": "integer", "description": "合并后条目数"},
+        "citation_analysis": {"default": "见 artifacts/ledger.csv"},
+    }
+    computed_demo = {
+        "manuscript": "/app/output/manuscript.md",
+        "bibliography_count": 4,
+        "citation_analysis": {"citation_markers": 3, "cited_unique_entries": 4,
+                              "uncited_entries": 0, "ledger_csv": "/app/output/ledger.csv"},
+    }
+    backfill_missing = _backfill_output_contract(demo_result, contract_demo, computed_demo)
+    backfill_ok = (
+        demo_result.get("manuscript") == "/app/output/manuscript.md"
+        and demo_result.get("bibliography_count") == 4
+        and isinstance(demo_result.get("citation_analysis"), dict)
+        and demo_result["citation_analysis"].get("citation_markers") == 3
+        and not any(m.get("field") in ("manuscript", "bibliography_count")
+                    for m in backfill_missing)
+    )
+    cases.append(("output_contract_backfill_real_values", None, None, "output_contract_backfill_real_values"))
+    (caught if backfill_ok else missed).append("output_contract_backfill_real_values")
+    # 未引用条目（1.4.2）：保留不删除、移至文末列表末尾、报告为 warning/pending_human，不判硬失败
+    u_entries = [entry("a", "T1"), entry("b", "T2"), entry("c", "T3")]
+    _u_text, u_new_entries, _u_old_to_new, u_first_seen = _renumber_by_first_appearance(
+        "The proposed method improves accuracy. [2]", u_entries)
+    u_info = _uncited_entries(u_entries, {2})
+    uncited_ok = (
+        u_first_seen == [2, 1, 3]
+        and [e["key"] for e in u_new_entries] == ["b", "a", "c"]
+        and u_info == {"keys": ["a", "c"], "count": 2}
+    )
+    cases.append(("uncited_entries_kept_not_fail", None, None, "uncited_entries_kept_not_fail"))
+    (caught if uncited_ok else missed).append("uncited_entries_kept_not_fail")
     report = {"cases": len(cases), "caught": caught, "missed": missed,
               "caught_count": len(caught)}
     print(json.dumps(report, ensure_ascii=False))
@@ -1739,12 +1947,12 @@ def _ris_record(e: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _backfill_output_contract(result: dict, contract) -> list:
+def _backfill_output_contract(result: dict, contract, computed: dict | None = None) -> list:
     """Ensure result.json carries every key the case output_contract declares.
 
-    Known result keys map to computed values; a literal value in the contract is
-    taken as the default; schema-style dicts without a default are filled with
-    null and reported in missing_information (never silently dropped)."""
+    Priority (1.4.2): computed value (real artifact path / counts) > known 17-field
+    computed value > literal default in the contract > null + missing_information
+    (never silently dropped)."""
     missing = []
     if not isinstance(contract, dict) or not contract:
         return missing
@@ -1759,11 +1967,16 @@ def _backfill_output_contract(result: dict, contract) -> list:
         "runtime": result.get("runtime"), "output_contract": contract,
         "missing_information": result.get("missing_information"),
     }
+    computed = computed or {}
     schema_types = {"string", "number", "integer", "boolean", "array", "object", "null"}
     for key, spec in contract.items():
         k = str(key)
         if k in known and not C.is_blank(known[k]):
             result[k] = known[k]
+            continue
+        if k in computed and not C.is_blank(computed[k]):
+            # 计算值（实际产物路径 / 合并后条目数 / 引用分析计数）优先于合同默认值
+            result[k] = computed[k]
             continue
         if isinstance(spec, dict):
             if "default" in spec and not C.is_blank(spec["default"]):
@@ -1937,14 +2150,43 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
     result["output_contract"] = contract if contract else result.get("output_contract", {})
-    contract_missing = _backfill_output_contract(result, contract)
+
+    # output_contract 回填真实值（1.4.2）：实际产物路径与计算计数，优先于合同默认值
+    placement_summary = placement.get("summary", {}) or {}
+    claim_verif = C.read_json(wk_dir / "verification_claim.json", {})
+    citation_analysis = {
+        "citation_markers": verification.get("citation_count", 0),
+        "cited_unique_entries": verification.get("cited_unique", 0),
+        "uncited_entries": len(verification.get("uncited_entries", [])),
+        "duplicates_merged": len(dedup),
+        "relocated": placement_summary.get("relocated", 0),
+        "placement_needs_review": placement_summary.get("needs_review", 0),
+        "check_fail": verification.get("fail_count", 0),
+        "check_warn": verification.get("warn_count", 0),
+        "claim_entry_mismatch": claim_verif.get("mismatch_count", 0),
+        "claim_entry_skipped": claim_verif.get("skipped_count", 0),
+        "ledger_csv": str(C.output_dir() / "ledger.csv"),
+    }
+    computed = {
+        "manuscript": str(C.output_dir() / "manuscript.md") if manuscript_text else None,
+        "bibliography_count": len(entries),
+        "citation_analysis": citation_analysis,
+    }
+    contract_missing = _backfill_output_contract(result, contract, computed)
+    uncited_keys = verification.get("uncited_entry_keys", []) or []
     result["summary"] = (
         f"引用管理：{verification.get('entry_count', len(entries))} 条文献，"
         f"{verification.get('citation_count', 0)} 处引用，重复合并 {len(dedup)} 组，"
-        f"论断级重定位 {placement.get('summary', {}).get('relocated', 0)} 处、"
-        f"needs_review {placement.get('summary', {}).get('needs_review', 0)} 处，"
+        f"未引用条目 {len(uncited_keys)} 条（保留并移至文末列表末尾，不计硬失败），"
+        f"论断级重定位 {placement_summary.get('relocated', 0)} 处、"
+        f"needs_review {placement_summary.get('needs_review', 0)} 处，"
         f"校验 fail {verification.get('fail_count', 0)}、warn {verification.get('warn_count', 0)}。"
     )
+    if uncited_keys:
+        result.setdefault("pending_human", []).append(
+            f"{len(uncited_keys)} 条文献条目从未被正文引用"
+            f"（{', '.join(str(k) for k in uncited_keys[:10])}），"
+            "已保留并移至文末列表末尾，不计为硬失败；请人工决定补引或删除。")
     if placements:
         try:
             (out_dir / "citation_placement.json").write_text(
@@ -1980,7 +2222,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         result.setdefault("uncertainty", []).append("存在未同步引用/重复条目/元数据缺失，详见 verification.json。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效文献条目，需人工确认文献库与稿件。")
-    result["runtime"]["script_versions"] = {"cite_py": "1.4.0"}
+    result["runtime"]["script_versions"] = {"cite_py": "1.4.2"}
     result["runtime"]["elapsed_seconds"] = result.get("runtime", {}).get("elapsed_seconds", 0)
     C.write_result(result)
     print(json.dumps({"status": status, "entries": len(entries), "dedup": len(dedup),

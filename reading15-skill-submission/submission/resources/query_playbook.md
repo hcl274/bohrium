@@ -13,8 +13,11 @@
 
 每个查询写入 `graph.queries[]`：
 ```json
-{"id":"q1","question":"…","results":["n-0001","e-0001"],"evidence":[{"quote":"…","source_id":"…","paragraph_id":"…"}]}
+{"id":"q1","question":"…","results":["n-0001","e-0001"],"evidence":[{"quote":"…","source_id":"…","paragraph_id":"…","covers":["n-0001","e-0001"]}]}
 ```
+
+- `evidence[].covers`：声明该证据实际支撑的 results id。**声明后必须覆盖全部 results**，否则 check 判 `query_evidence_partial_coverage`；results 非空时必须至少带一条 evidence，否则判 `query_results_without_evidence`。
+- 未声明 `covers` 时无法机械判断证据覆盖范围，finalize 前人工复核每条证据是否支撑其全部结果。
 
 ## 无结果处理
 

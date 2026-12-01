@@ -1,4 +1,4 @@
-# intro-related-work-writing（v1.3.0）
+# intro-related-work-writing（v1.3.1）
 
 基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），引用落在具体论断，交付可复核的来源清单与论断—来源映射。
 
@@ -19,7 +19,7 @@
 
 ## 方法
 
-来源库建立 + 任务规格提取（目标期刊/语言/引用格式/必写章节）+ 逐段可执行模板 + 六条铁律 + 论断—来源映射 + 空白回应映射（`gap_response_map`）+ 跨文献比较矩阵（`comparison_matrix`）+ 机械核验。单脚本多子命令（`prep / sources / check / selftest / map / renumber / tick / finalize`）。
+来源库建立 + 任务规格提取（目标期刊/语言/引用格式/体裁/受众/必写章节）+ 逐段可执行模板 + 六条铁律 + 论断—来源映射 + 空白回应映射（`gap_response_map`）+ 跨文献比较矩阵（`comparison_matrix`）+ 机械核验。单脚本多子命令（`prep / sources / check / selftest / map / renumber / tick / finalize`）。
 
 `prep` 在有来源且尚无 Agent 稿件时提前输出可续写的 `starter_draft.md`（摘录保留出处，空白与贡献标待确认），`finalize` 的兜底结果为 `partial`；这样即使预算耗尽也有可继续编辑的部分交付。
 
@@ -40,7 +40,7 @@
   - `verification.json` 终稿重新校验的报告
   - `comparison_matrix.json` 提供比较底稿时生成，记录同维度分组、局限及各自出处
   - `gap_response_alignment.json` 有提供空白回应映射时记录两段正文和本文证据定位
-  - `result.json` 结构化结果（16 必填顶层字段 + `missing_information`；`evidence` 由 claim_map 逐条生成，`sources` 为逐条来源记录，`status` 由字段值与校验结果算出）
+  - `result.json` 结构化结果（16 必填顶层字段 + `missing_information`；`evidence` 由 claim_map 逐条生成，`sources` 为逐条来源记录，`status` 由字段值与校验结果算出；`output_contract` 的声明字段（如 `manuscript`/`claim_source_map`/`comparison_matrix`）用实际产物值回填，与顶层同名字段一致；`genre` 与 `audience` 为独立字段，分别存于 `task_spec` 与 result 顶层）
 
 ## 调用步骤
 

@@ -233,7 +233,32 @@
         },
         "claim_verification": {
           "type": "object",
-          "description": "论断—文献匹配核验统计"
+          "description": "论断—文献匹配核验统计",
+          "properties": {
+            "checked": {
+              "type": "integer"
+            },
+            "mismatch_count": {
+              "type": "integer"
+            },
+            "skipped": {
+              "type": "integer",
+              "description": "元数据-only 条目跳过不判的数量（1.4.2）"
+            },
+            "doi_checked": {
+              "type": "integer"
+            },
+            "doi_mismatch": {
+              "type": "integer"
+            },
+            "network_fail": {
+              "type": "integer"
+            }
+          }
+        },
+        "uncited_entry_keys": {
+          "type": "array",
+          "description": "从未被正文引用的条目 key（1.4.2；保留并移至文末列表末尾，不计硬失败）"
         }
       }
     },
@@ -291,6 +316,18 @@
           }
         }
       }
+    },
+    "manuscript": {
+      "type": "string",
+      "description": "output_contract 回填（1.4.2）：实际 manuscript.md 路径；稿件缺失时为 null 并记入 missing_information"
+    },
+    "bibliography_count": {
+      "type": "integer",
+      "description": "output_contract 回填（1.4.2）：合并后文献条目数（计算值）"
+    },
+    "citation_analysis": {
+      "type": "object",
+      "description": "output_contract 回填（1.4.2）：引用分析计数对象（citation_markers/cited_unique_entries/uncited_entries/duplicates_merged/relocated/placement_needs_review/check_fail/check_warn/claim_entry_mismatch/claim_entry_skipped/ledger_csv）"
     }
   }
 }

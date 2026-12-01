@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.2 (2026-12-01)
+
+修复（真实论文 attention.pdf 端到端测试发现，回归均通过 selftest 与真实论文全流程）：
+
+- **标题误切（小写残句当章节）**：`_is_heading` 对关键词标题（Abstract/Results/…）增加标题形态判据（首字符大写或中文、无句末标点、≤8 词、除短功能词外 Title Case）；断行残句 "results to the base model." 不再成为章节、不再计核心。被拒绝的可疑行（含残句、疑似自定义标题）统一写入 `heading_uncertainty`（带 `reason`，全文扫描 + 去重，此前只扫每节首块且常为空）。`_CORE_HEADING` 增补 Training/Attention/Model/Architecture，与 task.md 的核心章节清单对齐。
+- **pdftotext -layout 回退段落退化**：回退块保留左缘缩进（x0）、行尾（x1）、空行信号（blank_before）与 layout 标记；段落切分 = 块间距 + 空行 + 缩进增加（≥4 字符，公式行/续行提示不触发）。attention.pdf 回退路径段落锚点从 1 节 1 段提升为 157 段（anchor_map 157 条）。
+- **artifacts.path 相对路径**：改为从环境输出目录派生绝对路径（`out_dir.resolve()`），selftest 增加绝对路径断言。
+- **document.title 误取版权行**：新增标题候选打分——fitz 路径取首页最大字号行，回退路径取 Abstract 标题前居中标题形态行；过滤 permission/reproduce/arXiv/@/∗ 等版权与作者行。attention.pdf 标题由版权行修正为 "Attention Is All You Need"。
+- **C5 数值集字符串排序 + 40 项截断误报**：原文数值集改为文档级全集（含标题/表格/脚注行）、按数值排序、不设上限；笔记数值按数值相等（6.0 = 6）匹配。真实脚注值 6.0/9.5 不再误报（此前分别误报为 0.6 的位数颠倒与未核验数值）；位数颠倒检测保留。
+- 其他：selftest 新增 5 组回归单测（标题判别/heading_uncertainty/回退段落切分/标题选取/C5 数值集），全部通过；`result.json.runtime.script_versions.notes` 同步 1.3.2。
+
 ## 1.3.1 (2026-12-01)
 
 修复（真实论文端到端测试发现）：

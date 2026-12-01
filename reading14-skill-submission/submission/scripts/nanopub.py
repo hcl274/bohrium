@@ -19,12 +19,13 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.0
+版本：1.1.1
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -367,10 +368,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.0",
+                                                "version": "1.1.1",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.0",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.1",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -472,16 +473,28 @@ def _quote_support_missing(assertion: dict, qn: str) -> bool:
 
 
 def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set, max_page: int):
-    """Return (checks, warnings). Each check: {id, kind, pass, problems}."""
+    """Return (checks, warnings, quote_match_forms).
+
+    Each check: {id, kind, pass, problems}. quote_match_forms maps evidence id
+    to the normalization form(s) under which its quote matched the corpus
+    ("hyphen_removed" = raw PDF "-\n" form, "hyphen_kept" = caller-normalised
+    "English-to-German" form); empty list = not found in the source.
+
+    full_text is the corpus; normalization is applied inside quote_match.
+    """
     ev_ids = {e.get("id") for e in evidence if isinstance(e, dict)}
     ev_quote_ok = {}
     ev_quote_norm = {}
+    quote_match_forms = {}
     for e in evidence:
         if not isinstance(e, dict):
             continue
-        q = C.normalize_quote(e.get("quote", ""))
-        ev_quote_ok[e.get("id")] = bool(q) and q in full_text
-        ev_quote_norm[e.get("id")] = q
+        eid = e.get("id")
+        q = e.get("quote", "")
+        matched, forms = C.quote_match(q, full_text)
+        ev_quote_ok[eid] = bool(q) and matched
+        ev_quote_norm[eid] = C.normalize_quote(q)
+        quote_match_forms[eid] = forms
     checks = []
     warnings = []
     seen = set()
@@ -559,23 +572,27 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
             problems.append(f"wrong_page={pg}")
         if not loc.get("paragraph"):
             problems.append("missing_paragraph")
-        checks.append({"id": eid, "kind": "evidence", "pass": not problems, "problems": problems})
+        checks.append({"id": eid, "kind": "evidence", "pass": not problems, "problems": problems,
+                       "match_forms": quote_match_forms.get(eid, [])})
 
-    return checks, warnings
+    return checks, warnings, quote_match_forms
 
 
 def _contract_checks(checks: list) -> list:
     """Transform internal {id,kind,pass,problems} into result_schema-compliant check items."""
     out = []
     for c in checks:
-        out.append({
+        item = {
             "id": c.get("id"),
             "name": c.get("kind", "assertion"),
             "checked": 1,
             "passed": 1 if c["pass"] else 0,
             "failed": 0 if c["pass"] else 1,
             "problems": c.get("problems", []),
-        })
+        }
+        if c.get("kind") == "evidence" and "match_forms" in c:
+            item["match_forms"] = c.get("match_forms")
+        out.append(item)
     return out
 
 
@@ -605,7 +622,9 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
     """Shared check logic (used by check/finalize/demo). Returns verification dict."""
     segments_data = C.read_json(wk_dir / "segments.json", {})
     segments = segments_data.get("segments", [])
-    full_text = C.normalize_quote("\n".join(s["text"] for s in segments))
+    # Raw corpus (whitespace-only join); soft line-break hyphenation is resolved
+    # inside quote_match, in both directions (hyphen_removed / hyphen_kept).
+    full_text = "\n".join(s["text"] for s in segments)
     max_page = max((s["page"] for s in segments), default=1)
 
     predicates = C.read_json(skill_root / "resources" / "predicates.json", {})
@@ -614,7 +633,8 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
     data = _load_assertions(wk_dir)
     assertions = data.get("assertions", [])
     evidence = data.get("evidence", [])
-    checks, warnings = _validate_objects(assertions, evidence, full_text, vocab, max_page)
+    checks, warnings, quote_match_forms = _validate_objects(
+        assertions, evidence, full_text, vocab, max_page)
     fail_count = sum(1 for c in checks if not c["pass"])
     dedup = _dedup_check(assertions)
     verification = {
@@ -626,6 +646,7 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
         "warn_count": len(warnings),
         "issues": [p for c in checks for p in c.get("problems", [])][:40],
         "dedup_check": dedup,
+        "quote_match_forms": quote_match_forms,
     }
     C.write_json(wk_dir / "verification.json", verification)
     return verification
@@ -683,7 +704,7 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     ]
     caught, missed = [], []
     for name, assertions, evidence, _expect in cases:
-        checks, _w = _validate_objects(assertions, evidence, full_text, vocab, max_page)
+        checks, _w, _forms = _validate_objects(assertions, evidence, full_text, vocab, max_page)
         failing = [c for c in checks if not c["pass"]]
         (caught if failing else missed).append(name)
 
@@ -696,9 +717,9 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     demo_detail = {"assertions": 0, "evidence": 0, "problems": [], "fail_count": None,
                    "locator_mismatch": [], "section_mismatch": []}
     if demo_paper and isinstance(demo, dict):
-        demo_checks, demo_warns = _validate_objects(
+        demo_checks, demo_warns, _demo_forms = _validate_objects(
             demo.get("assertions", []), demo.get("evidence", []),
-            C.normalize_quote(demo_paper), vocab, 1)
+            demo_paper, vocab, 1)
         demo_fail = sum(1 for c in demo_checks if not c["pass"])
         by_para = {}
         for s in _segments_from_text(demo_paper):
@@ -730,11 +751,67 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
 
 
 def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> None:
-    """End-to-end demo: demo_paper -> segments -> demo_assertions -> check -> finalize.
+    """End-to-end demo: paper -> segments -> assertions -> check -> finalize.
 
-    Uses only the synthetic sample paper (resources/demo_paper.md); the output is a
-    sample, never a formal case result.
+    Default input is the synthetic sample paper (resources/demo_paper.md +
+    resources/demo_assertions.json); the output is a sample, never a formal case
+    result.
+
+    Reviewers can reproduce the whole pipeline on a real paper:
+
+      NANOPUB_DEMO_PDF=/path/to/paper.pdf python3 nanopub.py demo
+      # optionally with the reviewer's own assertions (same shape as
+      # demo_assertions.json: {"assertions": [...], "evidence": [...]})
+      NANOPUB_DEMO_PDF=/path/to/paper.pdf \
+      NANOPUB_DEMO_ASSERTIONS=/path/to/assertions.json python3 nanopub.py demo
+
+    With a real PDF the pipeline runs the real extract chain (PDF -> segments ->
+    metadata, incl. text-layer detection and fallbacks); if no assertions are
+    provided the run ends with check/finalize over zero assertions, which
+    honestly reports status=failed and records "未产出任何断言" instead of
+    fabricating sample assertions against the reviewer's paper.
     """
+    import shutil
+
+    real_pdf = os.environ.get("NANOPUB_DEMO_PDF", "").strip()
+    real_assertions = os.environ.get("NANOPUB_DEMO_ASSERTIONS", "").strip()
+    wk_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if real_pdf:
+        pdf_path = Path(real_pdf).expanduser()
+        if not pdf_path.is_file() or not pdf_path.read_bytes()[:5].startswith(b"%PDF-"):
+            C.record_error(result, f"NANOPUB_DEMO_PDF is not a readable PDF: {real_pdf}", "demo.real_pdf")
+            result["status"] = "failed"
+            C.write_result(result)
+            print(json.dumps({"status": "failed", "error": f"not a readable PDF: {real_pdf}"}))
+            return
+        demo_in = wk_dir / "demo_input"
+        if demo_in.exists():
+            shutil.rmtree(demo_in, ignore_errors=True)
+        demo_in.mkdir(parents=True, exist_ok=True)
+        shutil.copy(str(pdf_path), str(demo_in / "paper.pdf"))
+        cmd_extract(demo_in, wk_dir, out_dir, result)
+        if real_assertions:
+            a_path = Path(real_assertions).expanduser()
+            parts = C.read_json(a_path, {})
+            if not isinstance(parts, dict):
+                C.record_error(result, f"NANOPUB_DEMO_ASSERTIONS unreadable or not JSON: {real_assertions}",
+                               "demo.real_assertions")
+            else:
+                C.write_json(wk_dir / "part_demo.json", parts)
+        verification = _run_check(wk_dir, skill_root)
+        cmd_finalize(wk_dir, out_dir, skill_root, result)
+        print(json.dumps({
+            "status": result.get("status"),
+            "mode": "real_pdf",
+            "pdf": str(pdf_path),
+            "assertions_file": real_assertions or None,
+            "assertions": verification["assertion_count"],
+            "fail_count": verification["fail_count"],
+        }, ensure_ascii=False))
+        return
+
     demo_paper = C.read_text(skill_root / "resources" / "demo_paper.md")
     demo = C.read_json(skill_root / "resources" / "demo_assertions.json", {})
     if not demo_paper or not isinstance(demo, dict):
@@ -743,18 +820,17 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
         C.write_result(result)
         print(json.dumps({"status": "failed", "error": "demo resources missing"}))
         return
-    wk_dir.mkdir(parents=True, exist_ok=True)
     segments = _segments_from_text(demo_paper)
     C.write_json(wk_dir / "segments.json", {"meta": {"kind": "text", "file": "resources/demo_paper.md",
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.0", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.1", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.0",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.1",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -910,8 +986,11 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         "fail_count": verification.get("fail_count", 0),
         "warn_count": verification.get("warn_count", 0),
         "warnings": verification.get("warnings", []),
+        # 每条证据 quote 命中的归一化形态：hyphen_removed = 原始 "-\n" 形态，
+        # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
+        "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.0"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.1"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

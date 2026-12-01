@@ -1,7 +1,7 @@
 ---
 name: academic-language-polish
 description: 对学术文本（纯文本/Markdown/LaTeX 片段/章节稿）做逐句最小编辑润色，在保持原意、限定强度、数据、单位、引用编号、公式与图表指向不变的前提下修正语法/搭配/标点/语域，交付改后全文（polished.md）、逐处修改记录（changes.csv）与原文-改文对照（before_after.md）。当任务涉及学术润色、语言润色、语法修正、术语统一、学术语气、中英文表达时使用。触发词：润色、校对、polish、proofread、语法、术语统一、学术语言。不适用：纯内容问答、术语解释、翻译请求（无润色要求时）不应改写原文。
-version: 1.3.0
+version: 1.3.1
 license: MIT
 ---
 
@@ -20,7 +20,7 @@ license: MIT
 
 - 输入 `/input`：原稿（`.md/.txt/.tex` 或 `case.json` 内嵌正文；**`task.md`/`README` 不是原稿，脚本已排除**）、`case.json`（可能带术语表、风格约束、`output_contract`）、`task.md`。
 - 工作 `/app/work`：`segments.json`、`protected.json`、`polished.json`、`changes.json`、`verification.json`。
-- 输出 `/app/output`：`polished.md`、`changes.csv`、`before_after.md`（任务要求双语时必须有 `bilingual.md`；脚本在缺失时按段落自动生成原文/改文并列兜底稿）、`result.json`（17 字段 + `output_contract` 原样回填 + `case_id` + `missing_information`）。
+- 输出 `/app/output`（实际目录取 `WEEKLY_OUTPUT_DIR`，未设置时默认 `/app/output`；`result.json` 的 `artifacts[].path` 与实际输出目录一致）：`polished.md`、`changes.csv`、`before_after.md`（任务要求双语时必须有 `bilingual.md`；脚本在缺失时按段落自动生成原文/改文并列兜底稿）、`result.json`（17 字段 + `output_contract` 原样回填 + `case_id` + `missing_information`）。
 - `case_id` 与输入一致：取 `case.json` 里的 id，取不到时回退输入目录名（`input:<目录名>`），最后才 `unknown`。
 - 目标文体（语域）：从 `case.json`/`task.md` 识别期刊论文/学位论文/基金申请书/审稿回复/英文摘要；未明说时按默认中性学术语域处理并写入 `uncertainty`。
 
@@ -32,7 +32,7 @@ license: MIT
 4. **机械核验**：`python3 /skills/weekly-skill/scripts/polish.py verify`。跑 `## Validation` 里的全部检查，写 `work/verification.json` 并回填 `result.verification`/`result.coverage`。
 5. **确定性回退**：`python3 /skills/weekly-skill/scripts/polish.py repair`。把“保护项被改/限定漂移/否定被删/未润色”的句子级回退原文（无法逐句映射才整段回退），删除对应 change，重跑 verify；未命中机械失败的段落/句子不动。
 6. **无条件收尾（状态自洽）**：`python3 /skills/weekly-skill/scripts/polish.py finalize`。组装 `polished.md` + `changes.csv` + `before_after.md`，任务要求双语但缺 `bilingual.md` 时自动生成逐段原文/改文并列兜底稿；汇总 `missing_information`，由 `segments_polished/fail_count/missing_information` 算 `ok/partial/failed`，写 `result.json`（含 case_id 回退、语域识别、runtime 真实耗时）。
-7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字/单位篡改、限定加强、限定削弱、引用删除、图表指向改动、数学改动、否定移除、中文限定、中文否定必须被拒），结果落盘 `result.verification.selftest`。
+7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字/单位篡改、限定加强、限定削弱、引用删除、图表指向改动、数学改动、否定移除、中文限定、中文否定必须被拒），结果落盘 `result.verification.selftest`（merge 保留：verify/repair/finalize 均不覆盖，无论 selftest 先后运行都留在最终 result.json）。
 
 ## Validation
 

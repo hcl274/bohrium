@@ -326,6 +326,59 @@ def normalize_quote_corpus(text: str) -> str:
     return normalize_quote(text)
 
 
+def quote_match(quote: str, norm_corpus: str) -> dict:
+    """Verify `quote` against a *pre-normalized* corpus (normalize_quote applied),
+    tolerant of PDF line-break hyphenation ("Convolu-" + newline + "tional").
+
+    Returns {"matched": bool, "mode": "exact"|"hyphen_join"|"none", "detail": str}.
+
+    Anti-fabrication guarantee (unchanged): a quote is accepted only when
+      * exact: the fully normalized quote is a verbatim substring of the corpus;
+      * hyphen_join: the quote ends with a word stem plus a trailing hyphen (the
+        raw source breaks the line right after that hyphen) and the quote minus
+        that trailing hyphen is a verbatim substring of the corpus whose next
+        corpus character continues the word (alphanumeric). The raw break is
+        reported in `detail` so the original line break is recorded, never
+        silently erased; the quote itself stays verbatim (raw hyphen included).
+    """
+    q = normalize_quote(quote)
+    if not q:
+        return {"matched": False, "mode": "none", "detail": "empty quote"}
+    if q in norm_corpus:
+        return {"matched": True, "mode": "exact", "detail": ""}
+    if q.endswith("-") and len(q) > 1:
+        stripped = q[:-1]
+        tail = re.search(r"[A-Za-z0-9][A-Za-z0-9.'-]{0,11}-$", q)
+        tail = tail.group(0) if tail else "-"
+        # 词干可能在语料中出现多次（如摘要与正文的同一句）：优先取续接词
+        # 最长的出现位置，使标注更贴合断词处的实际连接形式。
+        best = None
+        pos = norm_corpus.find(stripped)
+        while pos >= 0:
+            after = norm_corpus[pos + len(stripped):]
+            # 原文在该连字符后换行续接（连接后单词继续出现）才算命中；
+            # 若连字符后是句界/空白（真实词尾连字符），该位置不命中。
+            if after and after[0].isalnum():
+                cont = re.match(r"[A-Za-z0-9]+", after)
+                cont = cont.group(0) if cont else after[0]
+                if best is None or len(cont) > len(best[1]):
+                    best = (pos, cont)
+            pos = norm_corpus.find(stripped, pos + 1)
+        if best:
+            cont = best[1]
+            return {
+                "matched": True,
+                "mode": "hyphen_join",
+                "detail": (
+                    f"quote 尾部 '{tail}' 处原文存在行尾断词换行"
+                    f"（软换行连字符），词干 '{tail[:-1]}' 在原文逐字命中"
+                    f"且后接续词 '{cont}'，按连接形式核验通过；"
+                    "quote 字段保留原始换行连字符，未做静默改写。"
+                ),
+            }
+    return {"matched": False, "mode": "none", "detail": ""}
+
+
 def translation_text(t) -> str:
     """Target-language text of one translation record (direction-agnostic).
 

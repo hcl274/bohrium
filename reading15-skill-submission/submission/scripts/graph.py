@@ -12,14 +12,15 @@
   * 关系方向、evidence_strength、实体/关系词表、查询结果可解析均做机械校验。
 
 子命令：
+  corpus    把两份用户自己的 PDF/TXT 构建成 JATS 段落语料（透传 scripts/build_corpus.py）
   extract   读取 corpus-manifest.json + material.json + primary/secondary-material.json，
             构建统一段落库（source_id + paragraph_id + text），写 segments.json + corpus.json
   check     校验 graph.json / part_*.json（节点/边/对齐/查询），产出 detail verification.json
-  selftest  跑负例夹具（含跨篇误归因、段落锚冲突、部分证据反例）+ 正例全通过回归
+  selftest  跑负例夹具（含跨篇误归因、段落锚冲突、部分证据、跨篇合并缺理由等反例）+ 正例全通过回归
   demo      用 resources/demo_corpus.json + demo_graph.json 端到端跑一遍（不碰 /app/output）
   finalize  无条件组装 graph.json + annotations.jsonl + result.json，按规则定 status
 
-用法：python3 graph.py extract|check|selftest|demo|finalize
+用法：python3 graph.py corpus|extract|check|selftest|demo|finalize
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -437,13 +438,32 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
                 problems.append(f"bad_alignment_kind={a.get('kind')}")
             if not a.get("basis"):
                 problems.append("missing_basis")
-            # optional alignment evidence quote: verify if structured enough;
-            # a partially filled evidence record cannot be verified.
-            ev = a.get("evidence")
-            if isinstance(ev, dict):
-                q, sid, pid = ev.get("quote"), ev.get("source_id"), ev.get("paragraph_id")
-                if any((q, sid, pid)) and not (sid and pid and _quote_ok(q, sid, pid, para_map)):
-                    problems.append("bad_quote_or_misattributed")
+            # 跨篇 same_as（合并两个不同来源的实体）必须留下显式合并理由记录
+            # merge_rationale + 带 quote/source_id/paragraph_id 的可核实证据，
+            # 防止「同名即合并」的误合并不可追溯。
+            src_of = {n.get("id"): n.get("source_id") for n in nodes if isinstance(n, dict)}
+            sa = src_of.get(a.get("node_a"))
+            sb = src_of.get(a.get("node_b"))
+            cross_paper = bool(sa and sb and sa != sb)
+            if a.get("kind") == "same_as" and cross_paper:
+                if not (a.get("merge_rationale") and str(a["merge_rationale"]).strip()):
+                    problems.append("missing_merge_rationale")
+                ev = a.get("evidence")
+                if not isinstance(ev, dict) or not (ev.get("quote") and ev.get("source_id")
+                                                    and ev.get("paragraph_id")):
+                    problems.append("missing_merge_evidence")
+                else:
+                    q, sid, pid = ev.get("quote"), ev.get("source_id"), ev.get("paragraph_id")
+                    if not _quote_ok(q, sid, pid, para_map):
+                        problems.append("bad_quote_or_misattributed")
+            else:
+                # optional alignment evidence quote: verify if structured enough;
+                # a partially filled evidence record cannot be verified.
+                ev = a.get("evidence")
+                if isinstance(ev, dict):
+                    q, sid, pid = ev.get("quote"), ev.get("source_id"), ev.get("paragraph_id")
+                    if any((q, sid, pid)) and not (sid and pid and _quote_ok(q, sid, pid, para_map)):
+                        problems.append("bad_quote_or_misattributed")
         check_item(a, "alignment", ("node_a", "node_b", "kind", "basis"), problems, align_extras,
                    item_id=f"{a.get('node_a')}|{a.get('node_b')}")
 
@@ -456,14 +476,33 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
         problems = []
 
         def query_extras(q, problems):
-            for r in (q.get("results") or []):
+            results = q.get("results") or []
+            evs = q.get("evidence") or []
+            for r in results:
                 if r not in node_ids and r not in edge_ids:
                     problems.append(f"unresolved_result={r}")
-            for ev in (q.get("evidence") or []):
+            # 证据覆盖检查：evidence 条目可声明 covers: [node/edge id]，表示该
+            # 证据实际支撑哪些结果。只要声明了 covers，就必须覆盖全部 results，
+            # 否则说明「证据只覆盖部分论断」→ 判 fail（诚实暴露证据缺口）。
+            covered, any_covers = set(), False
+            for ev in evs:
                 if isinstance(ev, dict):
                     eq, sid, pid = ev.get("quote"), ev.get("source_id"), ev.get("paragraph_id")
                     if not (sid and pid and _quote_ok(eq, sid, pid, para_map)):
                         problems.append("query_evidence_bad_quote_or_misattributed")
+                    cov = ev.get("covers")
+                    if isinstance(cov, list):
+                        any_covers = True
+                        for cid in cov:
+                            if cid not in node_ids and cid not in edge_ids:
+                                problems.append(f"unresolved_evidence_covers={cid}")
+                            covered.add(cid)
+            if any_covers:
+                uncovered = [r for r in results if r not in covered]
+                if uncovered:
+                    problems.append("query_evidence_partial_coverage")
+            if results and not evs:
+                problems.append("query_results_without_evidence")
         check_item(q, "query", ("id", "question", "results"), problems, query_extras)
 
     # warnings: non-fatal quality signals
@@ -591,6 +630,7 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     vocab = C.read_json(skill_root / "resources" / "vocab.json", {})
     corpus1 = {"paragraphs": [
         {"source_id": "10.1000/p1", "paragraph_id": "S1-P1", "text": "Alpha uses method X for task A."},
+        {"source_id": "10.1000/p1", "paragraph_id": "S1-P2", "text": "Gamma evaluates method X on metric Q."},
         {"source_id": "10.2000/p2", "paragraph_id": "S2-P1", "text": "Beta uses method Y for task B."},
     ]}
     # conflicting anchor: same source+paragraph id maps to two different texts,
@@ -620,9 +660,12 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
                  "quote": "Alpha uses method X for task A.", "evidence_strength": "direct"},
             ],
             "alignments": [], "queries": [
-                {"id": "q1", "question": "x", "results": ["n-0001"]},
-                {"id": "q2", "question": "x", "results": ["n-0002"]},
-                {"id": "q3", "question": "x", "results": ["n-0001", "n-0002"]},
+                {"id": "q1", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+                {"id": "q2", "question": "x", "results": ["n-0002"],
+                 "evidence": [{"quote": "method X", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+                {"id": "q3", "question": "x", "results": ["n-0001", "n-0002"],
+                 "evidence": [{"quote": "Alpha uses method X for task A.", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
             ],
         }, ["bad_quote_or_misattributed"], corpus1),
         ("conflicting_anchor", {
@@ -633,8 +676,10 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
             "edges": [], "alignments": [],
             "queries": [
                 {"id": "q1", "question": "x", "results": ["n-0001"], "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1"}]},
-                {"id": "q2", "question": "x", "results": ["n-0001"]},
-                {"id": "q3", "question": "x", "results": ["n-0001"]},
+                {"id": "q2", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+                {"id": "q3", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
             ],
         }, ["query_evidence_bad_quote_or_misattributed"], corpus1),
         ("missing_edge_direction_strength", {
@@ -643,6 +688,57 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
             "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses",
                        "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha uses method X"}],
         }, ["missing_direction", "missing_evidence_strength"], corpus1),
+        # 跨篇 same_as 合并但缺少 merge_rationale：合并理由不可追溯，必须报缺。
+        ("cross_paper_merge_without_rationale", {
+            "nodes": [
+                {"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
+                {"id": "n-0002", "name": "Beta", "type": "method", "source_id": "10.2000/p2", "paragraph_id": "S2-P1", "quote": "Beta"},
+            ],
+            "edges": [], "alignments": [
+                {"node_a": "n-0001", "node_b": "n-0002", "kind": "same_as", "basis": "声称同一实体",
+                 "evidence": {"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}},
+            ],
+            "queries": [
+                {"id": "q1", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+                {"id": "q2", "question": "x", "results": ["n-0002"],
+                 "evidence": [{"quote": "Beta", "source_id": "10.2000/p2", "paragraph_id": "S2-P1"}]},
+                {"id": "q3", "question": "x", "results": ["n-0001", "n-0002"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+            ],
+        }, ["missing_merge_rationale"], corpus1),
+        # quote 在来源论文里存在（S1-P1 有 "Alpha"），但节点声称的段落是 S1-P2：
+        # 段落级校验必须报 bad_quote_or_misattributed（而非 unknown_paragraph）。
+        ("quote_present_wrong_paragraph", {
+            "nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P2", "quote": "Alpha"}],
+            "edges": [], "alignments": [],
+            "queries": [
+                {"id": "q1", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+                {"id": "q2", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+                {"id": "q3", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+            ],
+        }, ["bad_quote_or_misattributed"], corpus1),
+        # 查询结果包含两个实体，但证据声明的 covers 只覆盖其一：
+        # 证据只支撑部分论断，必须判 query_evidence_partial_coverage。
+        ("partial_query_claim_coverage", {
+            "nodes": [
+                {"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
+                {"id": "n-0002", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"},
+            ],
+            "edges": [], "alignments": [],
+            "queries": [
+                {"id": "q1", "question": "x", "results": ["n-0001", "n-0002"],
+                 "evidence": [{"quote": "Alpha uses method X for task A.", "source_id": "10.1000/p1",
+                               "paragraph_id": "S1-P1", "covers": ["n-0001"]}]},
+                {"id": "q2", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+                {"id": "q3", "question": "x", "results": ["n-0002"],
+                 "evidence": [{"quote": "method X", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+            ],
+        }, ["query_evidence_partial_coverage"], corpus1),
     ]
     caught, missed = [], []
     for name, graph, expect, corpus in cases:
@@ -671,6 +767,10 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         ],
         "alignments": [
             {"node_a": "n-0001", "node_b": "n-0003", "kind": "distinct", "basis": "不同论文中的不同对象", "evidence": ""},
+            {"node_a": "n-0002", "node_b": "n-0004", "kind": "same_as",
+             "basis": "合成夹具：两方法在后续统一命名",
+             "merge_rationale": "合成夹具：证明跨篇 same_as 带 merge_rationale + 可核实 quote 证据时通过校验",
+             "evidence": {"quote": "method Y", "source_id": "10.2000/p2", "paragraph_id": "S2-P1"}},
         ],
         "queries": [
             {"id": "q1", "question": "x", "results": ["n-0001"], "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
@@ -763,6 +863,8 @@ _FIELD_REASONS = {
     ("alignment", "node_b"): ("alignment.node_b", "对齐节点 B 缺失"),
     ("alignment", "kind"): ("alignment.kind", "对齐类型缺失"),
     ("alignment", "basis"): ("alignment.basis", "对齐依据缺失"),
+    ("alignment", "merge_rationale"): ("alignment.merge_rationale", "跨篇 same_as 合并缺少合并理由记录"),
+    ("alignment", "merge_evidence"): ("alignment.merge_evidence", "跨篇 same_as 合并缺少带 quote 的证据记录"),
     ("query", "id"): ("query.id", "查询 id 缺失"),
     ("query", "question"): ("query.question", "查询问题缺失"),
     ("query", "results"): ("query.results", "查询结果缺失"),
@@ -795,6 +897,18 @@ def _missing_information(graph: dict, verification: dict, n_sources: int) -> lis
                 if "queries" not in seen:
                     seen.add("queries")
                     missing.append({"field": "queries", "reason": "查询不足 3 个", "detail": p})
+            elif p == "query_results_without_evidence":
+                if "query_evidence" not in seen:
+                    seen.add("query_evidence")
+                    missing.append({"field": "query.evidence",
+                                    "reason": "查询有结果但未绑定证据（quote+source_id+paragraph_id）",
+                                    "detail": f"{c.get('kind')} id={c.get('id')}"})
+            elif p == "query_evidence_partial_coverage":
+                if "query_evidence_coverage" not in seen:
+                    seen.add("query_evidence_coverage")
+                    missing.append({"field": "query.evidence.covers",
+                                    "reason": "查询证据声明的 covers 未覆盖全部 results，证据只支撑部分论断",
+                                    "detail": f"{c.get('kind')} id={c.get('id')}"})
     if n_sources >= 2 and not alignments:
         missing.append({"field": "alignments", "reason": "两篇论文未记录任何跨篇对齐判定（same_as/conflict/distinct）"})
     return missing
@@ -850,7 +964,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
                 ann_lines += 1
             for a in graph.get("alignments", []):
                 fh.write(json.dumps({"kind": "alignment", "node_a": a.get("node_a"), "node_b": a.get("node_b"),
-                                     "align_kind": a.get("kind"), "basis": a.get("basis"), "evidence": a.get("evidence")},
+                                     "align_kind": a.get("kind"), "basis": a.get("basis"),
+                                     "merge_rationale": a.get("merge_rationale"), "evidence": a.get("evidence")},
                                     ensure_ascii=False) + "\n")
                 ann_lines += 1
     except Exception:
@@ -926,6 +1041,9 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     result.setdefault("changes", []).append({
         "where": "sources", "message": "每节点/边独立绑定 source_id + paragraph_id（JATS 段落 ID，非 PDF 页码）",
     })
+    result.setdefault("changes", []).append({
+        "where": "alignments", "message": "跨篇 same_as 合并必须携带 merge_rationale + 可核实 quote 证据（v1.1.1）",
+    })
     if status == "partial":
         result.setdefault("uncertainty", []).append("存在结构校验失败项或覆盖率缺口，详见 verification/coverage。")
     if status == "failed":
@@ -947,7 +1065,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    valid = ("extract", "check", "selftest", "demo", "finalize")
+    valid = ("corpus", "extract", "check", "selftest", "demo", "finalize")
     if not args or args[0] not in valid:
         print(__doc__)
         return 0
@@ -958,6 +1076,11 @@ def main(argv=None):
     result = C.load_result()
     t0 = time.time()
 
+    if cmd == "corpus":
+        # 透传给 scripts/build_corpus.py（含参数校验与缺口声明，退出码透传）
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import build_corpus  # noqa: PLC0415
+        return build_corpus.main(args[1:])
     if cmd == "selftest":
         cmd_selftest(skill_root, wk_dir, result)
         return 0

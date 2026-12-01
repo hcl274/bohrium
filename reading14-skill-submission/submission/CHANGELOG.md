@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1（2026-12-01）
+
+修复（真实论文 Attention Is All You Need 端到端测试发现）：
+
+- **quote 逐字匹配对软换行连字符双向容忍**：此前 PDF 原文 `English-\nto-German` 被归一化为 `Englishto-German`，调用方把连字符规范化回 `English-to-German` 会被误判 `bad_quote`。现在 `quote_match` 用两种形态同时匹配 quote 与正文：`hyphen_removed`（原始 `-\n` 形态，兼容旧行为）与 `hyphen_kept`（规范化连字符形态），命中任一形态即通过；其余字符与词边界逐字不变、两种形态对 quote 与语料同构应用，不放松「quote 必须真实存在于原文」的保证。每条证据命中的形态记录在 `verification.json.quote_match_forms`、证据级 check 的 `match_forms` 字段与 result.json `verification.quote_match_forms`（空列表=未找到）。
+- **demo 支持真实论文复现**：新增环境变量 `NANOPUB_DEMO_PDF`（真实 PDF 路径，走完整 extract 链路：文本层三态、页数降级、切段）与可选 `NANOPUB_DEMO_ASSERTIONS`（评审自己的断言文件，与 demo_assertions.json 同构）；未提供断言时如实以 0 断言收尾（`status=failed`），不伪造样例断言。合成样例论文 demo 默认行为不变；README/SKILL.md 增加真实论文运行说明。
+- 版本 1.1.0 → 1.1.1（SKILL.md frontmatter、脚本工具版本、README、示例）。
+- 负例夹具 7/7、20 条 demo 断言回归、demo status=ok、DOCX/PDF 降级链、文本层三态、schema/受控谓词均保持不回归。
+
 ## 1.1.0（2026-12-01）
 
 修复与增强（对应评审反馈与赛题评分维度）：

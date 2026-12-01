@@ -58,8 +58,27 @@ def check_all(out_dir: Path) -> int:
         if key not in result:
             fails.append(f"output_contract 字段 {key} 未回填为顶层 key")
 
-    if not any("manuscript" in (m.get("field") or "") for m in result.get("missing_information", [])):
-        fails.append("missing_information 未记录未填充的合同字段 manuscript")
+    # 1.4.2：回填值必须是真实计算值，而非 null / 合同默认字符串
+    if result.get("bibliography_count") != 4:
+        fails.append(f"bibliography_count 应为合并后条目数 4，实际 {result.get('bibliography_count')}")
+    ms_path = result.get("manuscript")
+    if not isinstance(ms_path, str) or not ms_path or not Path(ms_path).is_file():
+        fails.append(f"manuscript 应为实际存在的稿件路径，实际 {ms_path}")
+    ca = result.get("citation_analysis")
+    if not isinstance(ca, dict):
+        fails.append(f"citation_analysis 应为计算值（计数对象），实际 {ca}")
+    else:
+        if ca.get("uncited_entries") != 0:
+            fails.append(f"citation_analysis.uncited_entries 应为 0，实际 {ca.get('uncited_entries')}")
+        if ca.get("cited_unique_entries") != 4:
+            fails.append(f"citation_analysis.cited_unique_entries 应为 4，实际 {ca.get('cited_unique_entries')}")
+        if ca.get("ledger_csv") != str((out_dir / "ledger.csv")):
+            fails.append(f"citation_analysis.ledger_csv 应为实际 ledger.csv 路径，实际 {ca.get('ledger_csv')}")
+
+    # 已回填真实值的字段不应再进 missing_information
+    for field in ("manuscript", "bibliography_count", "citation_analysis"):
+        if any((m.get("field") or "") == field for m in result.get("missing_information", [])):
+            fails.append(f"missing_information 不应再记录已回填真实值的字段 {field}")
 
     if fails:
         for f in fails:

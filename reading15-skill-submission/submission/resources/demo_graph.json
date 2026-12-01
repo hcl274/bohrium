@@ -22,7 +22,9 @@
     {"id": "e-0007", "source": "n-0007", "target": "n-0010", "relation": "contradicts", "direction": "n-0007 -> n-0010", "conditions": "on metric F1", "source_id": "10.0000/demo2", "paragraph_id": "d2-p2", "quote": "The projection-profile method contradicts the baseline method", "evidence_strength": "direct"}
   ],
   "alignments": [
-    {"node_a": "n-0002", "node_b": "n-0007", "kind": "same_as", "basis": "两篇论文均使用 projection-profile method 这一方法名称", "evidence": ""},
+    {"node_a": "n-0002", "node_b": "n-0007", "kind": "same_as", "basis": "两篇论文均使用 projection-profile method 这一方法名称",
+     "merge_rationale": "两篇论文使用同一方法名称 projection-profile method，指向同一方法实体，故合并（合成夹具）",
+     "evidence": {"quote": "Beta applies the projection-profile method", "source_id": "10.0000/demo2", "paragraph_id": "d2-p1"}},
     {"node_a": "n-0004", "node_b": "n-0009", "kind": "distinct", "basis": "F1 为两篇论文各自实验的指标，实验条件不同，不可合并", "evidence": ""},
     {"node_a": "n-0005", "node_b": "n-0010", "kind": "distinct", "basis": "两篇论文的 baseline method 不是同一实例", "evidence": ""}
   ],

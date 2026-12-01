@@ -31,7 +31,7 @@ from pathlib import Path
 import _common as C
 import _checks as K
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 # ---------------------------------------------------------------------------
 # Input discovery
@@ -197,7 +197,7 @@ def _decide_status(verification: dict, segments: list, missing: list) -> str:
     return "partial"
 
 
-def _collect_missing(segments: list, result: dict, artifacts: list) -> list:
+def _collect_missing(segments: list, result: dict, artifacts: list, out_dir: Path) -> list:
     """必填字段缺失清单：哪些字段为空 + 为什么（材料缺失/未报告/解析失败）。"""
     missing = []
     if not segments:
@@ -210,7 +210,8 @@ def _collect_missing(segments: list, result: dict, artifacts: list) -> list:
         missing.append({"field": "artifacts", "reason": "输出产物（polished.md 等）未生成"})
     else:
         paths = {a.get("path", "") for a in artifacts}
-        for need in ("/app/output/polished.md", "/app/output/changes.csv", "/app/output/before_after.md"):
+        for name in ("polished.md", "changes.csv", "before_after.md"):
+            need = str(out_dir / name)
             if need not in paths:
                 missing.append({"field": need, "reason": "对应输出产物缺失"})
     pr = result.get("primary_result") or {}
@@ -246,6 +247,15 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     changes = C.read_json(wk_dir / "changes.json", {}).get("changes", [])
     verification = C.read_json(wk_dir / "verification.json", {})
     glossary = K.load_glossary(C.input_dir(), skill_root)
+
+    # selftest 结果保留（merge 而非覆盖）：verification.json 里已落盘的 selftest
+    # 合入 result.verification，保证无论 selftest 在 finalize 前后运行都留在最终 result.json。
+    rv = result.get("verification")
+    if not isinstance(rv, dict):
+        rv = {}
+        result["verification"] = rv
+    if rv.get("selftest") is None and isinstance(verification, dict) and verification.get("selftest"):
+        rv["selftest"] = verification["selftest"]
 
     pol_map = {s.get("id"): s.get("polished", "") for s in polished_segs if isinstance(s, dict)}
     polished_text = "\n\n".join(pol_map.get(s["id"], s["text"]) for s in segments)
@@ -326,11 +336,11 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     artifacts = []
     for rel in ("polished.md", "changes.csv", "before_after.md"):
         if (out_dir / rel).exists():
-            artifacts.append({"path": f"/app/output/{rel}", "kind": "output", "description": _ARTIFACT_DESC.get(rel, "")})
+            artifacts.append({"path": str(out_dir / rel), "kind": "output", "description": _ARTIFACT_DESC.get(rel, "")})
     if (out_dir / "bilingual.md").exists():
         desc = ("中英双语对照稿（脚本按段落自动生成的原文/改文并列兜底，正式译文需人工补译）"
                 if bilingual_fallback else "中英双语对照稿（任务要求双语时生成）")
-        artifacts.append({"path": "/app/output/bilingual.md", "kind": "output", "description": desc})
+        artifacts.append({"path": str(out_dir / "bilingual.md"), "kind": "output", "description": desc})
     if bilingual_fallback:
         result.setdefault("uncertainty", []).append(
             "任务要求双语对照：bilingual.md 由脚本按段落自动生成原文/改文并列兜底稿；"
@@ -357,7 +367,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     result["coverage"] = result.get("coverage", {})
     result["changes"] = changes
     # status 自洽：先汇总必填字段缺失，再据此定 status，缺必填不得 ok。
-    missing = _collect_missing(segments, result, artifacts)
+    missing = _collect_missing(segments, result, artifacts, out_dir)
     result["missing_information"] = missing
     status = _decide_status(verification, segments, missing)
     result["status"] = status

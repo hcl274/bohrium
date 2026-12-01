@@ -200,7 +200,11 @@ def _find_sources(in_dir: Path) -> list:
 
 
 def _find_task_spec(case: dict) -> dict:
-    """从 case.json 递归提取任务规格（目标期刊/语言/引用格式/体裁/受众）。"""
+    """从 case.json 递归提取任务规格（目标期刊/语言/引用格式/体裁/受众）。
+
+    genre 与 audience 是两个独立字段：各自保存，绝不互相覆盖
+    （此前合并为一个键会导致 audience 覆盖 genre）。
+    """
     spec = {}
     if isinstance(case, dict):
         for key, value in case.items():
@@ -211,8 +215,10 @@ def _find_task_spec(case: dict) -> dict:
                 spec["language"] = str(value)
             elif k in ("citation_format", "citation_style", "cite_format", "csl", "style") and value:
                 spec["citation_format"] = str(value)
-            elif k in ("genre", "audience", "体裁", "受众") and value:
+            elif k in ("genre", "体裁") and value:
                 spec["genre"] = str(value)
+            elif k in ("audience", "受众") and value:
+                spec["audience"] = str(value)
         for value in case.values():
             sub = _find_task_spec(value)
             for k2, v2 in sub.items():
@@ -403,6 +409,11 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
             task_spec["citation_format"] = match[1].strip()
     task_spec["required_sections"] = _requested_sections(case, task)
     C.write_json(wk_dir / "task_spec.json", task_spec)
+    # 任务规格的每个字段（含 genre/audience 两个独立字段）都写进 result 顶层，
+    # 便于复核者直接核对体裁与受众是否按题面执行。
+    for key in ("target_journal", "language", "citation_format", "genre", "audience"):
+        if str(task_spec.get(key) or "").strip():
+            result[key] = task_spec[key]
     starter_path = wk_dir / "starter_draft.md"
     early_path = C.output_dir() / "starter_draft.md"
     manuscript_path = wk_dir / "manuscript.json"
@@ -866,6 +877,32 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     renumber_citations = _extract_citations(renumbered)
     renumber_ok = renumbered == "[1] 提出规则方法；[2] 采用学习式方法；[2] 报告了准确率。"
 
+    # 任务规格拆分：genre 与 audience 必须各自保存，不得互相覆盖。
+    case_spec = {"target_journal": "NeurIPS", "language": "zh", "citation_format": "numeric",
+                 "genre": "research paper introduction and related work",
+                 "audience": "peer reviewers",
+                 "required_sections": ["研究背景", "相关工作", "研究空白", "贡献"],
+                 "output_contract": {"fields": ["manuscript", "claim_source_map"],
+                                     "required": ["manuscript"]}}
+    split_spec = _find_task_spec(case_spec)
+    spec_split_ok = (split_spec.get("genre") == "research paper introduction and related work"
+                     and split_spec.get("audience") == "peer reviewers")
+
+    # output_contract 回填：声明字段必须携带实际值，而非空模板/null。
+    filled_contract = _fill_output_contract(
+        {"fields": ["manuscript", "claim_source_map", "comparison_matrix"],
+         "required": ["manuscript", "claim_source_map"]},
+        {"manuscript": "正文文本", "claim_source_map": [{"claim": "x", "source_numbers": [1]}],
+         "comparison_matrix": {"rows": [{"id": "m1"}]}})
+    contract_fill_ok = (filled_contract.get("manuscript") == "正文文本"
+                        and filled_contract.get("claim_source_map") == [{"claim": "x", "source_numbers": [1]}]
+                        and filled_contract.get("comparison_matrix") == {"rows": [{"id": "m1"}]}
+                        and filled_contract.get("fields") == ["manuscript", "claim_source_map", "comparison_matrix"])
+    unfilled_contract = _fill_output_contract({"fields": ["manuscript", "claim_source_map"],
+                                               "required": ["manuscript", "claim_source_map"]},
+                                              {"manuscript": "正文文本"})
+    contract_fill_ok = contract_fill_ok and unfilled_contract.get("claim_source_map") is None
+
     expect_bad = ["citation_without_source", "unsourced_claim", "banned_phrase",
                   "gap_without_citation", "contributions_missing_anchor"]
     single_source_advisory = "related_work_comparison_needs_multiple_sources" in bad["warnings"]
@@ -901,6 +938,10 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
         "status_fixture": {"complete_status": complete_status,
                            "missing_meta_status": meta_status,
                            "status_ok": status_ok, "status_downgrade": status_downgrade},
+        "task_spec_fixture": {"genre": split_spec.get("genre"),
+                              "audience": split_spec.get("audience"),
+                              "split_ok": spec_split_ok},
+        "output_contract_fixture": {"filled_ok": contract_fill_ok},
         "selftest_pass": bool(not missed and missing_caught and single_source_advisory and good["fail_count"] == 0
                               and quote_ok and quote_bad
                               and bridge_flagged and bridge_kept
@@ -908,7 +949,8 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                               and _shift_citation_token("2-4", 2) == "2-3"
                               and _shift_citation_token("1, 2-4", 2) == "1-3"
                               and renumber_ok and not any(int(c) > 2 for c in renumber_citations)
-                              and status_ok and status_downgrade),
+                              and status_ok and status_downgrade
+                              and spec_split_ok and contract_fill_ok),
     }, ensure_ascii=False))
 
 
@@ -1155,6 +1197,33 @@ def _add_alignment_check(verification, text, wk_dir, sources_data, citation_form
         verification["fail_count"] += len(basis_failures)
 
 
+def _fill_output_contract(contract, values):
+    """用实际产物值回填 output_contract 的声明字段（与 result 顶层同名字段一致）。
+
+    case.json 的 output_contract 只是模板（fields/required 或 properties 清单），
+    直接原样写回会让复核者看到占位/null 而非真实产物；这里把每个声明字段
+    的实际值（manuscript / claim_source_map / comparison_matrix 等）填进去，
+    并保留原始 fields/required 等元数据键。返回新 dict，不修改输入。
+    """
+    if isinstance(contract, list):
+        contract = {"fields": [str(x) for x in contract if isinstance(x, str)]}
+    if not isinstance(contract, dict):
+        return contract
+    filled = dict(contract)
+    if isinstance(contract.get("fields"), list):
+        names = [str(n) for n in contract["fields"]]
+    else:
+        specs = contract.get("properties", contract)
+        names = [str(k) for k in specs
+                 if isinstance(k, str) and k not in ("fields", "required", "type", "status")]
+    for name in names:
+        if name in values:
+            filled[name] = values[name]
+        else:
+            filled.setdefault(name, None)
+    return filled
+
+
 def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
     text = manuscript.get("text", "")
@@ -1248,6 +1317,10 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     }
     # 引用格式是否驱动正文渲染：author-year/APA 类任务下仍用 [N] 数值引用 → 提示
     task_spec = primary["task_spec"] or {}
+    # genre/audience 独立写入 result 顶层（prep 已写；finalize 兜底补齐，防止 prep 未执行）。
+    for key in ("target_journal", "language", "citation_format", "genre", "audience"):
+        if str(task_spec.get(key) or "").strip():
+            result.setdefault(key, task_spec[key])
     cite_fmt = str(task_spec.get("citation_format", "") or "").lower()
     if cite_fmt and re.search(r"author|apa|harvard|著者|年份|authoryear", cite_fmt):
         if re.search(r"\[\d", text):
@@ -1260,7 +1333,6 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         case = C.read_json(Path(disc["case_json"][0]), {}) or {}
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
-    result["output_contract"] = contract if contract is not None else result.get("output_contract", {})
     values = {
         "manuscript": text, "text": text, "manuscript_path": primary["manuscript_path"],
         "claim_source_map": primary["claims"], "claim_map": primary["claims"],
@@ -1268,6 +1340,12 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         "gap_response_alignment": alignment,
         "comparison_matrix": matrix,
     }
+    # output_contract 的每个声明字段用实际产物值回填（与顶层同名字段一致），
+    # 而不是保留 case.json 里的占位/null 模板。
+    if contract is not None:
+        result["output_contract"] = _fill_output_contract(contract, values)
+    else:
+        result["output_contract"] = result.get("output_contract", {})
     for name, section in primary["sections"].items():
         values[name] = section.partition("\n")[2].strip()
     if isinstance(contract, dict):

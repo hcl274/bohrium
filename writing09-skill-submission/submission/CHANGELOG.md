@@ -1,6 +1,18 @@
 # CHANGELOG
 
-## 2.4.0（当前）
+## 2.4.1（当前）
+
+针对真实论文端到端测试（Attention Is All You Need：notes.md + config.json + train.log + results.csv + attention.pdf）修复抽取与冲突检测缺陷：
+
+- **GPU/硬件抽取补全（原 setup 覆盖 0 → 1）**：`GPU_RE` 扩展 P100/P40/K80/K40/M40/TPU(v1-5)/H200 等型号；笔记/PDF 文本（extract_doc）与日志（extract_log）新增硬件型号 + 数量抽取（8 NVIDIA P100 GPUs → gpu=P100、gpus=8）；配置中 `hardware.*` 路径与 gpu_model/gpus 等键转为 hardware 类事实；GPU 名归一化（NVIDIA P100≡P100），TFLOPS 换算引用行不抽取。N02 回映射随 GPU_RE 扩展同步生效。新增 selftest 正负例（P100 日志/笔记/配置/TPU、N02 捏造 GPU）。
+- **千分位数字解析（原 steps=0 → 100000）**：通用单位规则与规模/划分规则改用 `NUM_RE` 千分位解析 + k/K/M 后缀（100,000 steps → steps=100000；100K 步 → 100000）；数字后紧跟单位量词的「训练 100K 步」不再产生 训练=100 噪声事实；warmup 4000 步独立为 warmup_steps 键，不混入训练步数。
+- **CSV 多行结果表不再洪水化冲突（原 C5–C9 全部消失）**：每行事实绑定行实体作用域（首列模型/方法名归一化，重名加行号），冲突检测按实体分组；同一列内跨行重复的相同取值折叠为一条。结果列是逐行变化的结果，不是同一标量参数的备选取值。
+- **PDF 噪声过滤（原 C1 test=2014 / p_value=0.1 假冲突消失）**：规模规则 ASCII 关键词加双侧词边界（newstest2014/newstest2013 不再拆出 test=2014/2013）；统计显著性正则 p 前加词边界（Pdrop = 0.1 不再当 p 值证据）。
+- **模型变体作用域**：base/big/small/large 上下文给计数事实打变体作用域，冲突检测按变体分组（base 100,000 steps vs big 300,000 steps 是合法差异，不报冲突）；同时保留 general 值对显式阶段的兼容归并规则。
+- **selftest 34 → 46 例**：新增 unsourced_gpu_n02/sourced_gpu_ok 回映射例 + gpu_doc/gpu_log/gpu_config/tpu 硬件、千分位步数、CSV 行实体与同值折叠、Pdrop 与 newstest2014 噪声、dropout 冲突保留 8 例抽取自检。
+- 版本号 2.4.1（SKILL.md frontmatter / methods.py / script_versions）。
+
+## 2.4.0
 
 针对 写作09｜方法与实验章节写作（product-arena-05-64faa4a2）第六轮优化：
 

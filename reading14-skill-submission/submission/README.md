@@ -1,4 +1,4 @@
-# paper-to-nanopublication（v1.1.0）
+# paper-to-nanopublication（v1.1.1）
 
 把科研论文关键结论拆成**可独立判断真假、逐条绑定证据、来源可追溯、可机器读取**的 Nanopublication 结构（三段式：assertions / provenance / publication，对应标准 nanopub 的 assertion/provenance/pubinfo 图）。
 
@@ -46,6 +46,22 @@ python3 scripts/nanopub.py selftest    # 跑负例夹具 + 20 条 demo 断言逐
 python3 scripts/nanopub.py demo        # 用 resources/demo_paper.md + demo_assertions.json 端到端跑一遍
 ```
 
+### 用真实论文复现 demo（可选）
+
+`demo` 默认用合成样例论文跑通整条管线（输出仅为示例）。评审可用真实 PDF 复现真实提取链路：
+
+```bash
+# 只做真实 PDF 的解析/切段/元数据（随后可自行写 work/part_*.json 后 check/finalize）
+NANOPUB_DEMO_PDF=/path/to/your-paper.pdf python3 scripts/nanopub.py demo
+
+# 解析真实 PDF + 用你自己的断言文件（与 demo_assertions.json 同构：assertions + evidence）跑 check/finalize
+NANOPUB_DEMO_PDF=/path/to/your-paper.pdf \
+NANOPUB_DEMO_ASSERTIONS=/path/to/your-assertions.json \
+python3 scripts/nanopub.py demo
+```
+
+不提供断言时，demo 如实以 0 断言收尾（`status=failed`、missing_information 记「未产出任何断言」），不会拿合成样例断言冒充真实论文断言。正式案例请用 `extract → 写 part → check → finalize` 流程。
+
 ## 样例与题集
 
 - `resources/demo_paper.md`：合成样例论文（明确标注合成，非真实论文）。
@@ -55,7 +71,7 @@ python3 scripts/nanopub.py demo        # 用 resources/demo_paper.md + demo_asse
 
 ## 限制与失败处理
 
-- `quote` 必须逐字（允许去换行与连字符，不改写/翻译/拼接），否则判 `bad_quote`。
+- `quote` 必须逐字（允许去换行、以及软换行连字符双向归一：保留 PDF 原始 `-\n` 或规范化回连字符 `English-to-German` 均可，命中形态记录在 `verification.quote_match_forms`；不改写/翻译/拼接），否则判 `bad_quote`。
 - `predicate` 只能在受控词表内，不发明新谓词。
 - 元数据拿不到写 `null`，不编造年份/版本。
 - 扫描件无文本层：写 degradation 且 `status=failed`，不伪造文字；PDF 解析工具全部缺失时如实记 `text_layer=null`（未知），不把工具缺失写成无文本层。

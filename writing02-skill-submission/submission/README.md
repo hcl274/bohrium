@@ -1,6 +1,6 @@
 # academic-language-polish
 
-对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。当前版本 **1.3.0**。
+对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。当前版本 **1.3.1**。
 
 ## 解决什么问题
 
@@ -24,7 +24,7 @@
 ## 输入 / 输出
 
 - 输入：`/input/`（原稿 `.md/.txt/.tex` 或 `case.json` 内嵌正文、术语表、风格约束、`case.json`、`task.md`）
-- 输出：`/app/output/`
+- 输出：`WEEKLY_OUTPUT_DIR`（未设置时默认 `/app/output/`）；`result.json` 的 `artifacts[].path` 一律取实际输出目录，随环境变量一致
   - `polished.md` 改后全文（可继续编辑）
   - `changes.csv` 位置/原文/改文/类型/理由
   - `before_after.md` 原文—改文逐条对照
@@ -39,14 +39,17 @@ python3 scripts/polish.py prepare     # 切段/切句 + 识别保护 span + 多�
 python3 scripts/polish.py verify      # 保护 span + 限定双向 + 否定 + 术语 + 五要素
 python3 scripts/polish.py repair      # 保护/限定/否定被改的句子级回退原文（无法逐句映射才整段回退）
 python3 scripts/polish.py finalize    # 组装 polished.md + changes.csv + before_after.md(+bilingual.md 兜底) + result.json
-python3 scripts/polish.py selftest    # 负路径测试（12 例），结果落盘 result.verification.selftest
+python3 scripts/polish.py selftest    # 负路径测试（12 例），结果落盘 result.verification.selftest；
+                                       # verify/repair/finalize 均 merge 保留，无论 selftest 先后运行都留在最终 result.json
 ```
 
 ## 限制与失败处理
 
 - 数字、单位、引用编号、公式、图表指向逐字不变，动了即 fail 并可由 repair 回退。
+- 引用括号（如 `[13]`）内的数字不重复注册为数字 span，同一内容不会产生重复告警。
 - 限定强度守恒（加强/削弱都查），否定范围保持。
 - `status=locked` 术语缺失会判 fail；术语表冲突以第一条为准并写入 uncertainty。
+- 包内默认术语（`resources/glossary.json`）仅在原文/改文中实际命中时进入 `term_table`（并标 `default=true`），0 命中不混入结果。
 - 原稿缺失：写 degradation 且 `status=failed`；`task.md`/`README` 不会被当作原稿。
 - 目标文体未明确：默认中性学术语域并写入 uncertainty；中英日混排：日文原样保留并写 degradation。
 - `case.json` 无 case_id：回退输入目录名（`input:<目录名>`）。

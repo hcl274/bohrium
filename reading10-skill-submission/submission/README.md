@@ -13,7 +13,7 @@
 
 ## 方法
 
-单脚本多子命令（`extract / show / check / query / finalize / selftest`）+ 分批写 JSON 草稿 + 先 finalize 再补。机械核验六项：C1 quote 逐字、C2 锚点（页/段/图表）、C3 六字段、C4 知识点去重、C5 数值保真（位数颠倒检测）、C6 出处归属（他引不冒充本文发现）。`status` 由覆盖率规则自动判定（核心覆盖≥0.75、已笔记≥`min(3, 章节数)`、通过引文≥2），且 `output_contract` 合规门禁不通过时 `ok` 自动降级 `partial`。unknown 三分类严格分开。章节识别支持「编号+标题」层级（`level`），疑似自定义标题会写入 `extraction_index.json.heading_uncertainty` 供人工复核；双栏 PDF 做保守的阅读顺序纠正（`meta.two_column_pages` 记录纠正页数）。
+单脚本多子命令（`extract / show / check / query / finalize / selftest`）+ 分批写 JSON 草稿 + 先 finalize 再补。机械核验六项：C1 quote 逐字、C2 锚点（页/段/图表）、C3 六字段、C4 知识点去重、C5 数值保真（文档级数值集按数值匹配，位数颠倒检测）、C6 出处归属（他引不冒充本文发现）。`status` 由覆盖率规则自动判定（核心覆盖≥0.75、已笔记≥`min(3, 章节数)`、通过引文≥2），且 `output_contract` 合规门禁不通过时 `ok` 自动降级 `partial`。unknown 三分类严格分开。章节识别支持「编号+标题」层级（`level`）；真实标题须大写/编号形态，小写断行残句只进 `heading_uncertainty`（带 `reason`）供人工复核，不误切章节；双栏 PDF 做保守的阅读顺序纠正（`meta.two_column_pages` 记录纠正页数）。`document.title` 自动取首页最大字号/居中标题形态行（版权许可行不参与）。pdftotext 回退路径用空行 + 左缘缩进信号切段，保持段落级锚点粒度。
 
 ## 创新点与边界
 

@@ -1,7 +1,7 @@
 ---
 name: paper-to-nanopublication
 description: 把科研论文关键结论拆成可独立判断真假的断言（subject/predicate/object/conditions），逐条绑定最小充分证据片段（逐字 quote + 页码/段落定位）与来源元数据，输出三段式可机器读取结构（assertions/provenance/publication）。当任务涉及 Nanopublication、断言拆解、证据绑定、来源追溯、知识单元、结构化导出时使用。触发词：Nanopublication、断言、知识单元、证据绑定、来源元数据、nanopub、assertion。
-version: 1.1.0
+version: 1.1.1
 license: MIT
 ---
 
@@ -49,7 +49,7 @@ license: MIT
 2. **id 唯一 + 去重**：断言/证据 `id` 重复记 `duplicate_id`；`subject+predicate+object` 相同的断言按 `dedup_rules.md` 分组（`dedup_check`）。
 3. **受控词表**：`predicate` 必须 ∈ `predicates.json`，否则 `unmapped_predicate`；`confidence` ∈ high/medium/low，`confidence_basis` ∈ direct_evidence/indirect_inference。
 4. **置信度自洽**：`indirect_inference` 不得标 `high`，违反记 `confidence_basis_inconsistent`。
-5. **证据可解析 + 逐字**：`evidence_ids` 必须解析到 `evidence[].id`；每条 `quote` 归一化后必须在抽取正文中逐字出现（否则 `bad_quote`）；`locator.page` ∈ [1, max_page] 且 `paragraph` 非空。
+5. **证据可解析 + 逐字**：`evidence_ids` 必须解析到 `evidence[].id`；每条 `quote` 必须在抽取正文中逐字出现（否则 `bad_quote`）；`locator.page` ∈ [1, max_page] 且 `paragraph` 非空。软换行连字符双向容忍：quote 保留 PDF 原始 `-\n`（命中 `hyphen_removed` 形态）与调用方规范化连字符（`Englishto-German` → `English-to-German`，命中 `hyphen_kept` 形态）均可通过；命中形态记录在 `verification.json` 与 result.json `verification.quote_match_forms`（`hyphen_removed`/`hyphen_kept`，空列表=未找到）。两种形态之外不放过任何增删改写/拼接。
 6. **quote 充分性（warning，不判 fail）**：quote 长度 8–400；quote 未覆盖 subject/object 关键 token 时记 `quote_may_not_support`。
 7. **覆盖率 + status 由字段值算**：覆盖 6 项（断言存在 / subject+predicate+object 齐全 / 每条有证据 / 引文逐字 / provenance 存在 / publication 存在）；status 由 `assertion_count + fail_count + 覆盖率 + missing_information` 共同决定。
 8. **样例回归（selftest/demo）**：`resources/demo_assertions.json` 的 20 条断言必须全部通过校验，且每条 quote 必须逐字出现在 demo 论文的对应段落、`locator.section` 与段落实际所在章节一致（防伪造样例）。
@@ -97,6 +97,11 @@ python3 /skills/weekly-skill/scripts/nanopub.py finalize
 python3 /skills/weekly-skill/scripts/nanopub.py selftest
 # 端到端样例（合成论文 demo_paper.md + 20 条样例断言；输出仅为示例，非正式案例结果）
 python3 /skills/weekly-skill/scripts/nanopub.py demo
+
+# 用真实论文复现 demo（评审可换自己的 PDF；断言文件与 demo_assertions.json 同构）
+NANOPUB_DEMO_PDF=/path/to/real-paper.pdf python3 /skills/weekly-skill/scripts/nanopub.py demo
+NANOPUB_DEMO_PDF=/path/to/real-paper.pdf NANOPUB_DEMO_ASSERTIONS=/path/to/assertions.json \
+  python3 /skills/weekly-skill/scripts/nanopub.py demo
 ```
 
 ## 样例与题集（生态复用）

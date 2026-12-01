@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1（2026-12-01）
+
+修复（来自真实论文端到端测试）：
+
+- `_find_task_spec` 不再把 `genre` 与 `audience` 合并成一个键：此前 audience 会覆盖 genre（task_spec 中 genre 显示为 "peer reviewers"），现分别存为 `task_spec.genre` 与 `task_spec.audience`，并同时写入 `result.json` 顶层 `genre` / `audience` 字段。
+- `result.json` 的 `output_contract` 不再只保留 case.json 的占位/null 模板：新增 `_fill_output_contract`，finalize 时把声明字段（如 `manuscript` / `claim_source_map` / `comparison_matrix`）用实际产物值回填，与顶层同名字段一致。
+- selftest 新增 `task_spec_fixture`（genre/audience 拆分）与 `output_contract_fixture`（回填实际值）两个夹具。
+
 ## 1.3.0（2026-12-01）
 
 新增：

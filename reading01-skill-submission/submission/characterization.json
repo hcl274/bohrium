@@ -1,16 +1,16 @@
 {
   "skill": "scientific-pdf-evidence-extractor",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "purpose": "方法边界与失效模式的机器可读特征记录：覆盖范围、已验证的正例/负例、已知降级与证据工件。用于评审复核，不包含平台正式案例、答案或得分。",
   "envelope": [
     {
       "axis": "pages",
-      "covered": "2 页合成双栏样张（benchmark）、2 页合成双栏样张（selftest）；开发期另验证过多页论文的块切分",
+      "covered": "2 页合成双栏样张（benchmark）、2 页合成双栏样张（selftest）、真实论文 attention.pdf（arXiv:1706.03762v7，15 页单栏 + 首页旋转侧轨，端到端回归）",
       "outside": "未验证：超长文档（>100 页）与竖排（东亚竖排）版面"
     },
     {
       "axis": "layout",
-      "covered": "单栏、双栏（gutter 投影法）、跨栏标题/摘要/通栏表格、栏内表格、居中作者/日期元数据、跨栏续表（2a/2b 与 continued/续 题注分组）",
+      "covered": "单栏、双栏（gutter 投影法）、跨栏标题/摘要/通栏表格、栏内表格、居中作者/日期元数据、跨栏续表（2a/2b 与 continued/续 题注分组）、arXiv 旋转元数据侧轨（side_rail 分离）",
       "outside": "三栏以上只按单一 gutter 处理；正文绕图、边注与水印未做专门过滤；复杂嵌套表头、图片型表格需渲染复核"
     },
     {
@@ -20,8 +20,13 @@
     },
     {
       "axis": "formula",
-      "covered": "独立公式编号配对、上下标与希腊字母按 Unicode 原样保留、跨块片段保留 raw_text/components",
-      "outside": "不做 LaTeX 重建与数学语义；bbox 后端拍平上下标定位（保留字符，不保留角标位次）"
+      "covered": "独立公式编号配对、上下标与希腊字母按 Unicode 原样保留、跨块片段保留 raw_text/components、同一视觉基线的拆散公式片段合并检出；整行正文句不再误判为公式",
+      "outside": "不做 LaTeX 重建与数学语义；bbox 后端拍平上下标定位（保留字符，不保留角标位次）；渲染中未打印编号的公式（如 v7 版位置编码公式）按无编号公式记录，不编造编号"
+    },
+    {
+      "axis": "table",
+      "covered": "最完整行模板 + 最近列心分配的网格重建（上限 24 列）：真实论文 Table 1/2/3/4（含 13 列 Model Variations 表）与合成 2 列数值表均重建为等长行列网格；宽标签单元格整格保留并标注 span",
+      "outside": "模板行本身读起来像正文时退回词心聚类；跨行/跨列合并的复杂表头需渲染复核（spans 为几何推断，confidence 相应下调）"
     }
   ],
   "failure_modes": [
@@ -54,6 +59,16 @@
       "mode": "题注与表格同页但通栏表格左对齐题注",
       "impact": "按“对侧单元格是否为长句正文”判定是否限缩网格区域，避免通栏表被按栏切碎",
       "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox（opposite-side prose 检查）"
+    },
+    {
+      "mode": "首页带 arXiv 旋转元数据侧轨",
+      "impact": "窄条状边缘块标记为 side_rail 页边内容（extracted_chrome.md），不再被投影法当成第二栏；标题/作者/摘要顺序与覆盖恢复",
+      "evidence_artifact": "scripts/parse_pdf.py::_mark_side_rails"
+    },
+    {
+      "mode": "页底章节标题 / [n] 引用续行被误判为脚注",
+      "impact": "先语义分类后标记页边：heading/ref/caption/formula 结构上排除出脚注；[n] 后接逗号/句号视为正文续行",
+      "evidence_artifact": "scripts/parse_pdf.py::mark_chrome + _is_footnote_marker_start"
     }
   ],
   "deviations_from_paper": [
@@ -80,6 +95,14 @@
       "reference_value": 2,
       "score": 1.0,
       "note": "样张内两张 2 列数值表均重建为等长行列网格。"
+    },
+    {
+      "target": "real_paper_attention_v7",
+      "metric": "e2e_status",
+      "actual_value": "status=ok, case_status=complete, coverage 14/14",
+      "reference_value": "标题/8 作者/完整摘要/23+1 章节/4 表网格（含 13 列 Table 3）/7 公式（3 条带编号，无编号的 PE 公式如实不编号）/40 参考文献",
+      "score": 1.0,
+      "note": "本地对 attention.pdf（arXiv:1706.03762v7）的端到端复跑结果；v7 渲染未打印公式 (4)(5) 编号，按无编号公式记录。数字为本地复现测量，不是平台正式成绩。"
     }
   ],
   "evidence_artifacts": [

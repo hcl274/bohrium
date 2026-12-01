@@ -39,7 +39,7 @@
   - `logs/build.log`、`logs/main.log` 真实编译日志（脱离 `/app/work` 仍可复核）
   - 编译成功附 PDF 预览 + `preview/*.png` 渲染页
   - `changes.diff` + `change_log.json` 真实修改记录
-  - `result.json` 结构化结果（`output_contract` 字段回填实际值 + `case_id` 原类型保留 + `evidence`/`sources` + `missing_information` + `contract_validation` + `visual_check` + `citation_audit`）
+  - `result.json` 结构化结果（`output_contract` 各键回填**实际产物值**（主稿/PDF/编译状态/构建日志/预览页/结果文件路径，不复刻输入 null 模板）+ `case_id` 原类型保留 + `evidence`/`sources` + `missing_information`（确实未回填的键+原因）+ `contract_validation` + `visual_check` + `citation_audit`）
 
 ## 调用步骤
 
@@ -83,6 +83,7 @@ python3 "$SKILL_DIR/scripts/latex.py" selftest   # 负例
 - `preview` 渲染页面不代表已目检：`visual_check.inspected` 保持 false 直到回填 findings。
 - `SOURCE_DATE_EPOCH` 只去除时间戳，不等于已证明字节可复现；同源码树连续构建的 `byte_identical` 是弱证据，跨环境复现需重建后比对哈希。
 - `status` 由「契约必填字段是否非空 + 编译/lint + 源码/PDF 新鲜度」共同决定；空字段写入 `missing_information` 并降级 `partial`，不静默丢弃。自动播种的 `noted` 台账只提示，不单独降级；Agent 明确 `pending_human` 或 `done` 但缺真实 evidence 仍不会得到 ok。
+- 模板必填项（关键词/摘要等）仅当 `case.json`（`optional_fields` 等）或 `task.md` **显式声明不要求**时豁免（记入 `verification.waived_required_fields`）；无声明则契约仍要求，如实失败（如 arXiv v1 无关键词 → `missing_required=keywords`、status=partial），不推测豁免。
 - 每次新 build 先撤销上一轮输出 PDF；失败、无引擎或编译后源码变化均不会留下可冒充当前源码的旧预览。
 
 ## 示例

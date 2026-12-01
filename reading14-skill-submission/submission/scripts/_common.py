@@ -322,5 +322,60 @@ def normalize_quote(text: str) -> str:
     return t.strip()
 
 
+def normalize_quote_hyphen_kept(text: str) -> str:
+    """Like normalize_quote, but a hyphen before a line/word break is JOINED as a
+    kept hyphen instead of being dropped: "English-\nto-German" -> "English-to-German".
+
+    This is the form a caller produces when they normalise the raw PDF soft
+    line-break hyphenation ("Englishto-German" extraction) back to the true
+    hyphenated word ("English-to-German").
+    """
+    import unicodedata
+    t = unicodedata.normalize("NFKC", text or "")
+    t = t.replace("\u2018", "'").replace("\u2019", "'")
+    t = t.replace("\u201c", '"').replace("\u201d", '"')
+    t = t.replace("\u2013", "-").replace("\u2014", "-")
+    t = re.sub(r"-\s+", "-", t)
+    t = re.sub(r"\s+", " ", t)
+    return t.strip()
+
+
 def normalize_quote_corpus(text: str) -> str:
     return normalize_quote(text)
+
+
+def quote_match(quote: str, corpus: str):
+    """Verbatim membership check tolerant of soft line-break hyphenation in BOTH
+    directions, recording which normalization form matched.
+
+    Two modes are applied to BOTH the quote and the corpus:
+      * "hyphen_removed": a hyphen before a line/word break is treated as a
+        line-break artifact and dropped  ("English-\nto-German" -> "Englishto-German").
+        This is the raw PDF form: a quote that keeps the original "-\n" matches here.
+      * "hyphen_kept": the same break is joined as a kept hyphen
+        ("English-\nto-German" -> "English-to-German"). A caller-normalised quote
+        ("English-to-German") matches here.
+
+    The quote must occur verbatim in the corpus under at least one mode. Both
+    modes keep every other character and word boundary intact and are applied
+    identically to quote and corpus, so the "quote really exists in the source"
+    guarantee is unchanged: nothing may be added, removed, rewritten or
+    paraphrased beyond this hyphen-join ambiguity.
+
+    Returns (matched: bool, forms: list[str]) where forms is the subset of
+    {"hyphen_removed", "hyphen_kept"} under which the quote matched (empty when
+    it did not match).
+    """
+    forms = []
+    matched = False
+    q_removed = normalize_quote(quote)
+    c_removed = normalize_quote(corpus)
+    if q_removed and q_removed in c_removed:
+        matched = True
+        forms.append("hyphen_removed")
+    q_kept = normalize_quote_hyphen_kept(quote)
+    c_kept = normalize_quote_hyphen_kept(corpus)
+    if q_kept and q_kept in c_kept:
+        matched = True
+        forms.append("hyphen_kept")
+    return matched, forms

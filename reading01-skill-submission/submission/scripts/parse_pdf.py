@@ -482,6 +482,54 @@ def _norm_chrome(s: str) -> str:
     return C.normalize_quote(s).strip()
 
 
+def _mark_side_rails(blocks: list, page_dims: dict) -> int:
+    """Mark a narrow vertical margin strip (e.g. arXiv's rotated side rail) as
+    chrome so it cannot masquerade as a second column on an otherwise
+    single-column first page.
+
+    The rail is a set of narrow blocks (span <= 40pt) sitting flush against the
+    left or right paper edge, spanning a substantial vertical extent, with a
+    clear horizontal gap (>= 30pt) to the main text.  Only such a strip is
+    marked; ordinary narrow blocks (headings, equation numbers) never qualify
+    because they neither hug the paper edge nor form a tall vertical stack.
+    """
+    marks = 0
+    for page in sorted({b["page"] for b in blocks}):
+        w, _h = page_dims.get(page, (0, 0))
+        if w <= 0:
+            continue
+        page_blocks = [b for b in blocks if b["page"] == page]
+        for side in ("left", "right"):
+            if side == "left":
+                strip = [b for b in page_blocks
+                         if b.get("type") == "text" and not b.get("chrome")
+                         and b["x1"] <= w * 0.08 and (b["x1"] - b["x0"]) <= 40]
+            else:
+                strip = [b for b in page_blocks
+                         if b.get("type") == "text" and not b.get("chrome")
+                         and b["x0"] >= w * 0.92 and (b["x1"] - b["x0"]) <= 40]
+            if len(strip) < 2:
+                continue
+            y0 = min(b["y0"] for b in strip)
+            y1 = max(b["y1"] for b in strip)
+            if y1 - y0 < 60:  # must be a tall strip, not a single stray label
+                continue
+            others = [b for b in page_blocks if b not in strip
+                      and b.get("type") in ("text", "figure") and b["x1"] > b["x0"]]
+            if len(others) < 3:
+                continue
+            if side == "left":
+                gap = min(b["x0"] for b in others) - max(b["x1"] for b in strip)
+            else:
+                gap = min(b["x0"] for b in strip) - max(b["x1"] for b in others)
+            if gap < 30:
+                continue
+            for b in strip:
+                b["chrome"] = "side_rail"
+                marks += 1
+    return marks
+
+
 def mark_chrome(blocks: list, page_dims: dict) -> dict:
     """Mark recurring top/bottom matter as header/footer/page_number/footnote.
 
@@ -489,12 +537,17 @@ def mark_chrome(blocks: list, page_dims: dict) -> dict:
     (>=2 pages) in the top/bottom margin band is header/footer; a lone short
     digit/roman numeral in the bottom band is a page number; short blocks in the
     lower band that start with a footnote marker are footnotes.
+
+    Runs after semantic classification, so section headings (type heading) and
+    reference entries (type ref) are structurally excluded from the footnote
+    test — a numbered heading at the bottom of a page is a heading, never a
+    footnote.
     """
     pages = sorted({b["page"] for b in blocks})
     top, bottom = {}, {}
     for idx, b in enumerate(blocks):
         w, h = page_dims.get(b["page"], (0, 0))
-        if h <= 0:
+        if h <= 0 or b.get("chrome"):
             continue
         t = _norm_chrome(b["text"])
         if not t or b["type"] not in ("text", "heading", "caption", "formula", "ref"):
@@ -521,16 +574,16 @@ def mark_chrome(blocks: list, page_dims: dict) -> dict:
         if re.fullmatch(r"[0-9]{1,4}|[ivxlcdmIVXLCDM]{1,6}", b["text"].strip()):
             kinds[idx] = "page_number"
 
-    # footnotes: lower band (above the footer band), short, footnote marker
-    fn_marker = re.compile(r"^(\*{1,3}|†|‡|¶|§|\[[0-9]+\]|[0-9]{1,2}[\)\.\s])")
+    # footnotes: lower band, short, footnote marker.  Blocks already classified
+    # as headings/references/captions/formulas cannot be footnotes.
     for idx, b in enumerate(blocks):
         if idx in kinds:
             continue
         w, h = page_dims.get(b["page"], (0, 0))
-        if h <= 0 or b["type"] != "text":
+        if h <= 0 or b["type"] != "text" or b.get("chrome"):
             continue
         t = b["text"].strip()
-        if b["y0"] >= h * 0.80 and len(t) < 400 and fn_marker.match(t):
+        if b["y0"] >= h * 0.80 and len(t) < 400 and _is_footnote_marker_start(t):
             kinds[idx] = "footnote"
 
     # A wrapped footnote continuation normally has no second marker.  Attach
@@ -541,6 +594,8 @@ def mark_chrome(blocks: list, page_dims: dict) -> dict:
         current = blocks[idx]
         for j, candidate in enumerate(blocks):
             if j in kinds or candidate["page"] != current["page"] or candidate["type"] != "text":
+                continue
+            if candidate.get("chrome"):
                 continue
             _, h = page_dims.get(candidate["page"], (0, 0))
             if h <= 0 or candidate["y0"] < h * 0.80 or candidate["y0"] >= h * 0.98:
@@ -558,6 +613,27 @@ def mark_chrome(blocks: list, page_dims: dict) -> dict:
         blocks[idx]["chrome"] = kind
         counts[kind] = counts.get(kind, 0) + 1
     return counts
+
+
+def _is_footnote_marker_start(text: str) -> bool:
+    """True when a block starts like a footnote, not like body text.
+
+    ``[n]`` markers followed directly by a comma/period/semicolon are citation
+    continuations of a body sentence ("[10], consuming ..." / "[37]. We used
+    ..."), not footnote markers.
+    """
+    t = text.strip()
+    if re.match(r"^(\*{1,3}|∗|†|‡|¶|§)\s", t):
+        return True
+    if re.match(r"^[0-9]{1,2}[\)\.\s]", t):
+        return True
+    m = re.match(r"^\[[0-9]+\]", t)
+    if m:
+        rest = t[m.end():]
+        if rest[:1] in (",", ".", ";"):
+            return False
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -770,10 +846,29 @@ def _is_caption_text(text: str) -> bool:
 
 _FORMULA_HINT_RE = re.compile(r"[=<>≤≥±×÷∫∑∏√∞∂∇≈≠]|\\[a-zA-Z]+")
 
+_MATH_CALL_RE = re.compile(
+    r"(?:\b(?:sin|cos|tan|log|ln|exp|sqrt|max|min|softmax|concat|argmax|argmin|"
+    r"sigmoid|sum|prod|det|floor|ceil)\s*\(|"
+    r"[A-Za-z][A-Za-z0-9]{2,}\()",
+    re.IGNORECASE,
+)
 
-def _looks_like_formula(text: str) -> bool:
-    """Heuristic: a display equation, not a sentence that merely mentions one."""
-    t = text.strip()
+_RARE_MATH_CHARS = set("√∑∏∫∂∇≈≠≤≥∞∈±")
+
+_PROSE_OPENERS_RE = re.compile(r"^(?:Where|We|Due|In|This|These|The|For|Since|To|It|They|As|A)\b")
+
+
+def _looks_like_formula(text: str, centered: bool | None = None) -> bool:
+    """Heuristic: a display equation, not a sentence that merely mentions one.
+
+    A numbered equation is accepted on the strength of its number.  Otherwise
+    the line must be short, centred with visible margins on both sides, contain
+    an assignment/relation symbol and a math call (sin(, max(, ...) or a rare
+    math glyph — the signals that separate "PE(pos,2i) = sin(...)" from
+    "We used ... β1 = 0.9, β2 = 0.98 ..." and "d_k = d_v = d_model/h = 64. Due
+    to ..." (full-width prose lines).
+    """
+    t = (text or "").strip()
     if not t or len(t) > 160:
         return False
     strong = re.findall(r"[=<>≤≥±×÷∫∑∏√∞∂∇≈≠∈∀∃⊥⊢→⇒]|\\[a-zA-Z]+", t)
@@ -782,13 +877,132 @@ def _looks_like_formula(text: str) -> bool:
     # An equation number at the end is the strongest signal of a display formula.
     if re.search(r"[\(\[]\d+[a-z]?[\)\]]\s*$", t):
         return True
-    # Otherwise require multiple operators and no sentence-ending punctuation.
+    # Sentence-ending punctuation or a prose opener rules it out.
     if re.search(r"[.。;]\s*$", t):
         return False
-    return len(strong) >= 2
+    if _PROSE_OPENERS_RE.match(t):
+        return False
+    # Display equations are short; ordinary sentences run longer than this.
+    if len(t.split()) > 18:
+        return False
+    has_call = bool(_MATH_CALL_RE.search(t))
+    has_rare = any(s in _RARE_MATH_CHARS for s in strong)
+    if not (has_call or has_rare):
+        return False
+    # Geometry: a display equation is centred with visible margins on both
+    # sides; a full-width sentence touches the column edges (margins ~ 0).
+    if centered is not None and not centered:
+        return False
+    return True
+
+
+_REF_END_APPENDIX_RE = re.compile(r"^[A-H]\s+[A-Z][a-zA-Z]*(?:\s+[A-Z][a-zA-Z]*){0,8}$")
+
+
+def _ends_refs_heading(text: str, x0: float | None, base_x0: float | None) -> bool:
+    """A short flush-left capitalized line inside the reference section that is
+    not itself a reference is an appendix-style heading ("Attention
+    Visualizations").  Reference entries start with a marker, continuation
+    lines start deeper or with a venue word ("In:", "Proceedings", ...)."""
+    if not text or not text[0].isupper():
+        return False
+    if len(text) > 50:
+        return False
+    if re.search(r"[.!?。！？]$", text):
+        return False
+    if _REF_MARKER_RE.match(text):
+        return False
+    if _REF_START_SKIP_RE.match(text):
+        return False
+    if re.search(r"\d", text):
+        return False
+    if x0 is not None and base_x0 is not None and x0 > base_x0 + 6:
+        return False
+    return True
+
+
+def _is_figure_label_line(text: str) -> bool:
+    """Short digit/hyphen-bearing token line inside an appendix figure, e.g.
+    "Input-Input Layer5".  Not a reference entry, not a heading."""
+    if not text or len(text) > 30:
+        return False
+    if re.search(r"[.!?。！？]$", text):
+        return False
+    if _REF_MARKER_RE.match(text):
+        return False
+    return bool(re.search(r"\d|[-\u2013\u2014]", text))
+
+
+def _merge_formula_fragments(blocks: list) -> None:
+    """Join same-baseline narrow fragments of a display equation.
+
+    Poppler emits an equation whose words sit on slightly different baselines
+    (script sizes) as several narrow blocks ("P E", "(pos,2i)", "= sin(...)").
+    Each math-hinting narrow block absorbs horizontally adjacent narrow blocks
+    on the same visual line into ``formula_group``/``group_text`` so the whole
+    line can be classified as one formula.  Members keep type text and are
+    skipped by later classification; the parent carries the merged text.
+    """
+    pages = sorted({b["page"] for b in blocks})
+    for page in pages:
+        page_blocks = [b for b in blocks if b["page"] == page and not b.get("chrome")]
+        text_blocks = [b for b in page_blocks if b["type"] == "text"
+                       and b["x1"] > b["x0"]]
+        if len(text_blocks) < 2:
+            continue
+        text_width = max(b["x1"] for b in text_blocks) - min(b["x0"] for b in text_blocks)
+        if text_width <= 0:
+            continue
+        # Grow from every narrow math-hinting block; members must stay narrow
+        # (a full-width body line is never a fragment) and the whole group must
+        # remain well below the page text width (never bridges two columns).
+        for hint in text_blocks:
+            if hint.get("formula_group_parent"):
+                continue
+            if not _FORMULA_HINT_RE.search(hint["text"]):
+                continue
+            if (hint["x1"] - hint["x0"]) > 0.7 * text_width:
+                continue
+            group = [hint]
+            while True:
+                gx0 = min(b["x0"] for b in group) - 30.0
+                gx1 = max(b["x1"] for b in group) + 30.0
+                gy0 = min(b["y0"] for b in group)
+                gy1 = max(b["y1"] for b in group)
+                total_len = sum(len(b["text"]) for b in group)
+                added = False
+                for cand in text_blocks:
+                    if cand in group or cand.get("formula_group_parent"):
+                        continue
+                    if (cand["x1"] - cand["x0"]) > 0.45 * text_width:
+                        continue
+                    overlap_x = min(gx1, cand["x1"]) - max(gx0, cand["x0"])
+                    if overlap_x <= 0:
+                        continue
+                    min_h = min(cand["y1"] - cand["y0"], gy1 - gy0)
+                    overlap_y = min(gy1, cand["y1"]) - max(gy0, cand["y0"])
+                    if min_h <= 0 or overlap_y < 0.35 * min_h:
+                        continue
+                    if total_len + len(cand["text"]) > 160:
+                        continue
+                    if (max(gx1, cand["x1"]) - min(gx0, cand["x0"])) > 0.75 * text_width:
+                        continue
+                    group.append(cand)
+                    added = True
+                if not added:
+                    break
+            if len(group) < 2:
+                continue
+            merged = " ".join(b["text"] for b in sorted(group, key=lambda b: (b["x0"], b["y0"])))
+            hint["formula_group"] = [b["id"] for b in group]
+            hint["group_text"] = merged
+            for b in group:
+                if b is not hint:
+                    b["formula_group_parent"] = hint["id"]
 
 
 def classify_blocks(blocks: list) -> list:
+    _merge_formula_fragments(blocks)
     # Pair standalone equation numbers with a mathematical block on the same
     # visual baseline before ordinary sentence classification.  A single '=' is
     # sufficient here because the independent equation number is strong proof.
@@ -799,7 +1013,7 @@ def classify_blocks(blocks: list) -> list:
         for b in blocks:
             if b is number_block or b.get("chrome") or b["page"] != number_block["page"]:
                 continue
-            if not _FORMULA_HINT_RE.search(b["text"]) or b["x1"] > number_block["x0"]:
+            if b.get("formula_group_parent") or not _FORMULA_HINT_RE.search(b["text"]) or b["x1"] > number_block["x0"]:
                 continue
             dy = abs((b["y0"] + b["y1"]) - (number_block["y0"] + number_block["y1"])) / 2
             if dy <= 10:
@@ -812,7 +1026,17 @@ def classify_blocks(blocks: list) -> list:
             number_block["type"] = "formula_number"
             number_block["formula_block"] = formula["id"]
 
+    # Column extents per page for the centred-equation geometry check.
+    text_extent = {}
+    for b in blocks:
+        if b.get("type") == "text" and not b.get("chrome") and b["x1"] > b["x0"]:
+            left, right = text_extent.get(b["page"], (None, None))
+            text_extent[b["page"]] = (
+                b["x0"] if left is None else min(left, b["x0"]),
+                b["x1"] if right is None else max(right, b["x1"]))
+
     in_refs = False
+    refs_base_x0 = None
     for b in blocks:
         text = b["text"].strip()
         chrome = b.get("chrome")
@@ -828,23 +1052,52 @@ def classify_blocks(blocks: list) -> list:
         elif _is_caption_text(text):
             t = "caption"
         elif in_refs:
-            # A later heading (Appendix, Acknowledgment) ends the reference
-            # section.  Do not treat a numbered sentence inside a reference
-            # ("23. Data can be found at ...") as a heading.
-            if (_is_heading_text(text) and len(text) <= 80
-                    and len(text.split()) <= 12
-                    and not re.search(r"[.!?。！？]$", text)
-                    and not _REF_MARKER_RE.match(text)):
+            # A later heading (Appendix, Acknowledgment, "A Attention
+            # Visualizations") ends the reference section.  Do not treat a
+            # numbered sentence inside a reference ("23. Data can be found at
+            # ...") as a heading; short figure-label tokens inside an appendix
+            # figure are text, not reference entries.
+            ends_refs = ((_is_heading_text(text) and len(text) <= 80
+                          and len(text.split()) <= 12
+                          and not re.search(r"[.!?。！？]$", text)
+                          and not _REF_MARKER_RE.match(text))
+                         or bool(_REF_END_APPENDIX_RE.match(text))
+                         or _ends_refs_heading(text, b.get("x0"), refs_base_x0))
+            if ends_refs:
                 t = "heading"
                 in_refs = False
+            elif _is_figure_label_line(text):
+                t = "text"
             else:
                 t = "ref"
+                if _REF_MARKER_RE.match(text) or (text and text[0].isupper()
+                                                  and not _REF_START_SKIP_RE.match(text)):
+                    refs_base_x0 = b["x0"] if refs_base_x0 is None else min(refs_base_x0, b["x0"])
         elif (_is_heading_text(text) and len(text) <= 80
               and not _AFFIL_KEYWORDS.search(text)
               and not (";" in text and len(text.split()) > 8)):
             t = "heading"
-        if t == "text" and _looks_like_formula(text):
-            t = "formula"
+        if t == "text" and b.get("formula_group_parent"):
+            t = "text"  # fragment of a merged formula: classified with its parent
+        elif t == "text" and not b.get("formula_group"):
+            left, right = text_extent.get(b["page"], (None, None))
+            if left is not None and right is not None and right > left:
+                centered = (b["x0"] - left >= 10.0) and (right - b["x1"] >= 10.0)
+            else:
+                centered = None
+            if _looks_like_formula(text, centered):
+                t = "formula"
+        elif t == "text" and b.get("formula_group"):
+            merged = b.get("group_text", text)
+            left, right = text_extent.get(b["page"], (None, None))
+            if left is not None and right is not None and right > left:
+                gx0 = min((other["x0"] for other in blocks if other.get("id") in b["formula_group"] or other is b), default=b["x0"])
+                gx1 = max((other["x1"] for other in blocks if other.get("id") in b["formula_group"] or other is b), default=b["x1"])
+                centered = (gx0 - left >= 10.0) and (right - gx1 >= 10.0)
+            else:
+                centered = None
+            if _looks_like_formula(merged, centered):
+                t = "formula"
         b["type"] = t
 
     # Join only obviously unfinished caption lines.  Completed captions ending
@@ -1029,16 +1282,92 @@ def _valid_grid(grid: list, ncols: int) -> bool:
 def _grid_from_run(run: list, split_gap: float):
     """Reconstruct an equal-length row/column grid from a vertical run of rows.
 
-    `run` is a list of (y_centre, words, cells) triples. The modal cell count
-    across the run is the column count; word x-centres are then clustered into
-    that many columns so rows with missing cells still land in the right column.
+    `run` is a list of (y_centre, words, cells) triples. The most complete
+    physical row (max cell count, capped at 24) defines the column template:
+    its cell x-centres become the column centres and every other row's cells
+    are assigned to the nearest template column.  Rows with missing cells still
+    land in the right column, and headers split over two physical lines align
+    under the same template.  A wide label cell that overhangs several template
+    columns is kept whole in the nearest column and recorded as a span instead
+    of being scattered.  When the template row itself reads like prose, fall
+    back to word-centre clustering.
     """
     counts = [len(cells) for (_, _, cells) in run]
-    # The header often exposes every column while numeric rows have smaller
-    # inter-cell gaps and therefore fewer gap-split segments.  Modal count
-    # silently merged the last two columns in the reproduced development case.
     ncols = max(counts) if counts else 0
-    if not ncols or ncols < 2 or ncols > 12:
+    if not ncols or ncols < 2 or ncols > 24:
+        return None
+    template_idx = max(range(len(run)), key=lambda i: len(run[i][2]))
+    template_cells = sorted(run[template_idx][2], key=lambda c: c[0])
+    if any(len(c[4]) > 60 for c in template_cells):
+        return _grid_from_run_clustered(run, split_gap)
+    centers = [(c[0] + c[1]) / 2.0 for c in template_cells]
+    grid = []
+    bbox = None
+    spans = []
+    for row_idx, (_, ws, cells) in enumerate(run):
+        buckets = {i: [] for i in range(ncols)}
+        for cell in sorted(cells, key=lambda c: c[0]):
+            cx0, cx1, cy0, cy1, ctext = cell
+            if not ctext.strip():
+                continue
+            cc = (cx0 + cx1) / 2.0
+            col = _nearest_col(cc, [(c, c) for c in centers])
+            covered = [j for j, c in enumerate(centers) if cx0 - 6.0 <= c <= cx1 + 6.0]
+            if len(ctext) > 15 and len(covered) >= 2:
+                # Long label overhanging several columns ("positional embedding
+                # instead of sinusoids"): keep whole, mark the span honestly.
+                spans.append({"column": col, "start_row": row_idx, "end_row": row_idx,
+                              "start_column": covered[0], "end_column": covered[-1],
+                              "text": ctext, "method": "wide-cell-kept-whole"})
+            buckets[col].append(ctext)
+        row = [""] * ncols
+        for i in range(ncols):
+            if buckets[i]:
+                row[i] = " ".join(buckets[i]).strip()
+        grid.append(row)
+        x0, y0 = min(w[0] for w in ws), min(w[1] for w in ws)
+        x1, y1 = max(w[2] for w in ws), max(w[3] for w in ws)
+        if bbox is None:
+            bbox = [x0, y0, x1, y1]
+        else:
+            bbox[0] = min(bbox[0], x0)
+            bbox[1] = min(bbox[1], y0)
+            bbox[2] = max(bbox[2], x1)
+            bbox[3] = max(bbox[3], y1)
+    if not _valid_grid(grid, ncols):
+        return None
+
+    # A vertically centred multirow label is emitted by pdftotext as a separate
+    # one-cell physical line between two data rows.  Preserve the evidence and
+    # infer a two-row span only for this unambiguous first-column pattern.
+    remove = set()
+    for i in range(1, len(grid) - 1):
+        filled = [j for j, value in enumerate(grid[i]) if value.strip()]
+        if filled != [0] or i - 1 in remove or i + 1 in remove:
+            continue
+        before = sum(bool(v.strip()) for v in grid[i - 1])
+        after = sum(bool(v.strip()) for v in grid[i + 1])
+        if before >= 2 and after >= 2 and not grid[i - 1][0].strip():
+            value = grid[i][0].strip()
+            grid[i - 1][0] = value
+            spans.append({"column": 0, "start_row": i - 1, "end_row": i + 1,
+                          "text": value, "method": "centered-single-cell-inferred"})
+            remove.add(i)
+    if remove:
+        grid = [row for i, row in enumerate(grid) if i not in remove]
+        for span in spans:
+            shift = sum(1 for i in remove if i < span["start_row"])
+            span["start_row"] -= shift
+            span["end_row"] -= sum(1 for i in remove if i <= span["end_row"])
+    return {"rows": grid, "ncols": ncols, "spans": spans,
+            "bbox": [round(v, 1) for v in bbox]}
+
+
+def _grid_from_run_clustered(run: list, split_gap: float):
+    """Word-centre clustering fallback when the template row reads like prose."""
+    counts = [len(cells) for (_, _, cells) in run]
+    ncols = max(counts) if counts else 0
+    if not ncols or ncols < 2 or ncols > 24:
         return None
     centers = []
     for (_, ws, _) in run:
@@ -1070,10 +1399,6 @@ def _grid_from_run(run: list, split_gap: float):
             bbox[3] = max(bbox[3], y1)
     if not _valid_grid(grid, ncols):
         return None
-
-    # A vertically centred multirow label is emitted by pdftotext as a separate
-    # one-cell physical line between two data rows.  Preserve the evidence and
-    # infer a two-row span only for this unambiguous first-column pattern.
     spans = []
     remove = set()
     for i in range(1, len(grid) - 1):
@@ -1297,7 +1622,7 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                 "caption": caption,
                 "caption_block": caption_block,
                 "caption_blocks": caption_block_ids,
-                "note": ("Row span inferred from a centered single-cell line; inspect source."
+                "note": ("Cell/row spans inferred from geometry; inspect source."
                          if grid.get("spans") else ""),
                 "text": "\n".join(" | ".join(r) for r in grid["rows"]),
             })
@@ -1589,6 +1914,13 @@ def _extract_formulas(blocks: list) -> list:
         if m:
             num = m.group(1)
         raw_blocks = [b]
+        # Same-baseline fragments merged during classification belong to the
+        # same display equation; keep every original fragment verbatim.
+        for group_id in b.get("formula_group", []):
+            for other in blocks:
+                if other.get("id") == group_id and other is not b:
+                    raw_blocks.append(other)
+                    break
         if num:
             # Sum/integral limits and detached scripts are separate PDF lines.
             # Group only short centered fragments near the numbered equation;
@@ -1615,15 +1947,19 @@ def _extract_formulas(blocks: list) -> list:
         raw_blocks = list({item["id"]: item for item in raw_blocks}.values())
         raw_blocks.sort(key=lambda item: (item["y0"], item["x0"]))
         raw_text = "\n".join(item["text"] for item in raw_blocks)
-        # Keep the numbered main expression as the primary `text`. Detached
-        # limits/fractions remain in raw_text and components, but do not erase
-        # the usable formula line merely because their exact order is uncertain.
-        normalized = b["text"].strip()
+        # Keep the numbered main expression as the primary `text`; a merged
+        # fragment group uses its merged line so "(pos,2i)" is not lost.
+        # Detached limits/fractions remain in raw_text and components, but do
+        # not erase the usable formula line merely because their exact order is
+        # uncertain.
+        normalized = (b.get("group_text") or b["text"]).strip()
         text = normalized
         repairs = []
         if len(raw_blocks) > 1:
+            reason = ("all fragments retained in raw_text/components; normalized_text covers the numbered main expression only"
+                      if num else "same-baseline fragments merged for classification; raw_text/components keep every original fragment")
             repairs.append({"from": "multi-block formula", "to": "main expression retained",
-                            "reason": "all fragments retained in raw_text/components; normalized_text covers the numbered main expression only"})
+                            "reason": reason})
         if num and re.search(r"\bi\s*=\s*1\b", raw_text) and re.search(r"(^|\n)n(\n|$)", raw_text):
             if re.match(r"^X\s", normalized):
                 normalized = re.sub(r"^X\s", "∑ ", normalized)
@@ -1723,22 +2059,28 @@ def _extract_references(blocks: list) -> list:
 _AFFIL_KEYWORDS = re.compile(
     r"(University|Universidad|Institute|College|School|Laboratory|Laboratories|Lab\b|Department|Dept\.?|"
     r"Center|Centre|Academy|Corp\.?|Inc\.?|Ltd\.?|Hospital|"
+    r"Google|DeepMind|OpenAI|Microsoft|Amazon|IBM|Apple\b|Facebook|Meta\b|Tencent|Baidu|Alibaba|Huawei|"
     r"医院|大学|学院|研究所|研究院|实验室|研究中心|学院|系|"
     r"@[a-z0-9.\-]+\.[a-z]{2,}|Beijing|Shanghai|Guangzhou|Shenzhen|Hangzhou|Nanjing|Wuhan|"
-    r"China|USA|United States|UK|Germany|France|Japan|Korea)",
+    r"\bChina\b|\bUSA\b|United States|\bUK\b|Germany|France|Japan|Korea)",
     re.IGNORECASE,
 )
 
 
-def _extract_title_meta(blocks: list) -> dict:
+def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
     """Extract title/authors/affiliations/abstract from page 1.
 
     The title is chosen as the *tallest* text block in the top of the page
     (font-size proxy), which is far more robust than "first line longer than
     8 chars" when a journal banner or running header sits above the title.
+    Margin chrome (e.g. arXiv's rotated side rail) is excluded, so the rail
+    can never be picked as title/authors/abstract.
     """
     page1 = [b for b in blocks if b["page"] == 1 and not b.get("chrome")]
     page1 = sorted(page1, key=lambda b: (b["y0"], b["x0"]))
+    page_h = page_dims.get(1, (0, 0))[1] if page_dims else 0.0
+    if page_h <= 0 and page1:
+        page_h = max(b["y1"] for b in page1) * 1.05
 
     title = ""
     authors = ""
@@ -1760,6 +2102,8 @@ def _extract_title_meta(blocks: list) -> dict:
             title_block = tb.get("id", "")
 
     # Authors/affiliations: between the title and the Abstract heading.
+    # Lone footnote markers (∗ † ‡) between the names are layout noise, not
+    # authors; email lines and affiliations go to the affiliation list.
     author_lines, affil_lines = [], []
     past_title = title_y0 is None
     for b in page1:
@@ -1774,7 +2118,7 @@ def _extract_title_meta(blocks: list) -> dict:
             past_title = True
         if not past_title:
             continue
-        if b["type"] == "heading" or _CAPTION_RE.match(t):
+        if b["type"] == "heading" or _CAPTION_RE.match(t) or len(t) <= 1:
             continue
         if _AFFIL_KEYWORDS.search(t):
             affil_lines.append(t)
@@ -1782,10 +2126,11 @@ def _extract_title_meta(blocks: list) -> dict:
         else:
             author_lines.append(t)
             author_blocks.append(b.get("id", ""))
-    authors = "; ".join(author_lines[:6])[:400]
-    affiliations = "; ".join(affil_lines[:6])[:400]
+    authors = "; ".join(author_lines[:12])[:400]
+    affiliations = "; ".join(affil_lines[:14])[:400]
 
-    # Abstract: same column as the "Abstract" heading, until the next heading.
+    # Abstract: same column as the "Abstract" heading, until the next heading
+    # or an author-credit/venue footnote line ("∗ Equal contribution...").
     abstract_col = None
     for b in page1:
         t = b["text"].strip()
@@ -1794,6 +2139,8 @@ def _extract_title_meta(blocks: list) -> dict:
             continue
         if abstract_col is not None and b.get("col", 0) == abstract_col:
             if b["type"] == "heading":
+                break
+            if (_is_footnote_marker_start(t) and page_h > 0 and b["y0"] >= page_h * 0.55):
                 break
             if b["type"] == "text":
                 abstract += t + " "
@@ -1821,6 +2168,7 @@ def write_extracted_text(blocks: list, out_path: Path, tables: list | None = Non
     for page in pages:
         lines.append(f"\n\n===== PAGE {page} =====\n")
         page_blocks = [b for b in blocks if b["page"] == page and not b.get("chrome")
+                       and not b.get("formula_group_parent")
                        and b["type"] in ("text", "heading", "caption", "caption_continuation",
                                          "formula", "formula_number", "ref")]
         replacements = {}
@@ -2016,10 +2364,17 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
             "no text was extracted and no password is available",
             "parse.encrypted",
         )
-    blocks = assign_columns(blocks)
     page_dims = get_page_dims(pdf_path)
-    chrome_counts = mark_chrome(blocks, page_dims)
+    # 1) margin side rails (rotated arXiv metadata) must never fake a second
+    #    column on an otherwise single-column first page;
+    # 2) classify before chrome-marking so headings/references are
+    #    structurally excluded from the footnote heuristic.
+    rail_marks = _mark_side_rails(blocks, page_dims)
+    blocks = assign_columns(blocks)
     blocks = classify_blocks(blocks)
+    chrome_counts = mark_chrome(blocks, page_dims)
+    chrome_counts.setdefault("side_rail", 0)
+    chrome_counts["side_rail"] += rail_marks
     tables = _extract_tables(pdf_path, blocks)
     if blocks and meta["text_backend"].endswith("-fallback"):
         C.record_degradation(
@@ -2037,7 +2392,7 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
         )
     parsed = {
         "source": meta,
-        "title_meta": _extract_title_meta(blocks),
+        "title_meta": _extract_title_meta(blocks, page_dims),
         "pages": sorted({b["page"] for b in blocks}),
         "page_dims": page_dims,
         "chrome_counts": chrome_counts,

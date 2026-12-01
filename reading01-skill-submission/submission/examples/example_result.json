@@ -1,5 +1,5 @@
 {
-  "_note": "接口示例，非正式案例结果；所有论文文本与数值均为虚构，仅说明字段形状（含 v1.9 新增的 sources.sha256 与 evidence.context）。",
+  "_note": "接口示例，非正式案例结果；所有论文文本与数值均为虚构，仅说明字段形状（含 v1.9、v1.10 新增的 sources.sha256 与 evidence.context）。",
   "case_id": "demo-case-01",
   "status": "ok",
   "parse": {
@@ -289,11 +289,11 @@
     "requests": 0,
     "elapsed_seconds": 0,
     "script_versions": {
-      "_common": "1.9",
-      "parse_pdf": "1.9",
+      "_common": "1.10",
+      "parse_pdf": "1.10",
       "build_deck": "1.1",
       "render_preview": "1.1",
-      "finalize": "1.9"
+      "finalize": "1.10"
     }
   },
   "output_contract": {

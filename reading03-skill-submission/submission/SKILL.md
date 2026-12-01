@@ -1,7 +1,7 @@
 ---
 name: paper-to-bilingual-translation
 description: 将科研文献（PDF/TXT/DOCX/HTML 或 case.json 内嵌正文）翻译成段落级、可核验的中英双语对照（英译中或中译英自动识别方向），含术语表锁定（案例自带术语表最高优先级合并）、长文分段续译与机械核验（数字/单位等价换算/引用/公式编号/组间数值调换/URL-DOI 保护令牌/否定极性/译法依据）。当任务涉及文献翻译、论文翻译、术语一致性、双语对照、译文核验、段号对齐时使用。触发词：翻译、translate、文献翻译、双语对照、术语表、glossary、paper translation。
-version: 1.3.0
+version: 1.3.1
 license: MIT
 ---
 
@@ -46,7 +46,7 @@ license: MIT
 
 脚本真实执行的机械检查（对应 `verify.py` S4–S9 与 `finalize.py` 状态判定）：
 
-1. **输入发现/切段非空**（`prepare.py`）：`segments[]` 非空且每个 `id` 形如 `S+页码+序号`、`src_chars>0`；PDF 无文本层时写 `degradations`，不伪造文字。
+1. **输入发现/切段非空**（`prepare.py`）：`segments[]` 非空且每个 `id` 形如 `S+页码+序号`、`src_chars>0`；PDF 无文本层时写 `degradations`，不伪造文字。参考文献判定：仅 `References`/`参考文献` 标题之后的区域整区判 ref；区外行首 `[N]` 片段须同时具备文献条目特征（年份/venue/arXiv 等）才判 ref，正文 "[16] …" 片段不误判为参考文献条目。
 2. **S4 数字守恒**：原文每个数字 token 都出现在译文（千分位写法归一化，1,234 与 1234 不误报；`numbers_missing` 计 failure）。
 3. **S4b 组间数值调换**：同段 ≥2 个"标签+数值"对（Group A/B、Model 1/2 等）时，标签后窗口内数值与原文对调即计 failure（`number_label_swap`）。
 4. **S5 单位守恒**：原文"数字+单位"组合的单位后缀仍出现在译文；缺后缀时做 **S5b 精确等价换算**（Decimal 标度 + °C↔K 偏移，如 5 mg ↔ 0.005 g、25 °C ↔ 298.15 K），等价则记 `unit_converted_equivalent` 供复核，非等价记 `unit_unverified`（warning）。
@@ -56,6 +56,8 @@ license: MIT
 8. **S8 译法依据**：非 `formula`/`ref` 段必须写 `basis`（`basis_missing` 计 warning）。
 9. **S9 否定极性**：原文含否定词而译文完全无否定词记 `negation_unverified`（warning，机械提示，需人工核实）。
 10. **状态自洽**（`finalize.py`）：`status` 从实际字段值计算，`ok` 要求 `primary_result.unit_index` 非空、`coverage_rate==1.0`、`fail_count==0`、`evidence[].verified` 全为 true、锁定术语都有逐字 quote、且 `verification.json` 确已执行；output_contract 门禁点名的字段/产物缺失也会降级；任何缺口写入 `missing_information` 并按缺口降级为 `partial`/`failed`。
+11. **quote 命中与软换行连字符**（`_common.quote_match`）：quote 逐字命中容忍 PDF 行尾断词（"Convolu-" 换行接 "tional" 时按 "Convolutional" 连接核验）；词干必须逐字命中且后接续词，quote 字段保留原始行尾连字符并在 `evidence[].quote_break_note` 标注原始换行，防伪造保证不削弱。
+12. **标题检测**（`finalize._title_from`）：许可证/版权样板行（"Provided proper attribution…"、© 等）视为 boilerplate 排除；优先取首个标题样式（Title Case 词串、heading-sized）行作为 `document.title`，无 PyMuPDF 的 bbox 回退路径下不取样板行。
 
 ## Failure modes
 

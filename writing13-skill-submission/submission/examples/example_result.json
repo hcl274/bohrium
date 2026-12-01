@@ -75,7 +75,15 @@
   "degradations": [],
   "changes": [],
   "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {}},
-  "output_contract": {"fields": ["compiled_pdf", "fixed_source", "status", "run_status"]},
+  "output_contract": {"fields": [
+    {"name": "compiled_pdf", "value": "main.pdf"},
+    {"name": "fixed_source", "value": {
+      "main_tex": "main.tex", "source_dir": "src/", "pdf": "main.pdf", "pdf_pages": 1,
+      "diff": "changes.diff", "change_log": "change_log.json", "build_record": "build.json"
+    }},
+    {"name": "status", "value": "ok"},
+    {"name": "run_status", "value": "ok"}
+  ]},
   "missing_information": [],
-  "contract_validation": {"contract_fields": ["compiled_pdf", "fixed_source", "status", "run_status"], "missing": [], "null": [], "required_null": [], "bad_path": [], "ok": true}
+  "contract_validation": {"contract_fields": ["compiled_pdf", "fixed_source", "status", "run_status"], "missing": [], "null": [], "required_null": [], "bad_path": [], "filled": ["compiled_pdf", "fixed_source", "status", "run_status"], "unfilled": [], "ok": true}
 }

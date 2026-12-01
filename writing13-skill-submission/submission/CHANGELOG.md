@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.2 — 2026-12-01
+
+修复（真实论文源码端到端测试发现，材料：arXiv 1706.03762 Attention Is All You Need 多文件源码）：
+
+- `result.json` 的 `output_contract` 此前保留 case.json 原始 null 模板、只把实际值写在顶层字段（与 README「回填实际值」不符）→ 现在按契约原结构（dict / fields-list / fields-dict / list）**回填实际产物值**：主稿路径、compiled_pdf、compile_status、artifacts（源码树 + BUILD.md + build.json + logs/build.log + logs/main.log + preview/*.png + result.json + PDF 的真实路径）；确实无法回填的键保持 null 并单独记入 `missing_information`（字段+原因），`contract_validation` 新增 `filled`/`unfilled` 透明记录。
+- 模板必填项的**显式豁免**（explicit waiver only）：`case.json`（`optional_fields`/`not_required_fields`/`waived_fields`/`optional`、`field_requirements`/`template_fields` 的 `required:false`、`required_fields` 白名单、契约字段 `required:false`）或 `task.md`（「关键词：不要求 / keywords not required / 可选 / 非必填」）显式声明不要求的字段不再强制失败，并记入 `verification.waived_required_fields`；无声明时契约仍要求，如实失败（arXiv v1 无关键词 → `missing_required=keywords`、status=partial，保持诚实）。契约字段 `required:false` 的空值同时不再计入 required_null/missing_information。
+- `runtime.script_versions.latex.py` 同步 1.7.2；SKILL.md/README/result_schema 同步契约语义。验证：该论文 pdflatex 3 轮、15 页 PDF、8 页预览、契约 4 键全部回填真实值、二次构建 byte_identical=true；豁免夹具（case.json/task.md/list 契约）fail_count 归零且 status=ok。
+
 ## 1.7.1 — 2026-12-01
 
 修复（真实论文源码端到端测试发现，材料：arXiv 1706.03762 Attention Is All You Need 多文件源码）：

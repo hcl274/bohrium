@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.0",
-    "prepare": "1.3.0",
-    "verify": "1.3.0",
-    "finalize": "1.3.0",
+    "_common": "1.3.1",
+    "prepare": "1.3.1",
+    "verify": "1.3.1",
+    "finalize": "1.3.1",
 }
 
 
@@ -48,18 +48,107 @@ _SECTION_WORD_RE = re.compile(
     r"references|acknowledg?e?ments?|摘要|引言|方法|结果|讨论|结论|参考文献|致谢)\s*$",
     re.IGNORECASE,
 )
+# 许可证/版权等样板行：不是论文标题，直接排除（arXiv v7 页首/页脚的 Google 许可声明等）。
+_BOILERPLATE_RE = re.compile(
+    r"^\s*(?:provided\s+proper\s+attribution|permission\s+is\s+granted|"
+    r"google\s+hereby\s+grants|reproduce\s+the\s+tables|"
+    r"copyright\s+|©\s|copyright\s*\(c\)|licensed\s+under|"
+    r"all\s+rights\s+reserved|creative\s+commons|this\s+work\s+is\s+licensed|"
+    r"use,\s+distribution\s+and\s+reproduction)",
+    re.IGNORECASE,
+)
+# 标题样式词：首字母大写、其余小写（允许撇号/连字符），如 Attention Is All You Need。
+_TITLE_WORD_RE = re.compile(r"^[A-Z][A-Za-z'’\-]*$")
+# 标题内常见小写功能词（"A Survey on Graph Neural Networks" 的 on 等）。
+_TITLE_FUNC_RE = re.compile(
+    r"^(?:a|an|the|on|of|in|and|or|for|with|to|by|at|from|as|is|are|be|"
+    r"via|per|vs|over|under)$",
+    re.IGNORECASE,
+)
+
+
+def _title_run(text: str) -> str:
+    """Extract the first heading-sized Title-Case run from a line.
+
+    A run = 2..15 consecutive tokens where each token either starts with an
+    uppercase letter (rest lowercase; apostrophes/hyphens allowed) or is a
+    lowercase function word between Title-Case words ("A Survey on Graph
+    Neural Networks"). A token starting with a digit, a lowercase non-function
+    word, or a symbol (∗/†/@ …) terminates the run; non-run tokens before the
+    first word are skipped. This turns the bbox merged block
+    "Attention Is All You Need 2023 Ashish Vaswani ∗ …" into the real title
+    "Attention Is All You Need".
+    """
+    run = []
+    uc_count = 0
+    started = False
+    for tok in (text or "").split():
+        tok = tok.strip(".,;:()[]\"'“”„«»")
+        if not tok:
+            continue
+        if tok[0] in "∗*†‡@&©" or tok.startswith("http"):
+            if started:
+                break
+            continue
+        if _TITLE_WORD_RE.match(tok):
+            run.append(tok)
+            uc_count += 1
+            started = True
+        elif started and _TITLE_FUNC_RE.match(tok) and uc_count >= 1:
+            run.append(tok)
+        else:
+            if started:
+                break
+    run = run[:15]
+    return " ".join(run) if len(run) >= 2 and uc_count >= 2 else ""
+
+
+def _title_run_accepted(text: str, run: str) -> bool:
+    """Is a Title-Case run a plausible title for its line?
+
+    Accept when the run covers the whole line, or when it is followed by a
+    date/authors part (digit- or symbol-leading token) of a merged title block
+    and has >=3 words. A run followed by a lowercase word is body text (e.g.
+    "The Transformer architecture is proposed here."), not a title.
+    """
+    tokens = (text or "").split()
+    run_tokens = run.split()
+    try:
+        idx = tokens.index(run_tokens[0])
+    except ValueError:
+        return False
+    if idx + len(run_tokens) >= len(tokens):
+        return True
+    nxt = tokens[idx + len(run_tokens)].strip(".,;:()[]\"'“”„«»")
+    if not nxt:
+        return True
+    if nxt[0].isdigit():
+        return True
+    if nxt[0] in "∗*†‡@&©":
+        return len(run_tokens) >= 3
+    return False
 
 
 def _title_from(segments: list) -> str:
-    # 优先取首个「不像章节编号/章节词」的 heading/text 段，避免把「1 Introduction」当标题。
+    # 优先取首个「不像章节编号/章节词、非样板行」的 heading/text 段里的
+    # 标题样式词串（heading-sized）；否则回退首个非样板、非章节候选段。
     candidates = [s for s in segments[:12]
                   if s.get("type") in ("heading", "text") and len(s["text"].strip()) > 8]
+
+    def _looks_like_boilerplate_or_section(t: str) -> bool:
+        return bool(_BOILERPLATE_RE.match(t) or _SECTION_NUM_RE.match(t) or _SECTION_WORD_RE.match(t))
+
     for s in candidates:
         t = s["text"].strip()
-        if not _SECTION_NUM_RE.match(t) and not _SECTION_WORD_RE.match(t):
-            return t[:200]
+        if _looks_like_boilerplate_or_section(t):
+            continue
+        run = _title_run(t)
+        if run and 4 <= len(run) <= 120 and _title_run_accepted(t, run):
+            return run
     for s in candidates:
-        return s["text"][:200]
+        t = s["text"].strip()
+        if not _looks_like_boilerplate_or_section(t):
+            return t[:200]
     return segments[0]["text"][:200] if segments else ""
 
 
@@ -156,37 +245,47 @@ def build_evidence(segments: list, tid_map: dict, glossary: list, max_evidence: 
         if not zh or zh.startswith("〔待补") or zh.startswith("〔未译"):
             continue
         quote = s["text"][:200]
-        q = C.normalize_quote(quote)
-        quote_found = bool(q) and q in corpus
+        qm = C.quote_match(quote, corpus)
+        quote_found = qm["matched"]
         missing = _key_tokens_missing(s["text"], zh)
         token_ok = not missing
         claim = f"段落 {s['id']} 的译文已产出，且原文同段数字/引用/单位关键标记在译文中保留"
         if missing:
             claim += f"（缺失 {missing[:4]}）"
-        evidence.append({
+        entry = {
             "id": f"E{len(evidence) + 1}",
             "claim": claim,
             "quote": quote,
             "locator": f"segment {s['id']}, page {s['page']}",
             "kind": "direct",
             "verified": bool(quote_found and token_ok),
-        })
+        }
+        if qm["mode"] == "hyphen_join":
+            # 诚实标注：quote 保留原始行尾连字符，另记录原文在该处存在换行断词。
+            entry["quote_break"] = "hyphen"
+            entry["quote_break_note"] = qm["detail"]
+            entry["claim"] += f"（quote 跨越原文软换行连字符：{qm['detail']}）"
+        evidence.append(entry)
         if len(evidence) >= max_evidence:
             break
     for g in glossary:
         if g.get("status") == "locked" and g.get("target"):
             ev = g.get("evidence", {}) or {}
             quote = ev.get("quote", "") or ""
-            q = C.normalize_quote(quote)
-            ok = bool(q) and q in corpus
-            evidence.append({
+            qm = C.quote_match(quote, corpus)
+            entry = {
                 "id": f"E{len(evidence) + 1}",
                 "claim": f"术语 {g['source']} → {g['target']}（锁定译名）",
                 "quote": quote[:200],
                 "locator": f"segment {ev.get('id', '')}, page {ev.get('page', '')}",
                 "kind": "direct",
-                "verified": ok,
-            })
+                "verified": qm["matched"],
+            }
+            if qm["mode"] == "hyphen_join":
+                entry["quote_break"] = "hyphen"
+                entry["quote_break_note"] = qm["detail"]
+                entry["claim"] += f"（quote 跨越原文软换行连字符：{qm['detail']}）"
+            evidence.append(entry)
     return evidence[:max_evidence]
 
 

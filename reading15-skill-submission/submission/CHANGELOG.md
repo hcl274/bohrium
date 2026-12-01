@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.1 — 2026-12-01
+
+- 新增 `scripts/build_corpus.py` 语料构建器 + `graph.py corpus` 子命令（透传）：把用户自己的两份 PDF/TXT 构建成 corpus-manifest.json / primary-material.json / secondary-material.json / material.json（+默认 case.json/task.md），段落逐字保留（空白/连字符归一与 quote 校验同规则），manifest 记录各文件落盘字节的真实 sha256。诚实性：pdftotext 缺失、抽取失败或正文 <200 字符（无文本层）时不伪造段落，写 `corpus-gaps.md` 声明缺口并退出码 1。
+- 跨篇合并理由强制：`kind=same_as` 且两端属于不同 source_id 时，`merge_rationale` 与完整 `evidence{quote,source_id,paragraph_id}`（段落级逐字可核实）为必填，缺一记 `missing_merge_rationale` / `missing_merge_evidence`，进入 `missing_information` 并使 status 降级；conflict/distinct 不受此约束。
+- 查询证据覆盖：evidence 条目新增可选 `covers`（声明该证据支撑的结果 id），声明后必须覆盖全部 results，否则判 `query_evidence_partial_coverage`；results 非空但无任何 evidence 判 `query_results_without_evidence`。
+- selftest 从 8 个负例扩展到 11 个负例（新增：跨篇合并缺理由、quote 在原文但段落号错、证据只覆盖部分论断）+ 正例新增跨篇 same_as 完整记录回归；demo 夹具的跨篇 same_as 补上 merge_rationale + 证据。
+- 文档：README/SKILL.md 记录 corpus 子命令用法、跨篇合并理由要求与查询证据覆盖规则；schema.json、query_playbook.md、conflict_strategy.md 同步。
+
 ## v1.1.0 — 2026-12-01
 
 - 边必填字段新增 `direction`、`evidence_strength`；缺失记 `missing_*` 并进入 `missing_information`。

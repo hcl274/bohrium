@@ -33,8 +33,10 @@
       "node_b": "node id",
       "kind": "same_as|conflict|distinct",
       "basis": "string，合并/不合并依据",
-      "evidence": "string，支持该判定的证据"
-    }
+      "evidence": "string 或 {quote, source_id, paragraph_id}，支持该判定的证据",
+      "merge_rationale": "string，跨篇 same_as 合并必填：显式记录为何两处实体是同一对象（check 对跨篇 same_as 强制要求本字段 + 可核实的 quote 证据，缺一记 missing_merge_rationale / missing_merge_evidence）"
+    },
+    "cross_paper_same_as_requirements": "kind=same_as 且 node_a/node_b 属于不同 source_id 时，merge_rationale 与 evidence{quote,source_id,paragraph_id} 均为必填，且 quote 必须逐字通过段落级校验"
   },
   "query": {
     "required_fields": ["id", "question", "results"],
@@ -42,7 +44,7 @@
       "id": "string（q1 起）",
       "question": "string，真实可执行的查询",
       "results": "node/edge id 列表",
-      "evidence": "支撑结果的证据列表"
+      "evidence": "支撑结果的证据列表；每条 {quote, source_id, paragraph_id[, covers]}；covers 声明该证据实际支撑的结果 id，声明后必须覆盖全部 results（否则判 query_evidence_partial_coverage）"
     }
   }
 }

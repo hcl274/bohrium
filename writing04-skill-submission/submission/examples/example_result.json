@@ -2,7 +2,22 @@
   "_note": "示意输出（最小示例，仅说明接口与字段，非任何正式案例结果）",
   "case_id": "demo",
   "status": "ok",
-  "summary": "引用管理：2 条文献，2 处引用，重复合并 1 组，论断级重定位 2 处、needs_review 0 处，校验 fail 0、warn 0。",
+  "summary": "引用管理：2 条文献，2 处引用，重复合并 1 组，未引用条目 0 条（保留并移至文末列表末尾，不计硬失败），论断级重定位 2 处、needs_review 0 处，校验 fail 0、warn 0。",
+  "manuscript": "/app/output/manuscript.md",
+  "bibliography_count": 2,
+  "citation_analysis": {
+    "citation_markers": 2,
+    "cited_unique_entries": 2,
+    "uncited_entries": 0,
+    "duplicates_merged": 1,
+    "relocated": 2,
+    "placement_needs_review": 0,
+    "check_fail": 0,
+    "check_warn": 0,
+    "claim_entry_mismatch": 0,
+    "claim_entry_skipped": 0,
+    "ledger_csv": "/app/output/ledger.csv"
+  },
   "artifacts": [
     {
       "path": "/app/output/manuscript.md",
@@ -277,7 +292,7 @@
     "requests": 0,
     "elapsed_seconds": 0,
     "script_versions": {
-      "cite_py": "1.4.0"
+      "cite_py": "1.4.2"
     }
   },
   "output_contract": {},

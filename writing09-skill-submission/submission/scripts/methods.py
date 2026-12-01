@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.4)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.4.1)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
 自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
@@ -55,7 +55,14 @@ NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+|\.\d+)(?:\.\d+)?(?:[eE][-+]
 VERSION_RE = re.compile(r"\bv\d+\.\d+(?:\.\d+)?[a-z0-9.\-]*\b|\b\d+\.\d+\.\d+[a-z0-9.\-]*\b", re.I)
 CLI_RE = re.compile(r"--([A-Za-z0-9_\-]+)(?:[=\s]+)(\"[^\"]*\"|'[^']*'|\S+)")
 PLACEHOLDER_RE = re.compile(r"(?:XX|TBD|TODO|N/A|NA|unknown|待定|待补|未知|未报告|placeholder|not\s+reported)", re.I)
-GPU_RE = re.compile(r"\b(?:NVIDIA\s+)?(?:A100(?:-SXM4-\d+GB)?|A800|V100|H100|RTX\s*\d+|GTX\s*\d+|T4|A40|3090|4090|L40)\b", re.I)
+GPU_RE = re.compile(
+    r"\b(?:NVIDIA\s+)?(?:A100(?:-SXM4-\d+GB)?|A800|V100|P100|P40|P4|H100|H200|"
+    r"K80|K40|M40|M60|T4|A40|L40|RTX\s*\d+|GTX\s*\d+|3090|4090|"
+    r"TPU(?:\s*v[1-5])?)\b", re.I)
+# 硬件数量：8 NVIDIA P100 GPUs / 8 P100 GPUs / 8x TPU v3 / 4 GPUs / 4 个 TPU
+GPU_COUNT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(\d{1,3})\s*(?:x\s*)?(?:NVIDIA\s+)?(?:个\s*)?"
+    r"(?:[A-Za-z][A-Za-z0-9\-]*(?:\s+v\d+)?\s+)?(?:GPUs?|TPUs?|accelerators?)\b", re.I)
 
 # 单位后缀（数值后紧跟的单位词）
 UNIT_AFTER = re.compile(r"^(?:[ \t]*)(%|ms|s|h|min|GB|MB|KB|GiB|MiB|GHz|MHz|W|°C|K|mm|cm|m|nm|µm|um|mL|L|µL|uL|g|mg|kg|mol|M|mM|µM|uM|eps|it|iterations?|epochs?|steps?|tokens?|samples?|images?|examples?|params?|layers?)\b")
@@ -306,6 +313,73 @@ def _scalar(v):
 # 各类材料抽取
 # ---------------------------------------------------------------------------
 
+def _canon_gpu(name):
+    """统一 GPU 名称写法：'NVIDIA P100' 与 'P100' 归并为同一硬件事实。
+
+    不区分厂商前缀/大小写，避免同一块卡因写法不同被误判为冲突。
+    """
+    s = str(name or "").strip()
+    s = re.sub(r"^(?:NVIDIA|GeForce)\s+", "", s, flags=re.I)
+    s = re.sub(r"\s+", " ", s).strip()
+    if s and re.fullmatch(r"[A-Za-z0-9\- ]+", s):
+        return s.upper()
+    return s
+
+
+def _variant_scope(text, pos):
+    """从数值所在的当前子句推断模型变体（base/big/small/large）。
+
+    「base 训练 100,000 steps；big 训练 300,000 steps」这类同一行两种变体
+    的计数不能合并成一个标量参数：给计数事实打上变体作用域，冲突检测按变体
+    分组，避免 base/big 的合法差异被误报为冲突。
+    """
+    window = text[max(0, pos - 160):pos]
+    m = None
+    for mm in re.finditer(r"\b(base|big|small|large)(?:\s*(?:模型|model))?(?!\w)", window, re.I):
+        m = mm
+    return m.group(1).lower() if m else None
+
+
+def _gpu_mentions(raw):
+    """一行文本里的 GPU 型号名（归一化、去重）。
+
+    同一行同时出现「TPU v3」与裸「TPU」时只保留带版本号的写法；TFLOPS/FLOPs
+    语境（如“2.8/3.7/6.0/9.5 TFLOPS for K80, K40, M40 and P100”）是单卡
+    算力换算引用，不是实际使用的硬件，整行跳过。
+    """
+    if re.search(r"\b(?:TFLOPS|TFLOP|FLOPs?)\b", raw, re.I):
+        return []
+    names = [_canon_gpu(g.group(0)) for g in GPU_RE.finditer(raw)]
+    out = []
+    for name in names:
+        if not name:
+            continue
+        if name == "TPU" and any(m.startswith("TPU ") for m in names):
+            continue
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _config_fact(path, leaf, value):
+    """配置项 → (kind, key, value)：hardware 命名空间与 GPU 键归入硬件事实。
+
+    普通配置仍为 config 类；hardware.* 路径（或 gpu_model/gpus 等键）转成
+    hardware 类，使 setup 要素覆盖与 N02 硬件回映射都能生效。
+    """
+    parts = [p for p in re.split(r"[.\[\]]+", str(path or "").lower()) if p]
+    root = parts[0] if parts else ""
+    kl = str(leaf or "").lower()
+    if root in ("hardware", "compute") or kl in (
+            "gpu_model", "gpu", "gpus", "num_gpus", "n_gpus", "gpu_count",
+            "tpu", "tpus", "num_tpus", "n_tpus"):
+        v = value
+        if kl in ("gpu_model", "gpu") and isinstance(v, str):
+            v = _canon_gpu(v)
+        return "hardware", leaf, v
+    return "config", leaf, value
+
+
 def parse_yaml_lines(text):
     """解析 YAML（缩进 key: value 形式，不含复杂结构）。返回 [(line, path, value)]。"""
     out = []
@@ -355,7 +429,8 @@ def extract_config(rel, text, F):
             for path, v in _flatten(obj):
                 leaf = path.split(".")[-1]
                 ln = _locate_key(lines, leaf)
-                F.add(rel, ln, "config", leaf, v, quote=_line_at(lines, ln), path=path)
+                kind, key, value = _config_fact(path, leaf, v)
+                F.add(rel, ln, kind, key, value, quote=_line_at(lines, ln), path=path)
             return
         except ValueError:
             pass
@@ -366,7 +441,8 @@ def extract_config(rel, text, F):
             for path, v in _flatten(obj):
                 leaf = path.split(".")[-1]
                 ln = _locate_key(lines, leaf)
-                F.add(rel, ln, "config", leaf, v, quote=_line_at(lines, ln), path=path)
+                kind, key, value = _config_fact(path, leaf, v)
+                F.add(rel, ln, kind, key, value, quote=_line_at(lines, ln), path=path)
             return
         except Exception:
             pass
@@ -374,7 +450,8 @@ def extract_config(rel, text, F):
         for ln, path, v in parse_yaml_lines(text):
             if v is None:
                 continue
-            F.add(rel, ln, "config", path.split(".")[-1], v, quote=_line_at(lines, ln), path=path)
+            kind, key, value = _config_fact(path, path.split(".")[-1], v)
+            F.add(rel, ln, kind, key, value, quote=_line_at(lines, ln), path=path)
         return
     # INI / 通用 key = value
     section = ""
@@ -390,7 +467,8 @@ def extract_config(rel, text, F):
         if m:
             key, val = m.group(1), _scalar(m.group(2))
             path = f"{section}.{key}" if section else key
-            F.add(rel, ln, "config", key, val, quote=raw, path=path)
+            kind, key2, val2 = _config_fact(path, key, val)
+            F.add(rel, ln, kind, key2, val2, quote=raw, path=path)
             continue
 
 
@@ -445,11 +523,12 @@ def extract_log(rel, text, F):
                 mm = re.search(rf"{key}\s+(\S+)", raw, re.I)
                 if mm:
                     F.add(rel, ln, "software", key, mm.group(1), quote=raw)
-        # GPU / 硬件
-        if re.search(r"device|NVIDIA|GPU", raw, re.I):
-            for g in GPU_RE.finditer(raw):
-                F.add(rel, ln, "hardware", "gpu", g.group(0), quote=raw)
-            mm = re.search(r"GPU[^x]*?x\s*(\d+)|(\d+)\s*GPU", raw, re.I)
+        # GPU / 硬件（含 P100/V100/A100/TPU 等全部型号与数量）
+        if re.search(r"device|NVIDIA|GPU|TPU|accelerator", raw, re.I):
+            for name in _gpu_mentions(raw):
+                F.add(rel, ln, "hardware", "gpu", name, quote=raw)
+            for mm in GPU_COUNT_RE.finditer(raw):
+                F.add(rel, ln, "hardware", "gpus", int(mm.group(1)), quote=raw)
         # seed：保留 split seed 的独立语义，不能把数据划分种子混入训练种子冲突。
         for mm in re.finditer(r"(?:seed|random_state)[=\s:]+(\d+)", raw, re.I):
             prefix = raw[:mm.start()].rstrip()
@@ -512,8 +591,30 @@ def extract_env(rel, text, F):
             F.add(rel, ln, "environment", m.group(1), _scalar(m.group(2).strip('"').strip("'")), quote=raw)
 
 
+def _table_row_scope(first_cell, ri, used):
+    """CSV 行实体作用域：首列标签（模型/方法名）归一化后作为该行所有事实的
+    作用域，同名列自动加行号后缀保证唯一；空首列退化为 row<ri>。
+
+    结果表同一列是「按行实体变化的结果列」，不是同一标量参数的多个备选取值；
+    行作用域让冲突检测按实体分组，不再把每行结果误报为参数冲突。
+    """
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", str(first_cell or "").strip().lower()).strip("_")
+    if not slug:
+        slug = f"row{ri}"
+    if slug in used:
+        used[slug] += 1
+        return f"{slug}_{used[slug]}"
+    used[slug] = 1
+    return slug
+
+
 def extract_table(rel, text, F):
-    """CSV/TSV：每行数值 + 表头作为键。"""
+    """CSV/TSV：每行数值 + 表头作为键。
+
+    每行事实绑定到该行实体（首列标签）作用域；同一列内跨行重复的相同取值
+    折叠为一条（保留首个出现位置），既不让结果表洪水化事实库，也不把
+    逐行变化的结果列误报为参数冲突。
+    """
     try:
         rows = list(csv.reader(io.StringIO(text)))
     except Exception:
@@ -521,13 +622,23 @@ def extract_table(rel, text, F):
     if not rows:
         return
     header = [h.strip() for h in rows[0]]
+    used_scopes = {}
+    seen_column_values = {}
     for ri, row in enumerate(rows[1:], 2):
+        first = row[0].strip() if row and row[0].strip() else ""
+        scope = _table_row_scope(first, ri, used_scopes)
         for ci, cell in enumerate(row):
             cell = cell.strip()
             key = header[ci] if ci < len(header) and header[ci] else f"col{ci}"
             v = _scalar(cell)
-            if v is not None and cell:
-                F.add(rel, ri, "data", key, v, quote=cell, path=key)
+            if v is None or not cell:
+                continue
+            # 同一列内跨行重复的相同取值只保留一条（折叠，不重复入库）。
+            sig = (key, str(v))
+            if seen_column_values.get(sig):
+                continue
+            seen_column_values[sig] = True
+            F.add(rel, ri, "data", key, v, quote=cell, path=key, scope=scope)
 
 
 _SW_PACKAGES = (
@@ -542,9 +653,22 @@ _RATIO_RE = re.compile(
     r"\b(?P<a>\d{1,3})[ \t]*[:：][ \t]*(?P<b>\d{1,3})"
     r"(?:[ \t]*[:：][ \t]*(?P<c>\d{1,3}))?\b")
 _STAT_NUM_RE = re.compile(
-    r"(?:p|P)\s*[<>=≤≥]\s*(?P<pval>\d*\.?\d+(?:e[-+]?\d+)?)|"
+    r"(?<![A-Za-z0-9])(?:p|P)\s*[<>=≤≥]\s*(?P<pval>\d*\.?\d+(?:e[-+]?\d+)?)|"
     r"(?P<mean>[-+]?\d*\.?\d+)\s*(?:[±]|\+/-|±)\s*(?P<std>[-+]?\d*\.?\d+)")
 _MD_TABLE_HEAD_RE = re.compile(r"^\s*\|.*\|\s*$")
+# 规模/划分计数：关键词在前、数字在后（训练 800 / test 1000）。
+# ASCII 关键词两侧都要求词边界，newstest2014/test2014 中的 test 不拆；
+# 数字用 NUM_RE（含千分位 100,000），由调用方决定是否交给单位规则处理。
+_SIZE_COUNT_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?P<kw>samples?|examples?|training|train|validation|valid|val|"
+    r"testing|test|dev|split)(?![A-Za-z0-9])[：:\s]*(?P<num>" + NUM_RE.pattern + r")"
+    r"|(?P<kw2>训练|验证|测试|划分)[：:\s]*(?P<num2>" + NUM_RE.pattern + r")",
+    re.I)
+# 数字 + 单位/计数量词：数字用 NUM_RE 千分位解析，可选 k/K/M 后缀（100K 步 → 100000）。
+_UNIT_COUNT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(" + NUM_RE.pattern + r"[kKmM]?)"
+    r"[ \t]*(ps|ns|fs|ms|µ?s|us|s|min|h|steps?|步|个|分子|原子|样本|条|次|轮)\b",
+    re.I)
 
 
 def _extract_md_table_lines(lines):
@@ -650,15 +774,28 @@ def extract_doc(rel, text, F):
             pkg = mm.group("pkg").strip().lower()
             ver = mm.group("ver")
             F.add(rel, ln, "software", pkg, ver, quote=raw, path=pkg)
-        # 规模 / 划分
-        for mm in re.finditer(r"(samples?|examples?|training|train|validation|valid|val|testing|test|dev|split|训练|验证|测试)[：:\s]*(\d+|\d+\.\d+)", raw, re.I):
-            F.add(rel, ln, "data", mm.group(1).lower(), _scalar(mm.group(2)), quote=raw)
+        # 规模 / 划分（ASCII 关键词要求词边界：newstest2014 这类数据集名内的
+        # test 不能拆成 test=2014；数字用 NUM_RE 千分位解析，100,000 → 100000）。
+        for mm in _SIZE_COUNT_RE.finditer(raw):
+            kw = mm.group("kw") or mm.group("kw2")
+            numtok = mm.group("num") or mm.group("num2")
+            after = raw[mm.end():]
+            # 数字后紧跟量词单位（steps/步/epoch/轮/次/个/条/小时/天）时交给通用
+            # 单位规则统一抽取，避免「训练 100K 步」再产生 训练=100 的噪声事实。
+            if re.match(r"^\s*[kKmM]?\s*(?:steps?|步|epochs?|轮|次|个|条|小时|h|天)\b", after, re.I):
+                continue
+            pv = parse_num_full(numtok)
+            if pv is None:
+                continue
+            val = int(pv[0]) if float(pv[0]).is_integer() and abs(pv[0]) < 1e15 else pv[0]
+            F.add(rel, ln, "data", str(kw).lower(), val, quote=raw)
         # 划分比例（8:2 / 8:1:1 / 70:15:15），句子必须提及划分/比例语境
         if re.search(r"划分|比例|split|ratio|train|test|val", raw, re.I):
             for mm in _RATIO_RE.finditer(raw):
                 ratio = ":".join(g for g in mm.groups() if g)
                 F.add(rel, ln, "split", "split_ratio", ratio, quote=raw)
-        # 统计显著性 / 误差（p < 0.05 / 91.2 ± 0.3）
+        # 统计显著性 / 误差（p < 0.05 / 91.2 ± 0.3）。
+        # p 前要求词边界：Pdrop = 0.1 之类的 LaTeX 参数名不是 p 值证据。
         for mm in _STAT_NUM_RE.finditer(raw):
             if mm.group("pval"):
                 F.add(rel, ln, "metric", "p_value", _scalar(mm.group("pval")), quote=raw)
@@ -666,17 +803,34 @@ def extract_doc(rel, text, F):
                 F.add(rel, ln, "metric", "std", _scalar(mm.group("std")), quote=raw)
                 if mm.group("mean"):
                     F.add(rel, ln, "metric", "mean", _scalar(mm.group("mean")), quote=raw)
+        # GPU / 硬件（8 NVIDIA P100 GPUs / TPU v3）→ 硬件事实：setup 要素覆盖 + N02 回映射
+        for name in _gpu_mentions(raw):
+            F.add(rel, ln, "hardware", "gpu", name, quote=raw)
+        for mm in GPU_COUNT_RE.finditer(raw):
+            F.add(rel, ln, "hardware", "gpus", int(mm.group(1)), quote=raw)
         # 通用：数字 + 单位/计数（100 ps / 1 ns / 1 fs / 500 ps / 4096 个）。
+        # 数字用 NUM_RE 千分位解析：100,000 steps → 100000（不能拆成 000）。
         # 「重复 3 次」「训练 5 轮」是 setup 计数，不能把量词本身当参数名。
-        for mm in re.finditer(r"(\d+(?:\.\d+)?)\s*(ps|ns|fs|ms|µ?s|us|s|min|h|steps?|步|个|分子|原子|样本|条|次|轮)\b", raw, re.I):
+        for mm in _UNIT_COUNT_RE.finditer(raw):
+            pv = parse_num_full(mm.group(1))
+            if pv is None:
+                continue
             unit = mm.group(2)
             key = unit
             if unit in ("次", "轮") and re.search(r"重复|repetition|repeats?|runs?|trials?", raw, re.I):
                 key = "repeats"
             elif unit == "轮":
                 key = "epochs"
+            elif unit in ("步", "steps"):
+                key = "steps"
+                # warmup 4000 步是预热步数，不是训练总步数，不能与 100,000 steps
+                # 合并成同一键（否则 general 作用域规则会把 4000 混入训练步数冲突）。
+                if re.search(r"warmup|预热", raw[max(0, mm.start() - 40):mm.start()], re.I):
+                    key = "warmup_steps"
+            val = int(pv[0]) if float(pv[0]).is_integer() and abs(pv[0]) < 1e15 else pv[0]
+            scope = _variant_scope(raw, mm.start()) or ""
             F.add(rel, ln, "setup" if key in ("repeats", "epochs") else "data",
-                  key, _scalar(mm.group(1)), quote=raw)
+                  key, val, quote=raw, scope=scope)
         # 重复次数（n = 5，biological/independent replicates）
         if re.search(r"重复|replicat|独立实验|biological|independent", raw, re.I):
             for mm in re.finditer(r"\b[nN]\s*=\s*(\d+)", raw):
@@ -993,12 +1147,29 @@ def fact_categories(fact):
     return cats
 
 
+# 冲突分组的规范阶段词：命中的按 canon_scope 归一（train/val/test/baseline），
+# 其余作用域（模型变体 base/big、CSV 行实体）原样保留，各自独立分组。
+_CANON_SCOPE_WORDS = {
+    "train", "training", "val", "valid", "validation", "eval", "evaluation",
+    "dev", "development", "test", "testing", "baseline", "base", "tfidf",
+}
+
+
+def _conflict_group_scope(scope):
+    s = str(scope or "general").strip().lower()
+    if s in _CANON_SCOPE_WORDS:
+        return canon_scope(s)
+    return s or "general"
+
+
 def find_conflicts(facts):
     """Compare like quantities while preserving distinct experimental scopes.
 
     General/unscoped log and note values are compared with each explicit scope,
     because an executed CLI value should override—and conflict with—a training
     config default.  Train and test values are never merged with one another.
+    模型变体（base/big）与 CSV 行实体作用域不合并：同一列的逐行结果不是
+    同一标量参数的备选取值。
     """
     by_quantity = {}
     for f in facts:
@@ -1010,12 +1181,12 @@ def find_conflicts(facts):
         by_quantity.setdefault(quantity, []).append(f)
     groups = {}
     for (cat, key), items in by_quantity.items():
-        general = [f for f in items if canon_scope(f.get("scope")) == "general"]
-        scopes = sorted({canon_scope(f.get("scope")) for f in items} - {"general"})
+        general = [f for f in items if _conflict_group_scope(f.get("scope")) == "general"]
+        scopes = sorted({_conflict_group_scope(f.get("scope")) for f in items} - {"general"})
         if scopes:
             for scope in scopes:
                 groups[(cat, key, scope)] = [f for f in items
-                                             if canon_scope(f.get("scope")) == scope] + general
+                                             if _conflict_group_scope(f.get("scope")) == scope] + general
         else:
             groups[(cat, key, "general")] = general
     conflicts = []
@@ -2491,7 +2662,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.4.0"},
+        "script_versions": {"methods.py": "2.4.1"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -2592,6 +2763,12 @@ def cmd_selftest(wk_dir, result):
         ("unsourced_ratio_r01", "训练集与测试集按 7:3 划分。", [
             {"id": "F1", "kind": "split", "key": "split_ratio", "value": "8:2",
              "file": "n.md", "line": 1, "scope": "general"}], "R01"),
+        ("unsourced_gpu_n02", "训练使用 8 块 NVIDIA P100 GPU。", [], "N02"),
+        ("sourced_gpu_ok", "训练使用 8 块 NVIDIA P100 GPU。", [
+            {"id": "F1", "kind": "hardware", "key": "gpu", "value": "P100",
+             "file": "n.md", "line": 1, "scope": "general"},
+            {"id": "F2", "kind": "hardware", "key": "gpus", "value": 8,
+             "file": "n.md", "line": 1, "scope": "general"}], "NONE"),
     ]
     caught, missed = [], []
     for name, text, facts, expect in cases:
@@ -2628,10 +2805,73 @@ def cmd_selftest(wk_dir, result):
     ]
     extract_caught = [n for n, ok in extract_checks if ok]
     extract_missed = [n for n, ok in extract_checks if not ok]
-    print(json.dumps({"cases": len(cases) + len(extract_checks),
-                      "caught": caught + extract_caught,
-                      "missed": missed + extract_missed,
-                      "caught_count": len(caught) + len(extract_caught)},
+    # 新增抽取级自检（P100/TPU 硬件、千分位步数、CSV 行实体、PDF 噪声过滤）。
+    F2 = Facts()
+    extract_doc("notes.md", (
+        "硬件：8 NVIDIA P100 GPUs，单机训练。\n"
+        "base 模型训练 100,000 steps；big 模型训练 300,000 steps。\n"), F2)
+    fd2 = {f["key"]: f for f in F2.to_dict()}
+    steps_facts = [f for f in F2.to_dict() if f["key"] == "steps"]
+    F3 = Facts()
+    extract_log("train.log", "device: using 8 NVIDIA P100 GPUs\n", F3)
+    fd3 = {f["key"]: f for f in F3.to_dict()}
+    F4 = Facts()
+    extract_config("config.json", '{"hardware": {"gpus": 8, "gpu_model": "NVIDIA P100"}}', F4)
+    fd4 = {f["key"]: f for f in F4.to_dict()}
+    F5 = Facts()
+    extract_doc("notes.md", "训练使用 TPU v3，共 4 个 TPU。\n", F5)
+    fd5 = {f["key"]: f for f in F5.to_dict()}
+    F6 = Facts()
+    extract_table("results.csv", (
+        "model,bleu_en_de,bleu_en_fr,params_million,train_cost_flops\n"
+        "ConvS2S,25.16,40.46,,1.5e20\n"
+        "GNMT+RL,24.6,39.92,,\n"
+        "Transformer base,27.3,38.1,65,3.3e18\n"
+        "Transformer big,28.4,41.8,213,2.3e19\n"), F6)
+    csv_facts = F6.to_dict()
+    F6b = Facts()
+    extract_table("runs.csv", "model,epochs,bleu\nA,100,0.5\nB,100,0.5\nC,100,0.7\n", F6b)
+    csv6b = F6b.to_dict()
+    F7 = Facts()
+    extract_doc("notes.md", "Pdrop = 0.1. dropout rate Pdrop = 0.1, instead of 0.3.\n"
+                            "English-to-German and English-to-French newstest2014 tests.\n", F7)
+    fd7 = {f["key"]: f for f in F7.to_dict()}
+    F8 = Facts()
+    F8.add("config.json", 17, "config", "dropout", 0.2, quote="dropout: 0.2", path="training.dropout")
+    extract_doc("notes.md", "dropout 设为 0.1。\n", F8)
+    drop_conflicts = find_conflicts(F8.to_dict())
+    extra_checks = [
+        ("gpu_doc_hardware", fd2.get("gpu", {}).get("value") == "P100"
+         and fd2.get("gpus", {}).get("value") == 8),
+        ("thousands_steps_100000", len(steps_facts) == 2
+         and {f["value"] for f in steps_facts} == {100000, 300000}
+         and sorted({f["scope"] for f in steps_facts}) == ["base", "big"]
+         and not find_conflicts(F2.to_dict())),
+        ("gpu_log_hardware", fd3.get("gpu", {}).get("value") == "P100"
+         and fd3.get("gpus", {}).get("value") == 8),
+        ("gpu_config_hardware_kind", fd4.get("gpu_model", {}).get("kind") == "hardware"
+         and fd4.get("gpu_model", {}).get("value") == "P100"
+         and fd4.get("gpus", {}).get("kind") == "hardware"
+         and _fact_category(fd4["gpus"]) == "setup"),
+        ("tpu_hardware", fd5.get("gpu", {}).get("value") == "TPU V3"
+         and fd5.get("gpus", {}).get("value") == 4),
+        ("csv_rows_not_conflicts", not find_conflicts(csv_facts)
+         and len([f for f in csv_facts if f["key"] == "bleu_en_de"]) == 4),
+        ("csv_identical_values_collapsed", len(csv6b) == 6
+         and len([f for f in csv6b if f["key"] == "epochs"]) == 1
+         and len([f for f in csv6b if f["key"] == "bleu"]) == 2
+         and not find_conflicts(csv6b)),
+        ("pdrop_not_pvalue", "p_value" not in fd7
+         and not any(f["key"] == "test" and f["value"] == 2014 for f in F7.to_dict())),
+        ("dropout_conflict_kept", len(drop_conflicts) == 1
+         and drop_conflicts[0]["key"] == "dropout"),
+    ]
+    extra_caught = [n for n, ok in extra_checks if ok]
+    extra_missed = [n for n, ok in extra_checks if not ok]
+    print(json.dumps({"cases": len(cases) + len(extract_checks) + len(extra_checks),
+                      "caught": caught + extract_caught + extra_caught,
+                      "missed": missed + extract_missed + extra_missed,
+                      "caught_count": len(caught) + len(extract_caught) + len(extra_caught)},
                      ensure_ascii=False))
 
 

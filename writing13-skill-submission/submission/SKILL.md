@@ -1,7 +1,7 @@
 ---
 name: latex-writing-compilation
 description: 把稿件（Markdown/纯文本/章节稿/PDF）与模板（.cls/.sty）整理成可编译、可维护的 LaTeX 源码，交付 .tex + .bib + BUILD.md + diff/change log + 可复核日志与构建收据；支持单命令 run、全工程 lint、真实编译、日志根因定位（file:line + 宏包映射 + 级联假设）、安全 repair、verify/rollback、fact guard、evidence/sources 映射、句级引用审计（cites）、PDF 页面渲染预览与目检记录（preview/visual_check）、模板文件改动告警、同源码树重复构建字节一致性弱证据、源码/PDF 新鲜度校验。无编译器时诚实声明 unverified；finalize 的 status 由「契约必填字段 + 编译/lint + 源码新鲜度」共同决定，自动播种的题目台账不单独否决交付。当任务涉及 LaTeX 写作、编译、公式、表格、交叉引用、模板适配、编译报错、缺宏包/字体/子文件时使用。触发词：LaTeX、tex、编译、公式、表格、交叉引用、pdflatex、xelatex、模板、compile。
-version: 1.7.1
+version: 1.7.2
 license: MIT
 ---
 
@@ -14,7 +14,7 @@ license: MIT
 - **交得可用**：交结构清楚、可继续编辑维护的源码，不是 PDF/截图/无法编译的片段。
 - **复现得了**：模板版本、宏包、字体、编译命令与轮次可重复。
 
-> **第一步逐条读契约**：读 `/input/case.json` 的 `output_contract`，抠出确切字段名（常见 `compiled_pdf`/`fixed_source`/`compile_status`/`bibliography_fixes`/`unresolved_citations`，但以案例实际为准；它可能是 dict 或 list），并保留 `case_id` 原类型；`status` 枚举与 `resources/result_schema.json` 一致（`ok`/`partial`/`failed`）。按契约回填实际值，不另造字段名。
+> **第一步逐条读契约**：读 `/input/case.json` 的 `output_contract`，抠出确切字段名（常见 `compiled_pdf`/`fixed_source`/`compile_status`/`bibliography_fixes`/`unresolved_citations`，但以案例实际为准；它可能是 dict 或 list），并保留 `case_id` 原类型；`status` 枚举与 `resources/result_schema.json` 一致（`ok`/`partial`/`failed`）。按契约回填实际值，不另造字段名。最终 `result.json` 的 `output_contract` 写的是**回填后的实际值**（主稿/编译 PDF/构建日志/预览页/结果文件路径），不再是输入的 null 模板；确实无法回填的键保持 null 并写入 `missing_information`（字段+原因），不静默丢弃。
 
 > **依赖（重要）**：真实编译需要 TeX 发行版（`pdflatex`/`xelatex` 至少其一）与相应宏包/字体。`build` 用 `find_tool('xelatex')`/`find_tool('pdflatex')` 仅按 PATH 显式探测：优先 `xelatex`（中文 ctex 友好），回退 `pdflatex`；`% !TEX program` 指令与 `case.json` 的 `engine` 字段优先，但只在对应二进制真实存在时才采用。两者都没有时如实产出 `status=unverified` 并写明原因，**绝不伪造编译成功**。静态 lint / fact guard / 契约回填不依赖编译器，仍可运行。
 
@@ -50,14 +50,14 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 2. **交叉引用**：递归全部 `.tex` 子文件；`\label` 全工程去重，`\ref/\eqref/\pageref/\cref` 必须命中已定义 label；注释与 verbatim 不误报。
 3. **引用键**：常见 `\cite` 变体按逗号拆多键，逐键查 `.bib` 键与 `\bibitem`；无对应键报 `undefined_cite`。
 4. **环境配对**：`\begin`/`\end` 栈配对（`env_mismatch`/`env_unclosed`）。
-5. **模板必填项**：`check` 按 `resources/template_required.json` 核对模板类/venue 要求，并拒绝空的 `\title{}`/`\author{}`/摘要等占位符；普通 `article` 不无中生有地强制摘要、关键词或标题作者。
+5. **模板必填项**：`check` 按 `resources/template_required.json` 核对模板类/venue 要求，并拒绝空的 `\title{}`/`\author{}`/摘要等占位符；普通 `article` 不无中生有地强制摘要、关键词或标题作者。**显式豁免（explicit waiver only）**：仅当 `case.json`（`optional_fields`/`not_required_fields`/`waived_fields`/`optional` 列表、`field_requirements`/`template_fields` 的 `required:false`、`required_fields` 白名单、契约字段 `required:false`）或 `task.md`（如「关键词：不要求 / keywords not required / 可选 / 非必填」）显式声明某字段不要求时，缺失才不强制失败，并把豁免记入 `verification.waived_required_fields`；无此声明时契约仍要求该字段，照常如实失败（如 arXiv v1 无关键词 → `missing_required=keywords`），绝不从论文内容或缺省推测豁免。
 6. **编译日志根因**：失败时 `_classify_log` 按 `error_rules.json` 分类；`undefined_cs` 富解释区分 `custom_macro`/`package_loaded`/`missing_package`/`unknown`，级联错误标 `cascade_hypothesis`；`verify` 用上一轮假设对照本轮签名，根因消失而子错误保留时驳回假设。
 7. **最终收敛**：任一实际执行步骤非零即 build=error；最终 pass 仍有未解析 ref/cite、重复 label、rerun 要求或 >20pt Overfull box 时 check 不通过，不能只看 PDF 是否存在。
 8. **fact guard 与改动记录**：`.tex/.bib/.sty/.cls/.bst` 等文本改动写入 unified diff，图片等二进制改动记录 SHA-256；数字/单位/上下标/数学符号/引用键/label-ref/`\tag` 与输入不一致即标记；使用多重集检测重复符号删除；新建 scaffold 对照原稿与 `.bib` 查材料外数字/引用。
 9. **题目台账**：自动播种的 `noted`/`pending` 只进入 `verification.warnings`，不单独否决交付；Agent 明确标记 `pending_human`，或 `done` 但缺 `target`/`action`/真实存在的 `evidence`，仍进入 fail_count，防止假证据和“只编译通、没做题”。
 10. **源码/PDF 新鲜度**：build 保存全源码树 SHA-256；每轮新 build 先撤销上一轮输出 PDF，失败/无引擎时也不留旧预览；finalize 重算，编译后任何源码变化都撤销旧 PDF 并降级。
-11. **契约必填字段非空**：`finalize` 对 `output_contract` 必填字段检查非空；支持常见别名（`pdf/pdf_path`、`compile_status/build_status`、`root_causes/compile_errors`、`source_files/changed_files`、`template_compliance`、`reproducibility` 等）；`compiled_pdf` 及其别名还要路径真实存在；空字段写入 `missing_information` 并降级 `partial`；保留 Agent 已填的非空自定义字段，支持 `run_status`；`bibliography_fixes` 只回填文献相关改动，不混入其他源码编辑。
-12. **contract_validation 与证据**：写盘后重读 `result.json`，逐字段校验并检查 fixed_source/artifacts 所有声明路径真实存在；`evidence[]` 指向真实 `changes.diff`、`src/*`、`build.json`、`verification.json`，`sources[]` 保留输入文件路径与 SHA-256；`status` 枚举保持 `ok`/`partial`/`failed`。
+11. **契约必填字段非空**：`finalize` 对 `output_contract` 必填字段检查非空；支持常见别名（`pdf/pdf_path`、`compile_status/build_status`、`root_causes/compile_errors`、`source_files/changed_files`、`template_compliance`、`reproducibility` 等）；`compiled_pdf` 及其别名还要路径真实存在；空字段写入 `missing_information` 并降级 `partial`；保留 Agent 已填的非空自定义字段，支持 `run_status`；`bibliography_fixes` 只回填文献相关改动，不混入其他源码编辑。契约字段显式 `required:false` 的字段空值不进入 missing_information/required_null，也不因空值降级。
+12. **contract_validation 与证据**：`result.json` 的 `output_contract` 按契约原结构（dict/list/fields）**回填实际产物值**（主稿路径、PDF、编译状态、artifacts=源码树+BUILD.md+build.json+logs/*.log+preview/*.png+result.json 等真实路径），不复刻输入 null 模板；写盘后重读 `result.json`，逐字段校验 output_contract 与顶层字段、检查 fixed_source/artifacts 所有声明路径真实存在，`filled`/`unfilled` 列表透明记录回填情况；`evidence[]` 指向真实 `changes.diff`、`src/*`、`build.json`、`verification.json`，`sources[]` 保留输入文件路径与 SHA-256；`status` 枚举保持 `ok`/`partial`/`failed`。
 13. **句级引用审计（cites）**：每个 `\cite` 键输出所在句子上下文并核对 `.bib`/`.bibitem` 命中；键解析 ≠ 引用支持该句，逐句人工核对后回填 `citations.json`，结果随 `result.citation_audit` 交付。
 14. **PDF 页面预览与目检（preview）**：编译成功后用 `pdftoppm` 渲染 ≤8 页 PNG 进 `work/preview` 并随输出交付；`visual_check.inspected` 未目检时保持 false（warn，不冒充核对），目检发现（公式/表格/引用/版式与模板要求不符）写入 findings 并修复后重 build。
 15. **模板文件改动告警**：`.cls/.sty/.bst` 被改动时记录到 `fact_guard.template_files_edited`，并写入 `pending_human` 要求人工确认理由；不允许为压编译错误而删改官方模板内容。
@@ -86,7 +86,7 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 | 引用键存在但引用与句子不符 | `cites` 输出键+句子上下文逐条核对；不支持的移除/改写并记 changes，无法判断标 `needs_human_check`。 |
 | 旧 PDF 残留 / 编译后又改源码 | 每轮新 build 先撤销旧输出 PDF + 隔离目录 + 源码树 SHA-256；失败/无引擎不保留旧预览，当前源码哈希不一致时删除旧 PDF、降级 partial，重新 build 后才交付。 |
 | 编辑改了事实（数字/单位/上下标/引用键/公式编号） | fact guard 记录并置 pending_human，不静默放行； scaffold 的新文件与原稿/.bib 对照，避免把合法新增误判为事实突变。 |
-| 契约必填字段为空（无 PDF / 未知字段未回填） | 写 `missing_information`（字段+原因）+ `status=partial`，空字段不静默丢弃。 |
+| 契约必填字段为空（无 PDF / 未知字段未回填） | `result.json` 的 `output_contract` 回填实际值；确实无法回填的键保持 null 并写 `missing_information`（字段+原因）+ `status=partial`，空字段不静默丢弃。模板必填项仅在被 case/task 显式声明为不要求时豁免（记录 `waived_required_fields`），否则如实失败。 |
 | 缺宏包/字体装不上 | 按 error_rules 分类 + 修复提示；标 `unverified` 或 `pending_human`。 |
 
 ## 预算
@@ -99,7 +99,7 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 
 - 输入 `/input`：稿件（`.md/.txt/.docx/.pdf`）、模板（`.cls/.sty`）、文献库（`.bib`）或已存在的 `.tex` 工程（含子文件/图片）、`case.json`、`task.md`。`task.md`/`case.json` 仅作任务元数据读取，不混入稿件。
 - 工作 `/app/work`：`src/`（可编辑源码树，保留相对结构）、`orig/`（输入快照，永不改）、`build/`（每轮隔离构建目录）、`snapshots/`（可回滚快照）、`builds/`（每轮构建记录）、`project.json`、`tasks.json`、`lint.json`、`build.json`、`verification.json`。
-- 输出 `/app/output`：`src/`（可编辑源码树）、`BUILD.md`、`build.json`、`verification.json`、`requirements.json`、`logs/build.log`、`logs/main.log`、`changes.diff`、`change_log.json`、`preview/*.png`（渲染页预览）、`result.json`（按 `case.json` 的 `output_contract` 回填实际值 + `case_id` 原类型 + `evidence`/`sources` + `missing_information` + `contract_validation` + `visual_check` + `citation_audit`）；编译成功且源码未再变化时附真实 PDF。
+- 输出 `/app/output`：`src/`（可编辑源码树）、`BUILD.md`、`build.json`、`verification.json`、`requirements.json`、`logs/build.log`、`logs/main.log`、`changes.diff`、`change_log.json`、`preview/*.png`（渲染页预览）、`result.json`（`output_contract` 各键**回填实际产物值**（主稿/PDF/编译状态/日志/预览/结果文件路径）+ `case_id` 原类型 + `evidence`/`sources` + `missing_information`（确实未回填的契约键+原因）+ `contract_validation` + `visual_check` + `citation_audit`）；编译成功且源码未再变化时附真实 PDF。
 
 ## 构建成功与内容保持
 
