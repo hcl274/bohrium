@@ -164,6 +164,22 @@ def _now() -> str:
 # JSON / text helpers
 # ---------------------------------------------------------------------------
 
+def sha256_file(path: Path) -> str:
+    """Return the lowercase hex SHA-256 of a file; '' on any failure.
+
+    Provenance for the parsed source: the evidence trail can prove which
+    exact bytes were read, independent of the file name.
+    """
+    import hashlib
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except Exception:
+        return ""
+
 def read_json(path: Path, default=None):
     try:
         with open(path, "r", encoding="utf-8") as fh:

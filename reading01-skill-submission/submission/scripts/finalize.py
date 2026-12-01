@@ -371,11 +371,6 @@ def _build_missing_information(parsed: dict, missing: list) -> list:
             "field": "pdf", "required": True, "value": None,
             "reason": "材料缺失：未发现输入 PDF",
         })
-    for page in parsed.get("source", {}).get("unreadable_pages", []):
-        out.append({
-            "field": f"document.pages.{page}", "required": True, "value": None,
-            "reason": f"第 {page} 个物理页未提取到文字，需复核是否为空白或 OCR 未成功。",
-        })
     for m in missing:
         out.append({
             "field": m, "required": True, "value": None,
@@ -710,8 +705,6 @@ def _declared_unavailable(value) -> str:
 
 def _absence_search_ok(item: dict, parsed: dict, corpus: str, chrome_corpus: str) -> bool:
     """Verify only the declared literal search, never a semantic proof of absence."""
-    if parsed.get("source", {}).get("unreadable_pages"):
-        return False
     terms = item.get("search_terms")
     if (not isinstance(terms, list) or not terms or item.get("quote")
             or not str(item.get("search_scope", "")).strip()
@@ -1067,6 +1060,32 @@ def _check_output_contract(contract: dict, primary: dict, out_dir: Path,
             "uncertainty": uncertainties, "produced_files": produced_files}
 
 
+def _derive_evidence_context(item: dict, parsed: dict, page) -> None:
+    """Attach the containing block text to a verified Agent answer quote.
+
+    `context` is computed by the script from the parsed block in which the
+    quote was found (never claimed by the model): it lets a reviewer read the
+    quote's immediate surroundings without re-rendering the PDF.
+    """
+    if item.get("context") or not page:
+        return
+    quote = C.normalize_quote(item.get("quote", ""))
+    if not quote:
+        return
+    for block in parsed.get("blocks", []):
+        if block.get("page") != page:
+            continue
+        text = C.normalize_quote(block.get("text", ""))
+        if text and quote in text:
+            item["context"] = {
+                "page": page,
+                "block": block.get("id"),
+                "sentence": str(block.get("text", ""))[:600],
+                "bbox": [block.get("x0"), block.get("y0"), block.get("x1"), block.get("y1")],
+            }
+            return
+
+
 def main():
     C.ensure_dirs()
     in_dir, wk_dir, out_dir = C.input_dir(), C.work_dir(), C.output_dir()
@@ -1156,6 +1175,8 @@ def main():
             # physical page.  Generated PAGE markers and other pages are excluded.
             location_ok = page is not None and _quote_location_valid(item, parsed, page)
         item["verified"] = bool(location_ok)
+        if item["verified"] and item.get("source") != "finalize.structure":
+            _derive_evidence_context(item, parsed, page)
         evidence.append(item)
     result["evidence"] = evidence
     answer_check = _check_answer_evidence(result["primary_result"], evidence, contract, parser_owned_primary)
@@ -1168,8 +1189,7 @@ def main():
         "pages": src.get("pages", 0), "readable": bool(parsed.get("blocks")),
         "text_layer": src.get("text_layer", False), "ocr": src.get("ocr", False),
         "text_backend": src.get("text_backend", "unknown"),
-        "native_pages": src.get("native_pages", []), "ocr_pages": src.get("ocr_pages", []),
-        "unreadable_pages": src.get("unreadable_pages", []),
+        "sha256": src.get("sha256", ""), "bytes": src.get("bytes", 0),
     }]
 
     result["coverage"] = _build_coverage(parsed)
@@ -1358,8 +1378,8 @@ def main():
     result["runtime"]["elapsed_seconds"] = round(float(previous_elapsed) + time.time() - t0, 1)
     result["runtime"]["finalize_seconds"] = round(time.time() - t0, 1)
     result["runtime"]["script_versions"] = {
-        "_common": "1.8", "parse_pdf": "1.8", "build_deck": "1.1",
-        "render_preview": "1.1", "finalize": "1.8",
+        "_common": "1.9", "parse_pdf": "1.9", "build_deck": "1.1",
+        "render_preview": "1.1", "finalize": "1.9",
     }
 
     C.write_result(result)

@@ -207,6 +207,24 @@
           },
           "table_verified": {
             "type": "boolean"
+          },
+          "context": {
+            "type": "object",
+            "description": "Script-derived surrounding text of a verified quote: page, block, sentence excerpt and bbox. Computed by finalize.py, never claimed by the model.",
+            "properties": {
+              "page": {
+                "type": "integer"
+              },
+              "block": {
+                "type": "string"
+              },
+              "sentence": {
+                "type": "string"
+              },
+              "bbox": {
+                "type": "array"
+              }
+            }
           }
         }
       }
@@ -247,6 +265,13 @@
           },
           "text_backend": {
             "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 of the parsed source file; provenance for which exact bytes were read."
+          },
+          "bytes": {
+            "type": "integer"
           }
         }
       }

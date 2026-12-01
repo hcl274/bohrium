@@ -11,9 +11,11 @@
   check     机械校验：四段齐全且按序、每条引用可回来源、相关工作有分组比较、空白由引用推出、贡献有锚点、论断可映射
   selftest  用正/负例夹具真实走一遍 check，验证校验器本身可用（非内联重写）
   map       由 claim_map.json 生成 claim_source_map.md
+  renumber  删除来源 N 后重编号：正文 [M]、claim_map、sources.json 一并前移，只留明确的工作文件
+  tick      把已用模型请求数与耗时写回 result.json runtime（预算追踪，机械可复核）
   finalize  无条件组装 manuscript.md + sources_used.md + claim_source_map.md + change_log.md + result.json
 
-用法：python3 intro.py prep|sources|check|selftest|map|finalize
+用法：python3 intro.py prep|sources|check|selftest|map|renumber|tick|finalize
 """
 
 from __future__ import annotations
@@ -470,6 +472,76 @@ def _extract_citations(text: str) -> list:
     return sorted(set(nums))
 
 
+def _shift_citation_token(token_text: str, drop: int) -> str:
+    """Renumber one citation token ("2", "3,5", "2-4") after dropping source N.
+
+    Numbers > drop shift down by 1; `drop` itself is removed; consecutive runs
+    are re-compressed into ranges. Returns "" when nothing remains.
+    """
+    numbers = []
+    for part in token_text.split(","):
+        part = part.strip()
+        if re.search(r"[-–]", part):
+            a, b = re.split(r"[-–]", part)
+            try:
+                numbers.extend(range(int(a), int(b) + 1))
+            except ValueError:
+                pass
+        elif part.isdigit():
+            numbers.append(int(part))
+    kept = sorted({n - 1 if n > drop else n for n in numbers if n != drop})
+    if not kept:
+        return ""
+    parts, start, prev = [], kept[0], kept[0]
+    for n in kept[1:]:
+        if n == prev + 1:
+            prev = n
+            continue
+        parts.append(str(start) if start == prev else f"{start}-{prev}")
+        start = prev = n
+    parts.append(str(start) if start == prev else f"{start}-{prev}")
+    return ",".join(parts)
+
+
+_CJK_RUN = re.compile(r"[\u4e00-\u9fff]{2,}")
+_LATIN_TERM = re.compile(r"[A-Za-z][A-Za-z0-9-]{3,}")
+_CJK_STOP = set("的了与和在被对对于及或等更也都其而且不之中为这那该并可但却还要能会从向把将上述这些那些以及因为所以如果虽然但是进行使用通过")
+
+
+def _key_terms(fragment: str) -> set:
+    """Meaningful content terms (CJK bigrams + long latin words) for bridging checks."""
+    terms = set()
+    for run in _CJK_RUN.findall(fragment):
+        if len(run) <= 6 and not any(ch in _CJK_STOP for ch in run):
+            terms.add(run)
+        for i in range(len(run) - 1):
+            bigram = run[i:i + 2]
+            if not any(ch in _CJK_STOP for ch in bigram):
+                terms.add(bigram)
+    terms.update(m.casefold() for m in _LATIN_TERM.findall(fragment))
+    return terms
+
+
+def _bridge_warnings(spans: dict, canonical: list) -> list:
+    """相邻段落之间须有共享关键词承接（题面"彼此承接"的机械信号）。
+
+    只比较相邻两段中内容足够多的段落：取前段尾部与后段头部的关键词集合，
+    无交集记 warning（不判 fail，避免短段误伤）。
+    """
+    warnings = []
+    present = [name for name in canonical if name in spans]
+    for left, right in zip(present, present[1:]):
+        left_body = re.sub(r"^#{1,6}\s*[^\n]*", "", spans[left]).strip()
+        right_body = re.sub(r"^#{1,6}\s*[^\n]*", "", spans[right]).strip()
+        if len(left_body) < 40 or len(right_body) < 40:
+            continue
+        left_terms = _key_terms(left_body[-80:])
+        right_terms = _key_terms(right_body[:80])
+        if left_terms and right_terms and not (left_terms & right_terms):
+            warnings.append(f"section_bridge_weak={left}->{right}")
+    return warnings
+
+
 def _split_statements(text: str) -> list:
     """按换行 + 句末标点切成论断级片段（用于逐条核对引用/空转）。
 
@@ -563,6 +635,8 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
     present_order = [name for name in spans if name in targets]
     if present_order and present_order != canonical:
         issues.append(f"section_order_wrong={','.join(present_order)}")
+    # 1b) 相邻段落共享关键词（"彼此承接"的机械信号；仅告警，不判 fail）
+    warnings.extend(_bridge_warnings(spans, targets))
 
     # 2) 每条引用可回来源
     for c in citations:
@@ -774,6 +848,24 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     quote_ok = not any("quote_not_found" in w for w in q_ok["issues"])
     quote_bad = any("claim_1_quote_not_found" in w for w in q_bad["issues"])
 
+    # 段落承接：无共享关键词的相邻段应记 warning；有承接的正例不应记。
+    bridge_text = (
+        "## 研究背景\n真实论文中的多栏版式与复杂表格给解析工具带来困难，现有工作难以处理复杂版面与扫描文档。\n"
+        "## 相关工作\n按方法路线分组：与 [1] 的规则方法不同，[2] 采用学习式方法，二者在标签依赖上取舍不同。\n"
+        "## 研究空白\n上述依赖标签的方法 [1,2] 均假设有文字层，未覆盖扫描件，本文解析器填补这一空白。\n"
+        "## 贡献\n(1) 提出端到端解析器填补上述空白（见第 3 节方法）；(2) 在表 1 中报告扫描件准确率 95%。"
+    )
+    bridge_spans = _section_positions(bridge_text)
+    bridge_warns = _bridge_warnings(bridge_spans, [name for name, _ in _SECTION_MARKERS])
+    bridge_flagged = any("background->related_work" in w for w in bridge_warns)
+    bridge_kept = not any("related_work->gap" in w or "gap->contributions" in w for w in bridge_warns)
+
+    # renumber：删除来源 2 后正文引用前移且无挂空。
+    renumber_text = "[1,2] 提出规则方法；[2-3] 采用学习式方法；[3] 报告了准确率。"
+    renumbered, _ = _renumber_text(renumber_text, 2)
+    renumber_citations = _extract_citations(renumbered)
+    renumber_ok = renumbered == "[1] 提出规则方法；[2] 采用学习式方法；[2] 报告了准确率。"
+
     expect_bad = ["citation_without_source", "unsourced_claim", "banned_phrase",
                   "gap_without_citation", "contributions_missing_anchor"]
     single_source_advisory = "related_work_comparison_needs_multiple_sources" in bad["warnings"]
@@ -798,11 +890,24 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
         "single_source_comparison_advisory": single_source_advisory,
         "good_fixture": {"fail_count": good["fail_count"], "warn_count": good["warn_count"]},
         "quote_match_fixture": {"found_ok": quote_ok, "missing_flagged": quote_bad},
+        "bridge_fixture": {"flagged": bridge_flagged, "kept": bridge_kept},
+        "renumber_fixture": {
+            "token_2": _shift_citation_token("2", 2) == "",
+            "token_2_4": _shift_citation_token("2-4", 2) == "2-3",
+            "token_1_2_4": _shift_citation_token("1, 2-4", 2) == "1-3",
+            "text_ok": renumber_ok and "5" not in renumber_citations,
+            "text_no_dangling": not any(int(c) > 2 for c in renumber_citations),
+        },
         "status_fixture": {"complete_status": complete_status,
                            "missing_meta_status": meta_status,
                            "status_ok": status_ok, "status_downgrade": status_downgrade},
         "selftest_pass": bool(not missed and missing_caught and single_source_advisory and good["fail_count"] == 0
                               and quote_ok and quote_bad
+                              and bridge_flagged and bridge_kept
+                              and _shift_citation_token("2", 2) == ""
+                              and _shift_citation_token("2-4", 2) == "2-3"
+                              and _shift_citation_token("1, 2-4", 2) == "1-3"
+                              and renumber_ok and not any(int(c) > 2 for c in renumber_citations)
                               and status_ok and status_downgrade),
     }, ensure_ascii=False))
 
@@ -829,6 +934,106 @@ def cmd_map(wk_dir: Path, out_dir: Path) -> str:
     except Exception:
         pass
     return text
+
+
+# ---------------------------------------------------------------------------
+# renumber：删除来源后统一重编号（正文 + claim_map + sources.json）
+# ---------------------------------------------------------------------------
+
+def _renumber_text(text: str, drop: int) -> tuple:
+    """Shift citations after dropping source N; report statements that lost a citation."""
+    orphaned = []
+    out_parts, last = [], 0
+    for m in re.finditer(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]", text):
+        shifted = _shift_citation_token(m.group(1), drop)
+        if shifted:
+            out_parts.append(text[last:m.start()])
+            out_parts.append(f"[{shifted}]")
+        else:
+            out_parts.append(text[last:m.start()])
+            out_parts.append("")
+            orphaned.append(text[max(0, m.start() - 40):m.end()])
+        last = m.end()
+    out_parts.append(text[last:])
+    new_text = "".join(out_parts)
+    new_text = re.sub(r"([\w\u4e00-\u9fff])\[", r"\1 [", new_text)
+    new_text = re.sub(r"\[\s+", "[", new_text)
+    new_text = re.sub(r"\s+\]", "]", new_text)
+    new_text = re.sub(r"[ \t]{2,}", " ", new_text)
+    return new_text, orphaned
+
+
+def cmd_renumber(wk_dir: Path, out_dir: Path, result: dict, drop: int | None) -> None:
+    """Drop source N and renumber everything that referenced source numbers."""
+    sources_data = C.read_json(wk_dir / "sources.json", {})
+    sources = sources_data.get("sources", [])
+    if drop is None or not (1 <= drop <= len(sources)):
+        C.record_error(result, f"renumber: invalid drop={drop} (valid 1..{len(sources)})", "renumber")
+        C.write_result(result)
+        print(json.dumps({"status": "error", "drop": drop, "sources": len(sources)}, ensure_ascii=False))
+        return
+    removed = dict(sources[drop - 1])
+    kept = [s for i, s in enumerate(sources, start=1) if i != drop]
+    for i, s in enumerate(kept, start=1):
+        s["number"] = i
+
+    manuscript = C.read_json(wk_dir / "manuscript.json", {})
+    text = str(manuscript.get("text") or "")
+    new_text, orphaned = _renumber_text(text, drop)
+    manuscript["text"] = new_text
+    C.write_json(wk_dir / "manuscript.json", manuscript)
+
+    claim_map = C.read_json(wk_dir / "claim_map.json", {})
+    claims = claim_map.get("claims", [])
+    dropped_claims = []
+    for cl in claims:
+        if isinstance(cl, dict):
+            nums = cl.get("source_numbers", [])
+            kept_nums = sorted({n - 1 if n > drop else n for n in nums if n != drop})
+            cl["source_numbers"] = kept_nums
+            if nums and not kept_nums:
+                dropped_claims.append(cl.get("claim", ""))
+    C.write_json(wk_dir / "claim_map.json", claim_map)
+
+    sources_data["sources"] = kept
+    sources_data["count"] = len(kept)
+    C.write_json(wk_dir / "sources.json", sources_data)
+
+    if new_text:
+        (out_dir / "manuscript.md").write_text(new_text, encoding="utf-8")
+    cmd_sources(wk_dir, out_dir)
+
+    report = {
+        "dropped": {"number": drop, "key": removed.get("key"), "title": removed.get("title")},
+        "orphaned_statements": orphaned[:10],
+        "dropped_claims": dropped_claims[:10],
+        "note": "重编号后请重跑 check；gap_response_map/comparison_matrix 中的编号请人工复查。",
+    }
+    result.setdefault("changes", []).append(
+        {"position": f"sources[{drop}]", "original": str(removed.get("title") or removed.get("key")),
+         "revised": "removed", "reason": "renumber --drop"})
+    if orphaned or dropped_claims:
+        result.setdefault("uncertainty", []).append(
+            "renumber 删除来源后，部分论断失去引用（orphaned_statements）或映射被清空（dropped_claims），"
+            "请复核这些句子的支撑。")
+    result["coverage"] = {"sources": len(kept), "renumber": report}
+    C.write_result(result)
+    print(json.dumps(report, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# tick：把预算消耗写回 result.json（模型请求数 + 耗时），便于效率增益复核
+# ---------------------------------------------------------------------------
+
+def cmd_tick(result: dict, requests: int | None, elapsed: float | None) -> None:
+    runtime = result.setdefault("runtime", {})
+    if requests is not None and requests >= 0:
+        runtime["requests"] = requests
+    if elapsed is not None and elapsed >= 0:
+        runtime["elapsed_seconds"] = round(float(elapsed), 1)
+    runtime.setdefault("script_versions", {})
+    C.write_result(result)
+    print(json.dumps(runtime, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------
@@ -1012,12 +1217,14 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     for i, cl in enumerate(claim_map.get("claims", []), start=1):
         nums = cl.get("source_numbers", [])
         check = verification["evidence_checks"][i - 1]
+        verified = bool(check["citation_linked"]
+                        and check["quote_status"] == "found_in_cited_source")
         evidence.append({
             "id": f"E{i}", "claim": cl.get("claim", ""),
             "quote": cl.get("quote", ""),
             "source_numbers": nums,
             "locator": {"source_number": nums[0] if nums else None, "anchor": cl.get("anchor", "")},
-            "verified": False,
+            "verified": verified,
             "citation_linked": check["citation_linked"],
             "quote_status": check["quote_status"],
             "quote_locators": check["quote_locators"],
@@ -1121,7 +1328,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if not args or args[0] not in ("prep", "sources", "check", "selftest", "map", "finalize"):
+    if not args or args[0] not in ("prep", "sources", "check", "selftest", "map",
+                                   "renumber", "tick", "finalize"):
         print(__doc__)
         return 2
     cmd = args[0]
@@ -1132,6 +1340,25 @@ def main(argv=None):
 
     if cmd == "selftest":
         cmd_selftest(wk_dir, result)
+        return 0
+    if cmd == "renumber":
+        drop = None
+        try:
+            drop = int(args[1]) if len(args) > 1 else None
+        except ValueError:
+            drop = None
+        cmd_renumber(wk_dir, out_dir, result, drop)
+        return 0
+    if cmd == "tick":
+        requests = elapsed = None
+        try:
+            if len(args) > 1:
+                requests = int(args[1])
+            if len(args) > 2:
+                elapsed = float(args[2])
+        except ValueError:
+            pass
+        cmd_tick(result, requests, elapsed)
         return 0
     if cmd == "prep":
         result["status"] = "partial"

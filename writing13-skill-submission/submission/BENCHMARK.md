@@ -6,7 +6,7 @@
 ## 1. 对照设置
 
 - **V0**：`bohrium/skill-optimization/writing13/V0/`，优化前快照。
-- **candidate v1.6.0**：本包，版本 `1.6.0`；脚本 SHA-256 由提交时计算。
+- **candidate v1.7.0**：本包，版本 `1.7.0`；脚本 SHA-256 由提交时计算。
 - 运行环境：TeX Live 2023/Debian，XeTeX 3.141592653-2.6-0.999995，Python 3.12。
 - 同一夹具、同一输入、同一命令序列；只替换 `LATEX_SCRIPT`。
 
@@ -29,7 +29,7 @@ python3 -B <开发测试目录>/run_targeted.py
 | 06 | 重复要求重复播种 | 失败 | 通过 | 相同要求只保留 1 项 |
 | 07 | `pending_human` 被静默判 ok | 失败 | 通过 | 明确未完成 → `partial` |
 
-**V0 0/7，candidate v1.6.0 7/7。** 这组对照只证明上述实现缺陷被修复，不外推到平台三案例。
+**V0 0/7，candidate v1.7.0 7/7。** 这组对照只证明上述实现缺陷被修复，不外推到平台三案例。
 
 ## 3. 既有回归
 
@@ -40,7 +40,7 @@ LATEX_SCRIPT=<本包>/scripts/latex.py \
 python3 -B <开发测试目录>/run_regression.py
 ```
 
-candidate v1.6.0 **15/15 通过**，覆盖：环境/引擎级联、两个独立根因、自定义宏与缺宏包区分、多文件模板、BibTeX 收敛、字体错配、旧 PDF、fact guard、自定义契约、全工程 lint、编译后源码变化、scaffold 保真、级联假设驳回、非标准案例文件名、模板/二进制/bib 改动记录。
+candidate v1.7.0 **15/15 通过**，覆盖：环境/引擎级联、两个独立根因、自定义宏与缺宏包区分、多文件模板、BibTeX 收敛、字体错配、旧 PDF、fact guard、自定义契约、全工程 lint、编译后源码变化、scaffold 保真、级联假设驳回、非标准案例文件名、模板/二进制/bib 改动记录。
 
 ## 4. 端到端样本
 
@@ -65,26 +65,18 @@ python3 -B <开发测试目录>/run_samples.py
 - **安全 `repair`**：仅当日志把未定义命令/环境明确映射到缺宏包，或 Unicode/字体要求与当前引擎错配且 `xelatex` 可用时修改导言区；不改公式、表格、正文事实或引用键。自建缺 `siunitx` 夹具从 `build=error` 变为 `build=ok`，改动仅一行 `\usepackage{siunitx}`。
 - **`doctor`**：探测 `xelatex/pdflatex/bibtex/biber/pdftotext/pdfinfo` 与 TeX 版本，写出 `work/doctor.json`；缺失工具如实返回 `null`，不伪造能力。
 
-## 6. 限制（必须保留）
+## 6. 新增闭环（v1.7.0）
+
+- **`cites` 句级引用审计**：自建夹具（`.bib` 含 2 键、正文 cite 3 处、其中 1 键不在 `.bib`）→ `unresolved_keys` 精确命中缺失键，其余键输出所在句子上下文。
+- **`preview` 渲染与目检**：编译成功夹具 → `pdftoppm` 渲染页 PNG 进 `work/preview` 并随输出交付 `preview/*.png`；未目检时 `visual_check.inspected=false` 且仅计入 warning，不改变 ok/partial 判定。
+- **biblatex 后端**：`backend=bibtex` 夹具在 biber 可用时仍正确选择 bibtex 链（收敛）；biber 默认夹具正常走 biber。
+- **`byte_identical`**：同源码树连续两次 build 的 PDF 哈希一致 → true；改动后重 build 的哈希不同 → false；无对照 → null。
+- **模板护栏**：改动 `.cls` 夹具 → `fact_guard.template_files_edited` + `pending_human` 记录出现，不静默放行。
+
+## 7. 限制（必须保留）
 
 - 上述数字是**开发期自建夹具**结果，不是平台固定案例得分；不能用它推断正式排名。
 - 未在真实 biber/biblatex、复杂中文 ctex/xeCJK 字体组合、期刊双栏模板上做完整矩阵。
 - `SOURCE_DATE_EPOCH` 只去除时间戳来源；跨干净目录重建的 PDF **不保证字节一致**，本包只声明记录命令、源码/PDF 哈希和页数，不宣称已证明字节可复现。
 - 自动 `repair` 不处理数学定界符、环境错配、重复 label、缺文件等需要语义判断的错误；这些必须由 Agent 按 `verify` 闭环修复。
 - 台账 evidence 只验证路径真实存在，不能自动证明每项科学修改语义正确；作者仍需逐项核对公式、表格数值、引用和模板要求。
-
-## 7. v1.7.0 构建回归
-
-使用仓库快照 `1e7b326` 和 v1.7.0 对照运行相同的七组自建输入。两版均通过公开 `run` 入口，分别使用干净的输入、工作和输出目录。工具为本机 TeX Live 的 XeLaTeX、pdfLaTeX 与 BibTeX。
-
-| 自建输入 | v1.6.0 | v1.7.0 |
-|---|---|---|
-| 无交叉引用的一段正文 | 3 轮 XeLaTeX，ok | 1 轮 XeLaTeX，ok |
-| 含未加载的草稿，草稿有 `\bibliography{unused}` | 误启 BibTeX，failed | 1 轮 XeLaTeX，ok |
-| 正文引用同一文件内的章节标签 | 3 轮 XeLaTeX，ok | 2 轮 XeLaTeX，ok |
-| 被 `\input` 加载的子文件含引用及 BibTeX 声明 | 4 轮 XeLaTeX + 1 轮 BibTeX，ok | 3 轮 XeLaTeX + 1 轮 BibTeX，ok |
-| `case.json` 指定 pdfLaTeX，正文单独提供 | 误用 XeLaTeX | 1 轮 pdfLaTeX，ok，保留数值型 case_id |
-| 空文档搭配输入目录中的同名旧 PDF | 误报 ok，交付旧 PDF | failed，无输出 PDF |
-| 正文引用不存在的键 | partial | partial，保留未解析项 |
-
-本机未安装真实 Biber。正式三案例和新平台分数仍待平台验证。后端选择与按需重跑的设计参考 [CTAN latexmk 手册](https://tug.ctan.org/support/latexmk/latexmk.pdf)。

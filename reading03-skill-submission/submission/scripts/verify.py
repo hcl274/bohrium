@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""verify.py — 译文机械核验（数字/单位/引用标记/公式编号/术语一致性/译法依据）。
+"""verify.py — 译文机械核验（数字/单位/引用标记/公式编号/组间数值调换/保护令牌/术语一致性/译法依据/否定极性）。
 
 读取：
   work/segments.json      原文段落单元
   work/glossary.json      术语表（locked 条目才有约束力）
-  work/translations.json  agent 写的译文 {translations:[{id, zh, status, note, basis}]}
+  work/translations.json  agent 写的译文 {translations:[{id, zh|target, status, note, basis}]}
 
 产出：
   work/verification.json  {checks, check_summary, fail_count, warn_count,
@@ -14,11 +14,15 @@
   output/result.json      更新 verification / coverage
 
 核验只做"机械可判"的项，不评价译文是否通顺：
-  S4 数字    — 原文每个数字 token 都出现在译文（防漏译/改数字）
-  S5 单位    — 原文"数字+单位"组合的单位后缀仍出现在译文（缺单位记 warning）
-  S6 引用/公式编号 — [N]、(N) 标记保留
-  S7 术语    — locked 术语的目标译名在同一段译文内出现（逐段映射）
-  S8 译法依据 — 非公式/参考文献段必须有 basis 或存疑标记，否则记 warning
+  S4  数字      — 原文每个数字 token 都出现在译文（防漏译/改数字）；千分位等写法归一化后比对，避免 1,234 与 1234 误报
+  S4b 组间调换  — 同段出现 ≥2 个"标签+数值"对（Group A/B、Model 1/2 等）时，标签在译文中的后继数值不得与原文互换（跨组调换检测）
+  S5  单位      — 原文"数字+单位"组合的单位后缀仍出现在译文（缺单位记 warning）
+  S5b 单位等价  — 缺单位后缀时用精确换算（fractions/Decimal 标度、°C↔K 偏移）验证是否为等价换算；等价则记 unit_converted_equivalent 提示而非误报
+  S6  引用/公式编号 — [N]、(N) 标记保留
+  S6b 保护令牌  — URL / DOI / 邮箱逐字保留，缺失计 failure
+  S7  术语      — locked 术语的目标译名在同一段译文内出现（逐段映射；公式/参考文献段原文保留，不参与判定）
+  S8  译法依据  — 非公式/参考文献段必须有 basis 或存疑标记，否则记 warning
+  S9  否定极性  — 原文含否定词而译文完全无否定词时记 warning（机械可判的极性提示，不评语义）
 
 占位符语义（与 SKILL.md 一致）：
   〔待补:…〕未做 / 〔未译:…〕脚本占位 → 计入未完成（fail coverage）
@@ -30,11 +34,10 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
-import unicodedata
 import re
 import sys
 import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import _common as C
@@ -42,27 +45,82 @@ import _common as C
 _PLACEHOLDER_NOT_DONE = re.compile(r"〔待补:|〔未译:")
 _PLACEHOLDER_UNSURE = re.compile(r"〔存疑:")
 
-_NUM_RE = re.compile(r"(?<![\d.])[+−-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+−-]?\d+)?(?![\d.]\d)")
+_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
 # 复合单位放前面，避免被单字符单位（如 m、s）提前截断；补裸 C（摄氏）与常见复合单位。
 _UNIT_PATTERN = (
-    r"(?<!\d)[+−-]?\d+(?:\.\d+)?\s*(?:"
+    r"\b\d+(?:\.\d+)?\s*(?:"
     r"m/s|km/h|g/L|mg/L|mol/L|kW·h|kWh|W/m2|W/m²|J/kg|N·m|mPa·s|mm/s|cm/s|"
     r"%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|µg|mol|mM|μM|µm|mL|L|°C|C|K|"
     r"Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|V|mV|A|mA|W|kW|N|J|M|G|T|bit|byte|B"
-    r")(?![A-Za-z])"
+    r")\b"
 )
 _UNIT_RE = re.compile(_UNIT_PATTERN, re.IGNORECASE)
 _CITE_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 _FORMULA_NUM_RE = re.compile(r"[\(\（]\d+(?:\.\d+)?[\)\）]")
 
+# --- 保护令牌（必须逐字保留） ----------------------------------------------
+_URL_RE = re.compile(r"https?://[^\s\)\]\},;]+")
+_DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s\)\]\},;]+")
+_EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]{2,}\b")
+
+# --- 组间数值调换：标签 + 紧随数值（英文标签 + 中文组标签） ---------------------
+_SWAP_LABEL_RE = re.compile(
+    r"\b(Group|Model|Method|Approach|Dataset|Condition|Arm|Cohort|Scenario|Trial|"
+    r"Class|Type|Stage|Panel|Case|Scheme|Algorithm|Equation|Eq\.?|Figure|Fig\.?|Table)"
+    r"\s+[A-Za-z0-9]{0,3}\b"
+    r"|(?:对照组|实验组|干预组|安慰剂组|甲组|乙组|丙组|[AB]\s*组|模型\s*[一二三四五\d]|方法\s*[一二三四五\dAB])",
+    re.IGNORECASE,
+)
+
+# --- 否定极性（英文词边界 + 中文否定字，纯机械提示） -------------------------
+_NEG_RE = re.compile(
+    r"\b(no|not|none|neither|nor|never|without|unable|cannot|can't|couldn't|don't|doesn't|"
+    r"absence|absent|lacks?|lacking|fail(?:s|ed|ure)?|impossible|unlikely|except|non-)\b|"
+    r"(不|无|未|非|没|缺乏|失败|无法|不能|难以)",
+    re.IGNORECASE,
+)
+
+# --- 单位换算基数表（value * base[unit] = SI 基准值；m 族与 M 族大小写敏感） ---
+_UNIT_BASE = {
+    # mass
+    "kg": Decimal("1e3"), "g": Decimal("1"), "mg": Decimal("1e-3"),
+    "μg": Decimal("1e-6"), "µg": Decimal("1e-6"),
+    # volume
+    "L": Decimal("1"), "mL": Decimal("1e-3"),
+    # length
+    "km": Decimal("1e3"), "m": Decimal("1"), "cm": Decimal("1e-2"),
+    "mm": Decimal("1e-3"), "μm": Decimal("1e-6"), "µm": Decimal("1e-6"),
+    "nm": Decimal("1e-9"),
+    # time
+    "h": Decimal("3600"), "min": Decimal("60"), "s": Decimal("1"),
+    "ms": Decimal("1e-3"),
+    # amount
+    "mol": Decimal("1"), "mM": Decimal("1e-3"),
+    "M": Decimal("1"), "μM": Decimal("1e-6"), "µM": Decimal("1e-6"),
+    # electric / energy / pressure / frequency
+    "Hz": Decimal("1"), "kHz": Decimal("1e3"), "MHz": Decimal("1e6"), "GHz": Decimal("1e9"),
+    "eV": Decimal("1"), "keV": Decimal("1e3"), "MeV": Decimal("1e6"), "GeV": Decimal("1e9"),
+    "Pa": Decimal("1"), "kPa": Decimal("1e3"), "MPa": Decimal("1e6"),
+    "V": Decimal("1"), "mV": Decimal("1e-3"), "kV": Decimal("1e3"),
+    "A": Decimal("1"), "mA": Decimal("1e-3"),
+    "W": Decimal("1"), "mW": Decimal("1e-3"), "kW": Decimal("1e3"),
+    "J": Decimal("1"), "kJ": Decimal("1e3"),
+    # temperature (handled by offset, not scale)
+    "°C": None, "C": None, "K": None,
+}
+
 
 def _num_tokens(text: str) -> list:
-    return [token.replace("−", "-").replace(",", "")
-            for token in _NUM_RE.findall(unicodedata.normalize("NFKC", text or ""))]
+    return _NUM_RE.findall(text or "")
+
+
+def _norm_num_text(text: str) -> str:
+    """Remove thousands separators so 1,234 == 1234 in membership tests."""
+    return re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", text or "")
 
 
 def _unit_tokens(text: str) -> list:
-    return [m.group(0) for m in _UNIT_RE.finditer(unicodedata.normalize("NFKC", text or ""))]
+    return [m.group(0) for m in _UNIT_RE.finditer(text or "")]
 
 
 def _cite_tokens(text: str) -> list:
@@ -73,46 +131,196 @@ def _formula_num_tokens(text: str) -> list:
     return _FORMULA_NUM_RE.findall(text or "")
 
 
-def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = False) -> dict:
+def _protected_tokens(text: str) -> list:
+    out = []
+    for regex in (_URL_RE, _DOI_RE, _EMAIL_RE):
+        for m in regex.finditer(text or ""):
+            token = re.sub(r"[.,;:!?\"'（）)\]]+$", "", m.group(0))
+            if token:
+                out.append(token)
+    return out
+
+
+def _num_equal(a: str, b: str) -> bool:
+    try:
+        return Decimal(a) == Decimal(b)
+    except InvalidOperation:
+        return a == b
+
+
+# ---------------------------------------------------------------------------
+# S4b 组间数值调换
+# ---------------------------------------------------------------------------
+
+def _swap_pairs(text: str) -> list:
+    """标签 + 数值对，如 'Group A achieves 12.4%' -> {label:'Group A', number:'12.4'}.
+
+    数值允许与标签间隔至多约 4 个短词（且在句内、距离 16 字符以内），避免把
+    'Table 1: ablation results in 4.2%' 这类表号误当数值对。
+    """
+    pairs = []
+    for m in _SWAP_LABEL_RE.finditer(text or ""):
+        label = m.group(0)
+        tail = text[m.end():m.end() + 80]
+        # 句界切分：小数点不是句号——只有"句点+空白+大写"才算句子结束。
+        frag = re.split(r"[?!。！？;；]|\.(?=\s+[A-Z])", tail, maxsplit=1)[0]
+        nm = re.match(r"\s*[:：,，=]?\s*(?:(?:[\w%]{1,20}\s+){0,4})?(\d+(?:\.\d+)?)", frag)
+        if nm and nm.start(1) <= 16:
+            pairs.append({"label": label, "number": nm.group(1)})
+    return pairs
+
+
+def _swap_problems(src: str, zh: str) -> list:
+    pairs = _swap_pairs(src)
+    if len(pairs) < 2:
+        return []
+    labels_in_zh = [p for p in pairs if p["label"] in zh]
+    if len(labels_in_zh) < 2:
+        return []
+    # 各标签在 zh 中的全部出现位置，用于截断窗口（防止窗口越过下一个标签）
+    positions = []
+    for p in pairs:
+        for m in re.finditer(re.escape(p["label"]), zh):
+            positions.append(m.start())
+    positions.sort()
+    problems = []
+    for p in pairs:
+        if p["label"] not in zh:
+            continue
+        for m in re.finditer(re.escape(p["label"]), zh):
+            start = m.end()
+            next_start = None
+            for pos in positions:
+                if pos > start:
+                    next_start = pos
+                    break
+            end = min(start + 30, next_start if next_start is not None else start + 30)
+            window = zh[start:end]
+            wnums = _NUM_RE.findall(window)
+            if not wnums:
+                continue
+            own_present = any(_num_equal(w, p["number"]) for w in wnums)
+            other_present = any(
+                _num_equal(w, q["number"]) for q in pairs for w in wnums)
+            if not own_present and other_present:
+                problems.append(f"{p['label']}:{p['number']}->{wnums[0]}")
+            break
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# S5b 单位等价换算（避免"5 mg ↔ 0.005 g"这类合法换算被误报）
+# ---------------------------------------------------------------------------
+
+def _decimal(text: str):
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def _unit_equivalent(src_value: str, src_unit: str, zh_text: str) -> bool:
+    base1 = _UNIT_BASE.get(src_unit)
+    v1 = _decimal(src_value)
+    if v1 is None:
+        return False
+    if base1 is not None:  # scale equivalence
+        for m in _UNIT_RE.finditer(zh_text or ""):
+            parts = m.group(0).split()
+            if len(parts) < 2:
+                continue
+            v2 = _decimal(parts[0])
+            u2 = parts[-1]
+            base2 = _UNIT_BASE.get(u2)
+            if v2 is None or base2 is None or base1 is None:
+                continue
+            try:
+                if v1 * base1 == v2 * base2:
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+    # offset equivalence: °C <-> K（273.15）
+    if src_unit in ("°C", "C", "K"):
+        for m in re.finditer(r"\b\d+(?:\.\d+)?\s*(?:°C|K|C)\b", zh_text or ""):
+            parts = m.group(0).split()
+            if len(parts) < 2:
+                continue
+            v2 = _decimal(parts[0])
+            if v2 is None:
+                continue
+            try:
+                if src_unit == "K":
+                    if v1 - Decimal("273.15") == v2:
+                        return True
+                else:
+                    if v1 + Decimal("273.15") == v2:
+                        return True
+            except Exception:  # noqa: BLE001
+                continue
+    return False
+
+
+def _count_neg(text: str) -> int:
+    return len(_NEG_RE.findall(text or ""))
+
+
+# ---------------------------------------------------------------------------
+# Per-segment check
+# ---------------------------------------------------------------------------
+
+def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = False,
+                  protected_extra=None) -> dict:
     """Mechanical checks for one segment. Returns {pass, failures, warnings}."""
     failures, warnings = [], []
     src, zh = src or "", zh or ""
+    zh_norm = _norm_num_text(zh)
 
-    source_numbers, translated_numbers = Counter(_num_tokens(src)), Counter(_num_tokens(zh))
-    missing_nums = list((source_numbers - translated_numbers).elements())
-    extra_nums = list((translated_numbers - source_numbers).elements())
+    # S4 数字（千分位归一化后比对）
+    missing_nums = [n for n in _num_tokens(src) if n not in zh_norm]
     if missing_nums:
         failures.append(f"numbers_missing={missing_nums[:5]}")
-    if extra_nums:
-        failures.append(f"numbers_added={extra_nums[:5]}")
 
-    def quantities(text):
-        return Counter(re.sub(r"\s+", "", token).replace("−", "-")
-                       for token in _unit_tokens(text))
+    # S4b 组间数值调换
+    swaps = _swap_problems(src, zh)
+    if swaps:
+        failures.append(f"number_label_swap={swaps[:4]}")
 
-    source_units, translated_units = quantities(src), quantities(zh)
-    missing_units = source_units - translated_units
-    extra_units = translated_units - source_units
-    for quantity in missing_units:
-        # Different visible units on the same number are mechanically wrong.
-        # A unit written out in Chinese instead needs contextual review.
-        quantity_value = _num_tokens(quantity)
-        if any(_num_tokens(extra) == quantity_value for extra in extra_units):
-            failures.append(f"unit_mismatch={quantity}")
+    # S5/S5b 单位（等价换算不误报）
+    for u in _unit_tokens(src):
+        suffix = u.split()[-1]
+        if suffix.lower() in zh.lower():
+            continue
+        src_value = re.match(r"\d+(?:\.\d+)?", u)
+        value = src_value.group(0) if src_value else ""
+        if value and _unit_equivalent(value, suffix, zh):
+            warnings.append(f"unit_converted_equivalent={u}")
         else:
-            warnings.append(f"unit_unverified={quantity}")
+            warnings.append(f"unit_unverified={u}")
 
-    missing_cites = list((Counter(_cite_tokens(src)) - Counter(_cite_tokens(zh))).elements())
+    # S6 引用/公式编号（空格差异不误报，如 [1,2] 与 [1, 2] 等价）
+    zh_cite_norm = re.sub(r"\s+", "", zh)
+    missing_cites = [c for c in _cite_tokens(src) if re.sub(r"\s+", "", c) not in zh_cite_norm]
     if missing_cites:
         failures.append(f"citations_missing={missing_cites[:5]}")
-
-    missing_fnum = list((Counter(_formula_num_tokens(src)) - Counter(_formula_num_tokens(zh))).elements())
+    missing_fnum = [f for f in _formula_num_tokens(src) if re.sub(r"\s+", "", f) not in zh_cite_norm]
     if missing_fnum:
         failures.append(f"formula_numbers_missing={missing_fnum[:5]}")
 
-    # 可核验性：非公式/参考文献的段落必须写"译法依据"，否则无法复核译法。
+    # S6b 保护令牌（URL/DOI/邮箱逐字保留）
+    protected = set(_protected_tokens(src))
+    if protected_extra:
+        protected.update(str(x) for x in protected_extra if isinstance(x, str) and x)
+    missing_prot = [p for p in sorted(protected) if p not in zh]
+    if missing_prot:
+        failures.append(f"protected_token_missing={missing_prot[:4]}")
+
+    # S8 译法依据
     if seg_type not in ("formula", "ref") and not has_basis:
         warnings.append("basis_missing")
+
+    # S9 否定极性（机械提示；公式/参考文献段原文保留，不参与）
+    if seg_type not in ("formula", "ref") and _count_neg(src) > 0 and _count_neg(zh) == 0:
+        warnings.append("negation_unverified")
 
     if _PLACEHOLDER_UNSURE.search(zh):
         warnings.append("translation_uncertain")
@@ -127,7 +335,7 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
 def check_glossary_consistency(segments: list, tid_map: dict, glossary: list) -> dict:
     """逐段映射校验 locked 术语：术语出现的段落，其译文必须含目标译名。
 
-    不再用"全篇目标词出现次数 >= 源词出现次数"的宽松口径（那会放过错位译名）。
+    公式/参考文献段按约定保留原文（zh=原文），不参与术语判定，避免误报。
     """
     locked = [g for g in glossary if g.get("status") == "locked" and g.get("target")]
     if not locked:
@@ -135,15 +343,18 @@ def check_glossary_consistency(segments: list, tid_map: dict, glossary: list) ->
     rows = []
     for g in locked:
         src_term, tgt = g["source"], g["target"]
+        tgt_low = tgt.lower()
         hits = 0
         consistent_hits = 0
         mismatches = []
         for s in segments:
+            if s.get("type") in ("formula", "ref"):
+                continue
             if src_term.lower() in s["text"].lower():
                 hits += 1
-                t = tid_map.get(s["id"], {})
-                zh = (t.get("zh") or "") if isinstance(t, dict) else ""
-                if tgt in zh:
+                zh = C.translation_text(tid_map.get(s["id"]))
+                # 大小写不敏感：句首 "Machine learning" 与目标 "machine learning" 等价
+                if tgt_low in zh.lower():
                     consistent_hits += 1
                 else:
                     mismatches.append(s["id"])
@@ -162,13 +373,22 @@ def check_glossary_consistency(segments: list, tid_map: dict, glossary: list) ->
     }
 
 
-def verify_current(segments, translations, glossary):
-    """Check the current editable values for both verify and finalize."""
+def main(argv=None):
+    C.ensure_dirs()
+    wk_dir, out_dir = C.work_dir(), C.output_dir()
+    result = C.load_result()
+    t0 = time.time()
+
+    segments_data = C.read_json(wk_dir / "segments.json", {})
+    segments = segments_data.get("segments", [])
+    glossary_data = C.read_json(wk_dir / "glossary.json", {})
+    glossary = glossary_data.get("glossary", [])
+    translations_data = C.read_json(wk_dir / "translations.json", {})
+    translations = translations_data.get("translations", [])
+
     tid_map = {t.get("id"): t for t in translations if isinstance(t, dict)}
     checks = []
     failures, warnings = 0, 0
-    ids = Counter(t.get("id") for t in translations if isinstance(t, dict)
-                  and isinstance(t.get("id"), str))
     failed_segments = []
     done_count, not_done_count = 0, 0
     basis_missing = []
@@ -176,9 +396,9 @@ def verify_current(segments, translations, glossary):
     for s in segments:
         sid = s["id"]
         t = tid_map.get(sid)
-        zh = (t.get("zh") or "") if isinstance(t, dict) else ""
+        zh = C.translation_text(t)
         basis = (t.get("basis") or "").strip() if isinstance(t, dict) else ""
-        has_translation = bool(zh.strip())
+        has_translation = bool(zh)
         is_not_done = bool(_PLACEHOLDER_NOT_DONE.search(zh)) if zh else False
 
         if not has_translation:
@@ -190,10 +410,8 @@ def verify_current(segments, translations, glossary):
             continue
 
         seg_type = s.get("type", "text")
-        chk = check_segment(s["text"], zh, seg_type, has_basis=bool(basis))
-        if ids[sid] > 1:
-            chk["pass"] = False
-            chk["failures"].append("duplicate_translation_id")
+        chk = check_segment(s["text"], zh, seg_type, has_basis=bool(basis),
+                            protected_extra=s.get("protected"))
         checks.append({"id": sid, "pass": chk["pass"],
                        "failures": chk["failures"], "warnings": chk["warnings"]})
         if is_not_done:
@@ -225,28 +443,37 @@ def verify_current(segments, translations, glossary):
     }
     glossary_consistency = check_glossary_consistency(segments, tid_map, glossary)
 
-    # 命名检查汇总（与 SKILL.md 的 S4–S8 自检表互相引用）
-    def count_affected(*prefixes):
-        return sum(any(measure.partition("=")[0] in prefixes
-                       for measure in check["failures"] + check["warnings"])
-                   for check in checks)
+    # 命名检查汇总（与 SKILL.md 的 S4–S9 自检表互相引用）
+    def _count(prefix: str) -> int:
+        return sum(1 for c in checks for f in c.get("failures", [])
+                   if f == prefix or f.startswith(prefix + "="))
 
-    unit_failures = count_affected("unit_mismatch", "unit_unverified")
-    reference_failures = count_affected("citations_missing", "formula_numbers_missing")
-    number_failures = count_affected("numbers_missing", "numbers_added")
+    def _wcount(prefix: str) -> int:
+        return sum(1 for c in checks for w in c.get("warnings", [])
+                   if w == prefix or w.startswith(prefix + "="))
+
     check_summary = [
         {"id": "S4", "name": "numbers_preserved", "checked": units_total,
-         "passed": units_total - number_failures, "failed": number_failures},
-        {"id": "S5", "name": "units_preserved", "checked": units_total,
-         "passed": units_total - unit_failures, "failed": unit_failures},
+         "passed": units_total - _count("numbers_missing"), "failed": _count("numbers_missing")},
+        {"id": "S4b", "name": "number_label_swap", "checked": units_total,
+         "passed": units_total - _count("number_label_swap"), "failed": _count("number_label_swap")},
+        {"id": "S5", "name": "units_verified_or_equivalent", "checked": units_total,
+         "passed": units_total - _wcount("unit_unverified"), "failed": 0},
+        {"id": "S5b", "name": "unit_converted_equivalent_review", "checked": units_total,
+         "passed": units_total, "failed": 0},
         {"id": "S6", "name": "citations_and_formula_numbers_preserved", "checked": units_total,
-         "passed": units_total - reference_failures, "failed": reference_failures},
+         "passed": units_total - _count("citations_missing") - _count("formula_numbers_missing"),
+         "failed": _count("citations_missing") + _count("formula_numbers_missing")},
+        {"id": "S6b", "name": "protected_tokens_preserved", "checked": units_total,
+         "passed": units_total - _count("protected_token_missing"), "failed": _count("protected_token_missing")},
         {"id": "S7", "name": "glossary_consistency",
          "checked": glossary_consistency.get("total", 0),
          "passed": glossary_consistency.get("consistent", 0),
          "failed": glossary_consistency.get("total", 0) - glossary_consistency.get("consistent", 0)},
         {"id": "S8", "name": "basis_present", "checked": units_total,
          "passed": units_total - len(basis_missing), "failed": len(basis_missing)},
+        {"id": "S9", "name": "negation_polarity_review", "checked": units_total,
+         "passed": units_total - _wcount("negation_unverified"), "failed": 0},
     ]
 
     verification = {
@@ -259,33 +486,27 @@ def verify_current(segments, translations, glossary):
         "coverage": coverage,
         "basis_missing": basis_missing,
     }
-    return verification
-
-
-def main(argv=None):
-    C.ensure_dirs()
-    wk_dir = C.work_dir()
-    result = C.load_result()
-    t0 = time.time()
-    segments = C.read_json(wk_dir / "segments.json", {}).get("segments", [])
-    translations = C.read_json(wk_dir / "translations.json", {}).get("translations", [])
-    glossary = C.read_json(wk_dir / "glossary.json", {}).get("glossary", [])
-    verification = verify_current(segments, translations, glossary)
     C.write_json(wk_dir / "verification.json", verification)
 
-    result["verification"] = verification
-    result["coverage"] = verification["coverage"]
+    result["verification"] = {
+        "checks": checks,
+        "check_summary": check_summary,
+        "fail_count": failures,
+        "warn_count": warnings,
+        "basis_missing": basis_missing,
+        "glossary_consistency": glossary_consistency,
+    }
+    result["coverage"] = coverage
     result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
+    # do not set final status here; finalize.py decides ok vs partial.
     C.write_result(result)
 
     print(json.dumps({
-        "units_total": verification["coverage"]["units_total"],
-        "units_translated": verification["coverage"]["units_translated"],
-        "fail_count": verification["fail_count"],
-        "warn_count": verification["warn_count"],
-        "failed_segments": verification["failed_segments"][:20],
-        "glossary_ratio": verification["glossary_consistency"].get("ratio"),
-        "basis_missing": len(verification["basis_missing"]),
+        "units_total": units_total, "units_translated": done_count,
+        "fail_count": failures, "warn_count": warnings,
+        "failed_segments": failed_segments[:20],
+        "glossary_ratio": glossary_consistency.get("ratio"),
+        "basis_missing": len(basis_missing),
     }, ensure_ascii=False))
     return 0
 

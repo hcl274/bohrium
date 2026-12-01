@@ -107,10 +107,12 @@ def load_result() -> dict:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         if isinstance(data, dict):
-            # Ensure all 16 keys exist, but preserve values already written by
+            # Ensure all 17 keys exist, but preserve values already written by
             # earlier pipeline steps (artifacts, evidence, ...).
             skeleton = result_skeleton()
-            skeleton.update(data)
+            for key in _RESULT_FIELDS:
+                if key in data:
+                    skeleton[key] = data[key]
             return skeleton
     except Exception:
         pass
@@ -123,7 +125,9 @@ def write_result(result: dict) -> Path:
     path = output_dir() / "result.json"
     skeleton = result_skeleton()
     if isinstance(result, dict):
-        skeleton.update(result)
+        for key in _RESULT_FIELDS:
+            if key in result:
+                skeleton[key] = result[key]
     tmp = path.with_suffix(".json.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -271,7 +275,7 @@ def find_output_contract(case: dict):
     if isinstance(case, dict):
         for key, value in case.items():
             norm = re.sub(r"[^a-z0-9]", "", str(key).lower())
-            if norm in ("outputcontract", "outputschema", "contract") and isinstance(value, (dict, list)):
+            if norm in ("outputcontract", "outputschema", "contract") and isinstance(value, dict):
                 return value
         for value in case.values():
             found = find_output_contract(value)
@@ -290,16 +294,16 @@ def find_case_id(case: dict) -> str:
     if isinstance(case, dict):
         for key in ("case_id", "caseId", "id", "task_id", "taskId"):
             v = case.get(key)
-            if (isinstance(v, str) and v.strip()) or type(v) in (int, float):
-                return v
+            if isinstance(v, str) and v.strip():
+                return v.strip()
         for value in case.values():
             found = find_case_id(value)
-            if found != "unknown":
+            if found:
                 return found
     elif isinstance(case, list):
         for item in case:
             found = find_case_id(item)
-            if found != "unknown":
+            if found:
                 return found
     return "unknown"
 
@@ -320,3 +324,14 @@ def normalize_quote(text: str) -> str:
 
 def normalize_quote_corpus(text: str) -> str:
     return normalize_quote(text)
+
+
+def translation_text(t) -> str:
+    """Target-language text of one translation record (direction-agnostic).
+
+    English->Chinese runs write the `zh` key; Chinese->English runs may write
+    `target` instead. Both are accepted everywhere translations are consumed.
+    """
+    if not isinstance(t, dict):
+        return ""
+    return (t.get("zh") or t.get("target") or "").strip()

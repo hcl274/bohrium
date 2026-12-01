@@ -15,10 +15,11 @@
   extract   读取 corpus-manifest.json + material.json + primary/secondary-material.json，
             构建统一段落库（source_id + paragraph_id + text），写 segments.json + corpus.json
   check     校验 graph.json / part_*.json（节点/边/对齐/查询），产出 detail verification.json
-  selftest  跑负例夹具（含跨篇误归因反例）
+  selftest  跑负例夹具（含跨篇误归因、段落锚冲突、部分证据反例）+ 正例全通过回归
+  demo      用 resources/demo_corpus.json + demo_graph.json 端到端跑一遍（不碰 /app/output）
   finalize  无条件组装 graph.json + annotations.jsonl + result.json，按规则定 status
 
-用法：python3 graph.py extract|check|selftest|finalize
+用法：python3 graph.py extract|check|selftest|demo|finalize
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ import time
 from pathlib import Path
 
 import _common as C
+
+VERSION = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -123,11 +126,14 @@ def _find_paragraphs(obj, out: list, source_id: str, depth: int = 0) -> None:
         rid = _get_first(obj, ("id", "@id"))
         if rid is not None and _looks_like_doi(str(rid)):
             sid = rid
-    sid = str(sid).strip() if sid is not None else source_id
+    sid = str(sid).strip() if sid is not None and str(sid).strip() else source_id
 
-    if text and len(text) >= 20:
-        pid = _get_first(obj, _ALIASES_PID)
-        pid = str(pid).strip() if pid is not None else f"para-{len(out) + 1}"
+    # Keep short paragraphs when they carry an explicit JATS paragraph id
+    # (a quote from a short paragraph must still be verifiable); apply the
+    # 20-char cutoff only to auto-numbered paragraphs.
+    pid_raw = _get_first(obj, _ALIASES_PID)
+    if text and (len(text) >= 20 or pid_raw is not None):
+        pid = str(pid_raw).strip() if pid_raw is not None else f"para-{len(out) + 1}"
         out.append({"source_id": sid, "paragraph_id": pid, "text": text})
 
     for v in obj.values():
@@ -176,6 +182,9 @@ def _read_material_files(in_dir: Path) -> list:
         d = _load_json(p)
         sid = _resolve_file_sid(d, canon_papers, fallback)
         _find_paragraphs(d, paragraphs, sid)
+        for para in paragraphs:
+            if para["source_id"] == sid and "_file" not in para:
+                para["_file"] = fname
 
     # merged index carries explicit per-paragraph source_id.
     p = in_dir / "material.json"
@@ -206,11 +215,20 @@ def _read_material_files(in_dir: Path) -> list:
 # extract
 # ---------------------------------------------------------------------------
 
-def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
-    started = time.time()
+def _build_corpus(in_dir: Path) -> tuple:
+    """Extract the unified paragraph corpus from the input directory.
+
+    Returns (corpus, paragraphs, file_of) where file_of maps each source_id to
+    the material file it was read from (first file wins).
+    """
     papers = _find_papers(in_dir)
     paragraphs = _read_material_files(in_dir)
     sources = sorted({p["source_id"] for p in paragraphs}) or ["unknown"]
+
+    file_of = {}
+    for p in paragraphs:
+        if p.get("_file") and p["source_id"] not in file_of:
+            file_of[p["source_id"]] = p["_file"]
 
     segments = []
     for i, p in enumerate(paragraphs, start=1):
@@ -223,6 +241,17 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
         "paragraph_count": len(paragraphs),
         "paragraphs": segments,
     }
+    return corpus, paragraphs, file_of
+
+
+def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
+    started = time.time()
+    papers = _find_papers(in_dir)
+    corpus, paragraphs, file_of = _build_corpus(in_dir)
+    sources = corpus["sources"]
+    if sources == ["unknown"] and not paragraphs:
+        sources = []
+
     wk_dir.mkdir(parents=True, exist_ok=True)
     C.write_json(wk_dir / "segments.json", corpus)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -234,6 +263,7 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
         pass
 
     # per-paper source metadata (DOI/authors/license come from the manifest)
+    result["sources"] = []
     for i, sid in enumerate(sources, start=1):
         meta = {}
         for p in papers:
@@ -241,8 +271,7 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
                 meta = p
                 break
         result.setdefault("sources", []).append({
-            "id": f"S{i}", "file": "primary-material.json" if i == 1 else
-                   ("secondary-material.json" if i == 2 else "material.json"),
+            "id": f"S{i}", "file": file_of.get(sid, "material.json"),
             "kind": "jats_text",
             "doi": meta.get("doi") if isinstance(meta, dict) else None,
             "title": meta.get("title") if isinstance(meta, dict) else None,
@@ -288,6 +317,7 @@ def _build_para_map(corpus: dict):
         text = C.normalize_quote(s.get("text", ""))
         if key in para_map and para_map[key] != text:
             # A source/paragraph pair must uniquely identify its content.
+            # Conflicting text under one anchor cannot verify any quote.
             para_map[key] = ""
         else:
             para_map[key] = text
@@ -295,8 +325,6 @@ def _build_para_map(corpus: dict):
 
 
 def _quote_ok(q: str, sid, pid, para_map: dict) -> bool:
-    if not q:
-        return False
     key = (sid, pid)
     if key not in para_map:
         return False
@@ -317,6 +345,7 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
     known_sources = {s.get("source_id") for s in corpus.get("paragraphs", [])}
     node_ids = {n.get("id") for n in nodes if isinstance(n, dict)}
     edge_ids = {e.get("id") for e in edges if isinstance(e, dict)}
+    node_names = {n.get("id"): C.normalize_quote(str(n.get("name", ""))) for n in nodes if isinstance(n, dict)}
 
     checks = []
     warnings = []
@@ -352,6 +381,12 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
             if sid and pid and q and (sid, pid) in para_map and not _quote_ok(q, sid, pid, para_map):
                 problems.append("bad_quote_or_misattributed")
         check_item(n, "node", ("id", "name", "type", "source_id", "paragraph_id", "quote"), problems, node_extras)
+        # non-fatal quality signal: the node's own quote should mention its name
+        if isinstance(n, dict) and n.get("name") and n.get("quote"):
+            qn = C.normalize_quote(str(n.get("quote", "")))
+            if qn and node_names.get(n.get("id"), "") and node_names[n.get("id")] not in qn:
+                warnings.append({"id": n.get("id"), "problem": "node_quote_missing_name",
+                                 "hint": "节点 quote 应包含该实体在原文的表述"})
 
     for e in edges:
         if not isinstance(e, dict):
@@ -379,6 +414,14 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
                 problems.append("bad_quote_or_misattributed")
         check_item(e, "edge", ("id", "source", "target", "relation", "direction", "source_id", "paragraph_id", "quote", "evidence_strength"),
                    problems, edge_extras)
+        # non-fatal quality signal: the edge quote should mention both endpoint names
+        if isinstance(e, dict) and e.get("quote"):
+            qe = C.normalize_quote(str(e.get("quote", "")))
+            sn = node_names.get(e.get("source"), "")
+            tn = node_names.get(e.get("target"), "")
+            if qe and sn and tn and (sn not in qe or tn not in qe):
+                warnings.append({"id": e.get("id"), "problem": "edge_quote_missing_endpoint_name",
+                                 "hint": "边 quote 应同时包含起点与终点实体在原文的表述"})
 
     for a in alignments:
         if not isinstance(a, dict):
@@ -394,7 +437,8 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
                 problems.append(f"bad_alignment_kind={a.get('kind')}")
             if not a.get("basis"):
                 problems.append("missing_basis")
-            # optional alignment evidence quote: verify if structured enough
+            # optional alignment evidence quote: verify if structured enough;
+            # a partially filled evidence record cannot be verified.
             ev = a.get("evidence")
             if isinstance(ev, dict):
                 q, sid, pid = ev.get("quote"), ev.get("source_id"), ev.get("paragraph_id")
@@ -549,12 +593,22 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         {"source_id": "10.1000/p1", "paragraph_id": "S1-P1", "text": "Alpha uses method X for task A."},
         {"source_id": "10.2000/p2", "paragraph_id": "S2-P1", "text": "Beta uses method Y for task B."},
     ]}
+    # conflicting anchor: same source+paragraph id maps to two different texts,
+    # so no quote may be verified against that location.
+    corpus_conflict = {"paragraphs": [
+        {"source_id": "10.1000/p1", "paragraph_id": "S1-P1", "text": "Alpha uses method X for task A."},
+        {"source_id": "10.1000/p1", "paragraph_id": "S1-P1", "text": "Alpha uses method Z for task A."},
+    ]}
     cases = [
-        ("fabricated_quote", {"nodes": [{"id": "n-0001", "name": "M", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "not in the paper"}]}, "bad_quote_or_misattributed"),
+        ("fabricated_quote", {"nodes": [{"id": "n-0001", "name": "M", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "not in the paper"}]},
+         ["bad_quote_or_misattributed"], corpus1),
         ("unmapped_relation", {"nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"}],
-                                "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "invented_rel", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"}]}, "unmapped_relation"),
-        ("missing_field", {"nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]}, "missing_quote"),
-        ("few_queries", {"nodes": [], "edges": [], "alignments": [], "queries": [{"id": "q1", "question": "?", "results": []}]}, "need_3_queries"),
+                               "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "invented_rel", "direction": "n-0001 -> n-0002", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha", "evidence_strength": "direct"}]},
+         ["unmapped_relation"], corpus1),
+        ("missing_field", {"nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+         ["missing_quote"], corpus1),
+        ("few_queries", {"nodes": [], "edges": [], "alignments": [], "queries": [{"id": "q1", "question": "?", "results": []}]},
+         ["need_3_queries_got_1"], corpus1),
         ("cross_paper_misattribution", {
             "nodes": [
                 {"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
@@ -570,16 +624,118 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
                 {"id": "q2", "question": "x", "results": ["n-0002"]},
                 {"id": "q3", "question": "x", "results": ["n-0001", "n-0002"]},
             ],
-        }, "bad_quote_or_misattributed"),
+        }, ["bad_quote_or_misattributed"], corpus1),
+        ("conflicting_anchor", {
+            "nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"}],
+        }, ["bad_quote_or_misattributed"], corpus_conflict),
+        ("partial_query_evidence", {
+            "nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"}],
+            "edges": [], "alignments": [],
+            "queries": [
+                {"id": "q1", "question": "x", "results": ["n-0001"], "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1"}]},
+                {"id": "q2", "question": "x", "results": ["n-0001"]},
+                {"id": "q3", "question": "x", "results": ["n-0001"]},
+            ],
+        }, ["query_evidence_bad_quote_or_misattributed"], corpus1),
+        ("missing_edge_direction_strength", {
+            "nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
+                      {"id": "n-0002", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"}],
+            "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses",
+                       "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha uses method X"}],
+        }, ["missing_direction", "missing_evidence_strength"], corpus1),
     ]
     caught, missed = [], []
-    for name, graph, _expect in cases:
-        checks, _w = _validate(graph, corpus1, vocab)
-        failing = [c for c in checks if not c["pass"]]
-        (caught if failing else missed).append(name)
+    for name, graph, expect, corpus in cases:
+        checks, _w = _validate(graph, corpus, vocab)
+        problems = [p for c in checks if not c["pass"] for p in c.get("problems", [])]
+        (caught if all(any(e in p for p in problems) for e in expect) else missed).append(name)
+
+    # positive case: a fully valid graph must pass every structural check.
+    valid_graph = {
+        "nodes": [
+            {"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
+            {"id": "n-0002", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"},
+            {"id": "n-0003", "name": "Beta", "type": "method", "source_id": "10.2000/p2", "paragraph_id": "S2-P1", "quote": "Beta"},
+            {"id": "n-0004", "name": "method Y", "type": "method", "source_id": "10.2000/p2", "paragraph_id": "S2-P1", "quote": "method Y"},
+        ],
+        "edges": [
+            {"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses", "direction": "n-0001 -> n-0002",
+             "conditions": "", "source_id": "10.1000/p1", "paragraph_id": "S1-P1",
+             "quote": "Alpha uses method X", "evidence_strength": "direct"},
+            {"id": "e-0002", "source": "n-0003", "target": "n-0004", "relation": "uses", "direction": "n-0003 -> n-0004",
+             "conditions": "", "source_id": "10.2000/p2", "paragraph_id": "S2-P1",
+             "quote": "Beta uses method Y", "evidence_strength": "direct"},
+            {"id": "e-0003", "source": "n-0002", "target": "n-0004", "relation": "compares", "direction": "n-0002 -> n-0004",
+             "conditions": "跨篇比较", "source_id": "10.1000/p1", "paragraph_id": "S1-P1",
+             "quote": "Alpha uses method X for task A.", "evidence_strength": "indirect"},
+        ],
+        "alignments": [
+            {"node_a": "n-0001", "node_b": "n-0003", "kind": "distinct", "basis": "不同论文中的不同对象", "evidence": ""},
+        ],
+        "queries": [
+            {"id": "q1", "question": "x", "results": ["n-0001"], "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+            {"id": "q2", "question": "x", "results": ["n-0003"], "evidence": [{"quote": "Beta", "source_id": "10.2000/p2", "paragraph_id": "S2-P1"}]},
+            {"id": "q3", "question": "x", "results": ["e-0001"], "evidence": [{"quote": "Alpha uses method X", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+        ],
+    }
+    checks_pos, warn_pos = _validate(valid_graph, corpus1, vocab)
+    positive_ok = all(c["pass"] for c in checks_pos)
 
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
+        "positive_case_pass": positive_ok,
+        "passed": len(missed) == 0 and positive_ok,
+    }, ensure_ascii=False))
+
+
+def cmd_demo(skill_root: Path, wk_dir: Path) -> None:
+    """End-to-end demo on bundled synthetic fixtures, touching only a temp dir.
+
+    Proves the full pipeline (corpus build -> check -> status decision) runs
+    with zero external input and zero model requests. Does not touch
+    /app/output or the current result.json.
+    """
+    import tempfile
+    base = Path(tempfile.mkdtemp(prefix="demo-", dir=str(wk_dir)))
+    in_dir = base / "input"
+    work = base / "work"
+    out_dir = base / "output"
+    for d in (in_dir, work, out_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    corpus_fixture = C.read_json(skill_root / "resources" / "demo_corpus.json", {})
+    if not isinstance(corpus_fixture, dict):
+        print(json.dumps({"status": "failed", "error": "resources/demo_corpus.json missing or invalid"}))
+        return
+    for name, obj in corpus_fixture.items():
+        C.write_json(in_dir / f"{name}.json", obj)
+    demo_graph = C.read_json(skill_root / "resources" / "demo_graph.json", {})
+    if not isinstance(demo_graph, dict):
+        print(json.dumps({"status": "failed", "error": "resources/demo_graph.json missing or invalid"}))
+        return
+    C.write_json(work / "part_1.json", demo_graph)
+
+    corpus, paragraphs, _file_of = _build_corpus(in_dir)
+    C.write_json(work / "segments.json", corpus)
+    C.write_json(out_dir / "corpus.json", corpus)
+    verification = _run_check(work, skill_root)
+    coverage = _coverage_of(demo_graph, verification["checks"], verification["source_count"])
+    missing = _missing_information(demo_graph, verification, verification["source_count"])
+    status = _decide_status(verification, coverage, missing)
+    C.write_json(out_dir / "graph.json", demo_graph)
+    print(json.dumps({
+        "status": status,
+        "nodes": len(demo_graph.get("nodes", [])),
+        "edges": len(demo_graph.get("edges", [])),
+        "alignments": len(demo_graph.get("alignments", [])),
+        "queries": len(demo_graph.get("queries", [])),
+        "paragraphs": corpus.get("paragraph_count", 0),
+        "fail_count": verification["fail_count"],
+        "warn_count": verification["warn_count"],
+        "warnings": verification["warnings"][:10],
+        "missing_information": missing,
+        "passed": status == "ok" and verification["fail_count"] == 0,
+        "workdir": str(base),
     }, ensure_ascii=False))
 
 
@@ -601,6 +757,8 @@ _FIELD_REASONS = {
     ("edge", "source_id"): ("edge.source_id", "边来源缺失"),
     ("edge", "paragraph_id"): ("edge.paragraph_id", "边段落定位缺失"),
     ("edge", "quote"): ("edge.quote", "边引文缺失"),
+    ("edge", "direction"): ("edge.direction", "边方向缺失"),
+    ("edge", "evidence_strength"): ("edge.evidence_strength", "边证据强度缺失"),
     ("alignment", "node_a"): ("alignment.node_a", "对齐节点 A 缺失"),
     ("alignment", "node_b"): ("alignment.node_b", "对齐节点 B 缺失"),
     ("alignment", "kind"): ("alignment.kind", "对齐类型缺失"),
@@ -662,6 +820,8 @@ def _decide_status(verification: dict, coverage: dict, missing: list) -> str:
 
 def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> None:
     graph = _load_graph(wk_dir)
+    # Always re-run the structural check on the final assembled graph; never
+    # trust a stale verification.json from an earlier pass.
     verification = _run_check(wk_dir, skill_root)
     coverage = _coverage_of(graph, verification.get("checks", []), verification.get("source_count", 0))
     missing = _missing_information(graph, verification, verification.get("source_count", 0))
@@ -762,7 +922,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         "warn_count": verification.get("warn_count", 0),
         "warnings": verification.get("warnings", []),
     }
-    result["runtime"]["script_versions"] = {"graph.py": "1.1.0"}
+    result["runtime"]["script_versions"] = {"graph.py": VERSION}
     result.setdefault("changes", []).append({
         "where": "sources", "message": "每节点/边独立绑定 source_id + paragraph_id（JATS 段落 ID，非 PDF 页码）",
     })
@@ -770,6 +930,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         result.setdefault("uncertainty", []).append("存在结构校验失败项或覆盖率缺口，详见 verification/coverage。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效图谱，需人工确认材料与抽取执行是否正常。")
+    # Fill any case-declared output_contract keys with produced artifacts and
+    # record gaps; this may downgrade an optimistic ok to partial.
     C.fill_contract(result, {**primary, "graph": graph, "knowledge_graph": graph})
     status = result["status"]
     C.write_result(result)
@@ -785,7 +947,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    valid = ("extract", "check", "selftest", "finalize")
+    valid = ("extract", "check", "selftest", "demo", "finalize")
     if not args or args[0] not in valid:
         print(__doc__)
         return 0
@@ -798,6 +960,9 @@ def main(argv=None):
 
     if cmd == "selftest":
         cmd_selftest(skill_root, wk_dir, result)
+        return 0
+    if cmd == "demo":
+        cmd_demo(skill_root, wk_dir)
         return 0
     if cmd == "extract":
         result["status"] = "partial"

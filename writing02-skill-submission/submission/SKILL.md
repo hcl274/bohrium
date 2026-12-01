@@ -20,17 +20,19 @@ license: MIT
 
 - 输入 `/input`：原稿（`.md/.txt/.tex` 或 `case.json` 内嵌正文；**`task.md`/`README` 不是原稿，脚本已排除**）、`case.json`（可能带术语表、风格约束、`output_contract`）、`task.md`。
 - 工作 `/app/work`：`segments.json`、`protected.json`、`polished.json`、`changes.json`、`verification.json`。
-- 输出 `/app/output`：`polished.md`、`changes.csv`、`before_after.md`（任务要求双语时另写 `bilingual.md`）、`result.json`（17 字段 + `output_contract` 回填 + `case_id` + `missing_information`）。
+- 输出 `/app/output`：`polished.md`、`changes.csv`、`before_after.md`（任务要求双语时必须有 `bilingual.md`；脚本在缺失时按段落自动生成原文/改文并列兜底稿）、`result.json`（17 字段 + `output_contract` 原样回填 + `case_id` + `missing_information`）。
+- `case_id` 与输入一致：取 `case.json` 里的 id，取不到时回退输入目录名（`input:<目录名>`），最后才 `unknown`。
+- 目标文体（语域）：从 `case.json`/`task.md` 识别期刊论文/学位论文/基金申请书/审稿回复/英文摘要；未明说时按默认中性学术语域处理并写入 `uncertainty`。
 
 ## Workflow
 
 1. **读契约与输入**：读 `case.json`/`task.md` 里的 `output_contract` 与风格/术语约束，确定必填字段与目标语域；用 `_find_source` 发现原稿（排除 `task.md`/`README`，优先 `manuscript/draft/paper/article/fulltext/...` 命名的 `.md/.txt/.tex`，回退到 `case.json` 内嵌正文）。
-2. **切段/切句 + 保护 span**：`python3 /skills/weekly-skill/scripts/polish.py prepare`。按段切分、按句切分，识别保护性 span（数字、单位、引用编号、公式、图表指向），写 `work/segments.json` + `work/protected.json` 并落盘早期 `partial` result。
-3. **逐句最小编辑 + 记录**：读术语表与风格指南，逐句润色，写 `work/polished.json`（每段 `polished` 全文）与 `work/changes.json`：`{"changes":[{"position":"seg-001-s01","original":"原文","revised":"改文","type":"grammar","reason":"一句话理由"}]}`。`type` 只取 `resources/edit_types.json` 词表；没改的句子不进 changes。
+2. **切段/切句 + 保护 span**：`python3 /skills/weekly-skill/scripts/polish.py prepare`。按段切分、按句切分，识别保护性 span（数字、单位、引用编号、公式、图表指向），写 `work/segments.json` + `work/protected.json` 并落盘早期 `partial` result；检测多文种混排（中英日等）并写 `degradations`。
+3. **逐句最小编辑 + 记录**：读术语表与风格指南，逐句润色，写 `work/polished.json`（每段 `polished` 全文）与 `work/changes.json`：`{"changes":[{"position":"seg-001-s01","original":"原文","revised":"改文","type":"grammar","reason":"一句话理由"}]}`。`type` 只取 `resources/edit_types.json` 词表；没改的句子不进 changes。任务要求双语时同时写 `work/bilingual.json` 或在 finalize 前人工写好 `/app/output/bilingual.md`。
 4. **机械核验**：`python3 /skills/weekly-skill/scripts/polish.py verify`。跑 `## Validation` 里的全部检查，写 `work/verification.json` 并回填 `result.verification`/`result.coverage`。
 5. **确定性回退**：`python3 /skills/weekly-skill/scripts/polish.py repair`。把“保护项被改/限定漂移/否定被删/未润色”的句子级回退原文（无法逐句映射才整段回退），删除对应 change，重跑 verify；未命中机械失败的段落/句子不动。
-6. **无条件收尾（状态自洽）**：`python3 /skills/weekly-skill/scripts/polish.py finalize`。组装 `polished.md` + `changes.csv` + `before_after.md`，汇总 `missing_information`，由 `segments_polished/fail_count/missing_information` 算 `ok/partial/failed`，写 `result.json`。
-7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字篡改/限定加强/限定削弱/引用删除/数学改动/否定移除/中文限定/中文否定必须被拒）。
+6. **无条件收尾（状态自洽）**：`python3 /skills/weekly-skill/scripts/polish.py finalize`。组装 `polished.md` + `changes.csv` + `before_after.md`，任务要求双语但缺 `bilingual.md` 时自动生成逐段原文/改文并列兜底稿；汇总 `missing_information`，由 `segments_polished/fail_count/missing_information` 算 `ok/partial/failed`，写 `result.json`（含 case_id 回退、语域识别、runtime 真实耗时）。
+7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字/单位篡改、限定加强、限定削弱、引用删除、图表指向改动、数学改动、否定移除、中文限定、中文否定必须被拒），结果落盘 `result.verification.selftest`。
 
 ## Validation
 
@@ -47,12 +49,17 @@ license: MIT
 | 症状 | 动作 |
 |---|---|
 | 找不到原稿（无 `.md/.txt/.tex`、`case.json` 无内嵌正文） | `prepare` 记 `error`，`status=failed`；`task.md`/`README` 被排除，不误当原稿 |
+| 无润色工作稿直接 finalize（polished.json 缺失/为空） | 改稿按原文交付，`status=partial` + `degradations` + `pending_human`，退出码 0，不空跑 |
 | 数字/单位/引用/公式/图表被改 | verify 报 `protected_changed` → `repair` 句子级回退原文并删除对应 change，重跑 verify |
 | 限定词被加强或削弱、否定被删 | verify 报 `hedge_strengthened/hedge_weakened/negation_removed` → `repair` 句子级回退原文 |
 | `status=locked` 术语译名缺失 | verify 报 `locked_term_missing` → 按术语表改回目标译法，重跑 verify |
 | 必填字段缺失（`case_id` unknown / 无 `summary` / 无 `artifacts` / `primary_result.document` 空） | finalize 写 `missing_information[{field,reason}]`，`status` 降 `partial`/`failed`，空字段不静默丢弃 |
 | 超长输入或逼近预算（约 780 秒 / 56 次请求） | 已写段落立即 `finalize`，落盘 `partial` 并保留已完成部分 |
 | 术语表内部冲突（同一 source 映射到多个 target） | 以第一条为准，`uncertainty` 标注冲突，交人工确认 |
+| 任务要求双语但 bilingual.md 缺失 | `finalize` 按段落自动生成原文/改文并列兜底对照稿，`uncertainty` 注明需人工补译 |
+| 目标文体未明确 | 默认中性学术语域（第三人称、客观、不加强结论），写 `primary_result.document.register` + `uncertainty` |
+| 中英日等多文种混排 | `prepare` 检测假名等文种写 `degradations`；日文内容原样保留，仅润色中英文句子 |
+| `case.json` 无 case_id | 回退输入目录名（`input:<目录名>`），仍无则 `unknown` 并进 `missing_information` |
 
 ## 预算
 
@@ -75,15 +82,12 @@ python3 /skills/weekly-skill/scripts/polish.py selftest   # 负路径：数字�
 
 ## 文件清单
 
-- `scripts/polish.py` 单脚本多子命令（prepare/verify/repair/selftest/finalize）
-- `scripts/_common.py` 路径、17 字段骨架、输入发现、quote 归一化、`missing_information` 追加工具
+- `scripts/polish.py` 入口编排（prepare/finalize/main，子命令分发到 `_checks.py`）
+- `scripts/_checks.py` 核验引擎（保护 span/切句/限定守恒/否定/术语/五要素/verify/repair/selftest/多文种检测）
+- `scripts/_common.py` 路径、17 字段骨架、输入发现、quote 归一化、BOM 容忍读取、`missing_information` 追加工具
 - `resources/edit_types.json` 修改类型受控词表
-- `resources/hedging_lexicon.json` 限定强度分级词表（weak/strong，中英）
+- `resources/hedging_lexicon.json` 限定强度分级词表（weak/strong，中英双向）
 - `resources/style_guide.md` 文体/风格指南 + 术语表格式（source/target/status/full/abbr）
 - `resources/glossary.json` 术语表示例（运行时以 case.json 内嵌术语表优先）
-- `resources/result_schema.json` result.json 字段说明（17 顶层字段 + 枚举 status）
+- `resources/result_schema.json` result.json 字段说明（17 顶层字段 + 枚举 status + selftest）
 - `examples/example_result.json` 最小示意输出（标注为示例）
-
-## 终稿保护核验
-
-逐句比较类型、符号、单位及出现次数，正文不得删去原有保护项或新增材料外的数值、公式和引用。终稿每次重新核验当前文件。没有润色正文的段落保留原文。案例明确要求双语而缺少对照稿时，结果列出缺项。

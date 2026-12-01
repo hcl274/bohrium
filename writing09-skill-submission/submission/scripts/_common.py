@@ -14,6 +14,7 @@ Design rules (competition runtime):
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -118,25 +119,58 @@ def load_result() -> dict:
 
 
 def write_result(result: dict) -> Path:
-    """Write result.json atomically; never raises."""
+    """Write result.json atomically; never raises.
+
+    The payload is sanitised so that no NaN/Infinity float can leak into the
+    JSON document: Python's json.dump would otherwise emit the bare tokens
+    ``NaN``/``Infinity``, which are invalid JSON and can crash a strict
+    verifier (e.g. ``JSON.parse`` or a schema validator) with a RuntimeError
+    even though the pipeline itself exited 0.
+    """
     ensure_dirs()
     path = output_dir() / "result.json"
     skeleton = result_skeleton()
     if isinstance(result, dict):
         # keep the 16 standard fields AND case-specific output_contract fields
         skeleton.update(result)
+    payload = _json_safe(skeleton)
     tmp = path.with_suffix(".json.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(skeleton, fh, ensure_ascii=False, indent=2)
+            json.dump(payload, fh, ensure_ascii=False, indent=2, allow_nan=False)
         tmp.replace(path)
     except Exception:
         try:
             with open(path, "w", encoding="utf-8") as fh:
-                json.dump(skeleton, fh, ensure_ascii=False, indent=2)
+                json.dump(payload, fh, ensure_ascii=False, indent=2, allow_nan=False)
         except Exception:
             pass
     return path
+
+
+def _json_safe(obj):
+    """Recursively replace non-finite floats (NaN/Inf) with their string form.
+
+    Dict keys are kept as-is; non-serialisable leaf objects degrade to str().
+    Never raises.
+    """
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, float):
+        if math.isnan(obj):
+            return "NaN"
+        if math.isinf(obj):
+            return "Infinity" if obj > 0 else "-Infinity"
+        return obj
+    if isinstance(obj, (str, int, bool)) or obj is None:
+        return obj
+    try:
+        json.dumps(obj, allow_nan=False)
+        return obj
+    except (TypeError, ValueError):
+        return str(obj)
 
 
 def record_error(result: dict, message: str, where: str = "pipeline") -> dict:
@@ -171,7 +205,7 @@ def write_json(path: Path, obj) -> bool:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump(obj, fh, ensure_ascii=False, indent=2)
+            json.dump(_json_safe(obj), fh, ensure_ascii=False, indent=2, allow_nan=False)
         return True
     except Exception:
         return False

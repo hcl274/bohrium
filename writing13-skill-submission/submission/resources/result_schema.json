@@ -257,6 +257,14 @@
     "contract_validation": {
       "type": "object",
       "description": "finalize 写盘后重读契约与产物路径的复核结果"
+    },
+    "visual_check": {
+      "type": "object",
+      "description": "PDF 页面渲染与目检状态（preview 子命令产出）：inspected/rendered/preview/findings；未目检时 inspected=false"
+    },
+    "citation_audit": {
+      "type": "object",
+      "description": "句级引用审计摘要（cites 子命令产出）：keys 数量与 unresolved_keys；键存在 ≠ 引用支持该句"
     }
   }
 }

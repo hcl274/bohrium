@@ -108,7 +108,8 @@ def load_result() -> dict:
             data = json.load(fh)
         if isinstance(data, dict):
             # Ensure all 16 keys exist, but preserve values already written by
-            # earlier pipeline steps (artifacts, evidence, ...).
+            # earlier pipeline steps (artifacts, evidence, ...) and any extra
+            # contract-specific keys produced for the case output_contract.
             skeleton = result_skeleton()
             skeleton.update(data)
             return skeleton
@@ -286,7 +287,7 @@ def find_output_contract(case: dict):
 
 
 def find_case_id(case):
-    """Preserve scalar case identifiers, including numeric identifiers."""
+    """Preserve the original case identifier, including numeric identifiers."""
     def find(obj):
         if isinstance(obj, dict):
             for key in ("case_id", "caseId", "id", "task_id", "taskId"):
@@ -311,7 +312,13 @@ def find_case_id(case):
 
 
 def fill_contract(result, produced):
-    """Populate declared output keys with available artifacts and track gaps."""
+    """Populate declared output keys with available artifacts and track gaps.
+
+    The case output_contract may declare keys beyond the 16 standard result
+    fields. Where a produced artifact exists for a declared key, attach it;
+    where a required key is still empty, record it in missing_information and
+    downgrade an optimistic ``ok`` to ``partial``.
+    """
     contract = result.get("output_contract")
     if isinstance(contract, dict):
         properties = contract.get("properties")
@@ -340,6 +347,7 @@ def fill_contract(result, produced):
     result["missing_information"].extend(unresolved)
     if unresolved and result.get("status") == "ok":
         result["status"] = "partial"
+
 
 def normalize_quote(text: str) -> str:
     """NFKC-normalise, collapse whitespace, restore hyphenated line breaks,

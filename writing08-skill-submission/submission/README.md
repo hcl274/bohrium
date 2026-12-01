@@ -1,4 +1,4 @@
-# intro-related-work-writing
+# intro-related-work-writing（v1.3.0）
 
 基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），引用落在具体论断，交付可复核的来源清单与论断—来源映射。
 
@@ -8,24 +8,26 @@
 
 1. 编造文献/作者/年份/数字 → 只用素材，缺失标 `unknown`。
 2. 相关工作按年份逐篇罗列 → 分组矩阵（问题/方法/数据）+ `related_work_no_grouping` 校验。
-3. 空白凭空说"尚未研究" → 空白段必须含已引文献，校验也会拦截常见无范围的绝对化空白写法。
+3. 空白凭空说"尚未研究" → 空白段必须含已引文献，校验也会拦截常见无范围的绝对化空白写法（`gap_overclaims_literature`）。
 4. 贡献无锚点 → 每条贡献必须有 图/表/节/实验/结果/数据 锚点（`contributions_missing_anchor` 校验）。
 5. "近年来受到广泛关注"空转铺垫 → 禁用词表 + 校验拦截。
 6. 引用挂空/编号不一致 → 编号一致性 + 逐句核查引用与对应论断（`citation_occurrence_without_claim`）。
+7. 四段彼此割裂 → 相邻段落尾/头部共享关键词校验（`section_bridge_weak` 警告）+ 钩子句/衔接句式模板。
+8. 引用错配/超范围转述 → 交叉核验（审稿模式）清单，按严重度处置并留痕。
+9. 删除文献后编号错乱 → `renumber N` 统一前移正文/映射/来源库。
+10. 预算不可复核 → `tick` 把模型请求数与耗时写回 `result.runtime`。
 
 ## 方法
 
-`prep` 在有来源且尚无 Agent 稿件时提前输出可续写的 `starter_draft.md`。摘录保留出处。研究空白与贡献留作待确认，`finalize` 的兜底结果为 `partial`。
+来源库建立 + 任务规格提取（目标期刊/语言/引用格式/必写章节）+ 逐段可执行模板 + 六条铁律 + 论断—来源映射 + 空白回应映射（`gap_response_map`）+ 跨文献比较矩阵（`comparison_matrix`）+ 机械核验。单脚本多子命令（`prep / sources / check / selftest / map / renumber / tick / finalize`）。
 
+`prep` 在有来源且尚无 Agent 稿件时提前输出可续写的 `starter_draft.md`（摘录保留出处，空白与贡献标待确认），`finalize` 的兜底结果为 `partial`；这样即使预算耗尽也有可继续编辑的部分交付。
 
-`prep` 优先按文献记录里的 `text_file` 关联输入文本，也支持唯一的文献键同名文件或文献摘要。`check` 与 `finalize` 在指定文献内查找引句并记录文件和可定位的行号。研究空白段的每个引用都需要本来源的引句。现阶段未自动核实该引句的语义支持范围或本文贡献。
-
-
-来源库建立 + 任务规格提取（目标期刊/语言/引用格式）+ 逐段可执行模板 + 六条铁律 + 论断—来源映射 + 机械核验。单脚本多子命令（`prep / sources / check / selftest / map / finalize`）。
+`prep` 优先按文献记录里的 `text_file` 关联输入文本，也支持唯一的文献键同名文件或文献摘要；PDF 用环境中的 `pdftotext` 按页读取文本层。`check` 与 `finalize` 在指定文献内查找引句并记录文件、页与行号。`evidence[].verified=true` 只表示「论断挂到带引用正文句 + 引句落在被引文献文本中」，语义支撑仍需按审稿模式清单逐条对照。
 
 ## 依赖
 
-核心使用 Python 标准库。PDF 文本层读取使用可选的系统工具 `pdftotext`，扫描件及不可读 PDF 需 Agent 补证。
+核心使用 Python 标准库。PDF 文本层读取使用可选的系统工具 `pdftotext`，扫描件及不可读 PDF 需 Agent 补证（标 `pending_human`）。
 
 ## 输入 / 输出
 
@@ -43,19 +45,26 @@
 ## 调用步骤
 
 ```bash
-python3 scripts/intro.py prep       # 建来源库 + 任务规格
+python3 scripts/intro.py prep       # 建来源库 + 任务规格（含 starter_draft 兜底稿）
 # 写 manuscript.json + claim_map.json（模板见 SKILL.md）
-python3 scripts/intro.py check      # 四段齐且按序/引用可回/分组/空白引用/贡献锚点/映射
+python3 scripts/intro.py check      # 四段齐且按序/引用可回/分组/空白引用/贡献锚点/映射/承接
+python3 scripts/intro.py tick 3 45  # 记录预算消耗（3 次请求 / 45 秒）
+python3 scripts/intro.py renumber 4 # 可选：删除来源 4 后统一重编号
 python3 scripts/intro.py finalize   # 组装 manuscript.md + sources_used.md + claim_source_map.md + change_log.md + result.json
 python3 scripts/intro.py selftest   # 正/负例夹具验证校验器本身
 ```
 
 ## 限制与失败处理
 
-- 只用素材，不编造；引用查不到原文标 `unknown`。
+- 只用素材，不编造；引用查不到原文标 `unknown`，写 `pending_human`。
 - 素材缺失/文献库空：写 degradation 且 `status=failed`。
-- 校验器只做可机械核验的部分（结构/引用/分组信号/锚点/映射）；语义层面的"转述是否与原文逐字一致"仍需人工或对照原文，缺原文时如实标 `pending_human`。
+- 校验器只做可机械核验的部分（结构/引用/分组信号/锚点/映射/承接/引句定位）；语义层面的"转述是否与原文一致、引用是否支撑论断"按审稿模式清单对照原文完成，缺原文时如实标 `pending_human`。
+- `renumber` 后 `gap_response_map` / `comparison_matrix` 中的编号需人工复查。
 
 ## 示例
 
 见 `examples/example_result.json`（示意输出，仅说明接口，非正式案例结果）。
+
+## 版本
+
+见 `CHANGELOG.md`。源码仓库：见 `GITHUB_URL.txt`。

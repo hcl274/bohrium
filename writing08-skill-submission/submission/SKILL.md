@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.8.0
+version: 1.3.0
 license: MIT
 ---
 
@@ -36,9 +36,20 @@ license: MIT
 4. **可选预检**：`python3 <skill_root>/scripts/intro.py check`。校验四段齐全且按序、每条 `[N]` 可回来源、相关工作有分组比较、空白段有引用、贡献有锚点、论断可映射、无空转铺垫。
 5. **只改 fail 项**：读 `work/verification.json` 的 `issues[]`，补引用/补分组/删空转/补锚点/补映射，重跑 check，直到 `fail_count=0` 且 `missing_information=[]`。
 5a. **限制研究空白的范围**：写明已审阅文献、具体设定或未覆盖场景，逐条核对依据。用已引文献支持针对该文献集合的陈述，避免推成整个领域没有研究。
-6. **收尾并核验终稿**：`python3 <skill_root>/scripts/intro.py finalize`。组装 `manuscript.md` + `sources_used.md` + `claim_source_map.md` + `change_log.md` + `result.json`（`evidence` 由 claim_map 自动生成，`missing_information` 列出空必填字段，`status` 由字段算）。
+6. **审稿模式交叉核验（定稿前）**：对每条带引用的论述，逐条确认引用确实支撑该论断（见 resources/prompts.md「交叉核验（审稿模式）」）：引用贡献错位/摘要不足以支撑/文献主题不匹配按严重度处置；`claim.quote` 的命中只证明文本存在，仍需读上下文判断语义支撑。
+7. **收尾并核验终稿**：`python3 <skill_root>/scripts/intro.py finalize`。组装 `manuscript.md` + `sources_used.md` + `claim_source_map.md` + `change_log.md` + `result.json`（`evidence` 由 claim_map 自动生成，`missing_information` 列出空必填字段，`status` 由字段算）。
 
 案例明确在 `required_sections` 或任务的「必写章节」中指定部分章节时，仅检查这些章节是否齐全。全文任务仍检查四段。没有必须单独运行 `check` 的依赖，`finalize` 会读取并核验当前稿件。仅被引用的来源缺元数据时记为缺口。原文不可获得时保留告警，有原文但引句错误或引用无对应论断仍须修正。
+
+### 改写与重编号
+
+- 删除文献后统一重编号：`python3 <skill_root>/scripts/intro.py renumber N`。正文 `[M]`、`claim_map`、`sources.json` 一并前移；失去引用的论断与清空映射的 claim 写入报告与 `uncertainty`，重跑 `check` 复核。`gap_response_map` / `comparison_matrix` 中的编号需人工复查。
+- 每次模型请求后用 `python3 <skill_root>/scripts/intro.py tick <requests> <elapsed_seconds>` 把预算消耗写回 `result.runtime`（不覆盖其他字段），供效率增益复核。
+
+### 语言与引用格式
+
+- `task_spec.language` 为英文时正文与标题用英文（`Background / Related Work / Research Gap / Contributions`），模板句式按英文表达；任务要求双语时同时产出中英两稿并在 `uncertainty` 注明翻译对照未人工复核。
+- 著者—年份（APA/Harvard）任务的正文用 `Smith (2022)`、`(Smith & Lee, 2022; Chen, 2023)` 形式；`citation_style.resolve_author_year` 会把可解析的著者—年份引用映射回来源库编号参与校验，未解析的标签记 `author_year_unresolved`。
 
 ### 逐段可执行模板（Agent 必须按此填，不允许泛化段落）
 
@@ -119,8 +130,9 @@ license: MIT
 4. **相关工作有分组比较**：相关工作段需同时命中比较词（`_GROUPING_HINTS`）和 ≥2 个不同路线/方法词（`_ROUTE_WORDS`），否则 `related_work_no_grouping`。
 5. **空白由引用推出**：研究空白段必须含至少一条 `[N]`（`gap_without_citation`）。
 6. **贡献有锚点**：贡献条目必须含 图/表/节/§/Fig/Table/Eq/实验/结果/数据 等锚点（`contributions_missing_anchor`）。
-7. **论断映射完整 + 逐字可核**：每条 claim 必须有 `source_numbers` 与 `anchor`；有可读语料时对自称逐字引句的 `claim.quote` 做规范化子串核对，未命中须更正或留空并说明。语料命中仅代表文本存在，仍需对照具体文献核实转述。
+7. **论断映射完整 + 逐字可核**：每条 claim 必须有 `source_numbers` 与 `anchor`；有可读语料时对自称逐字引句的 `claim.quote` 做规范化子串核对，未命中须更正或留空并说明。语料命中仅代表文本存在，仍需对照具体文献核实转述。`evidence[].verified=true` 只表示「论断挂到带引用正文句 + 引句落在被引文献文本中」，不代表语义支撑已确认。
 8. **必填字段自洽**：`finalize` 额外生成 `missing_information`（四段内容非空、每来源 title/authors/year 非空、claims 非空），`status=ok` 仅当 `fail_count=0` 且 `missing_information=[]`。
+9. **段落承接（告警级）**：相邻两段（背景→相关工作→空白→贡献）尾/头部无共享关键词时记 `section_bridge_weak=a->b` 警告，提示补过渡句；短段自动跳过，不判 fail。
 
 ### 提交前自检清单
 
@@ -130,9 +142,11 @@ license: MIT
 - [ ] 空白段有引用（`gap_without_citation` 已消）
 - [ ] 每条贡献有锚点（`contributions_missing_anchor` 已消）
 - [ ] 正文编号与 sources_used 一致、连续、无挂空；每条引用在 claim_map 中有映射
+- [ ] 相邻段落有共享关键词/过渡句承接（`section_bridge_weak` 已消或确认可接受）
+- [ ] 逐条核对引用确实支撑对应论断（审稿模式清单，严重项已处置）
 - [ ] 无空转铺垫/宣传化/绝对化
 - [ ] `result.json` 16 必填字段 + `missing_information` 齐全、`output_contract` 回填、`case_id` 已填、`status` 与字段值自洽
-- [ ] 无 `__pycache__`/`.pyc`
+- [ ] 预算消耗已用 `tick` 记入 `runtime`；无 `__pycache__`/`.pyc`
 
 ## Failure modes
 
@@ -144,15 +158,18 @@ license: MIT
 | 空白无依据 | `gap_without_citation` | 在空白段补已引文献 `[N]`，从共同限制/未覆盖场景/冲突推出 |
 | 贡献无锚点 | `contributions_missing_anchor` | 每条贡献补 图/表/节/实验/结果/数据 锚点 |
 | 空转铺垫 | `banned_phrase_in=*` | 删除禁用词，改成具体问题 + 来源 |
+| 段落断裂 | `section_bridge_weak=a->b` | 在前段末尾或后段开头补共享关键词/过渡句 |
+| 空白过度断言 | `gap_overclaims_literature` | 把「尚无研究」限定为「所引/所审阅文献范围内未覆盖」，或补能支撑的引用 |
+| 删除文献后编号错乱 | 手工删来源 | 用 `renumber N` 统一前移正文/映射/来源库，重跑 check |
 | 必填元数据缺失 | `missing_information` 非空 | `status=partial`；逐项补 title/authors/year，或如实标 `unknown` 并记入 `uncertainty` |
 | 引用查不到原文 | 元数据缺失 / quote 未命中 | 元数据标 `unknown`，`pending_human` 注明；quote 未命中报告问题 |
-| 引用格式冲突 | task_spec 为 author-year 类而正文用 `[N]` | `uncertainty` 提示按目标格式重新渲染 |
+| 引用格式冲突 | task_spec 为 author-year 类而正文用 `[N]` | check 记 `citation_format_mismatch`；按 `Smith (2022)` 形式重新渲染，未解析标签看 `author_year_unresolved` |
 
 ## 预算与断点
 
 - 预算：**64 次模型请求 / 900 秒 / 单次响应 16384 token（含推理）**。
-- `prep` 后立即写 partial `result.json`（`status=partial`）；`check`/`finalize` 各重写一次。
-- 接近 **780 秒** 或 **56 次请求** 时停止扩写，直接 `finalize` 收尾；已写内容不删。
+- `prep` 后立即写 partial `result.json`（`status=partial`）；`check`/`finalize` 各重写一次；每次模型请求后用 `tick` 更新 `runtime.requests` 与耗时。
+- 接近 **780 秒** 或 **56 次请求** 时停止扩写，直接 `finalize` 收尾；已写内容不删（`prep` 已把素材摘录稿 `starter_draft.md` 落到输出目录，`finalize` 兜底为 partial）。
 - 纯 Python 标准库，无第三方依赖；PDF 文本层由环境中的 `pdftotext` 按页读取，无文本层或缺工具的材料保留待核实。
 
 ## 写作规则（六条铁律）
@@ -179,15 +196,20 @@ python3 <skill_root>/scripts/intro.py prep
 # 写 manuscript.json + claim_map.json（见模板）
 python3 <skill_root>/scripts/intro.py check
 # 修正 verification.json issues[] 对应条目
+python3 <skill_root>/scripts/intro.py tick 3 45.0     # 已用 3 次请求 / 45 秒
+python3 <skill_root>/scripts/intro.py renumber 4      # 可选：删除来源 4 后重编号
 python3 <skill_root>/scripts/intro.py finalize
 python3 <skill_root>/scripts/intro.py selftest   # 校验器自检
 ```
 
 ## 文件清单
 
-- `scripts/intro.py` 单脚本多子命令（prep/sources/check/selftest/map/finalize）
+- `scripts/intro.py` 单脚本多子命令（prep/sources/check/selftest/map/renumber/tick/finalize）
+- `scripts/citation_style.py` 著者—年份引用解析（APA/Harvard 映射回来源编号）
+- `scripts/comparison_matrix.py` 跨文献比较矩阵与空白依据审计
 - `scripts/_common.py` 路径、16 必填字段 + missing_information 骨架、输入发现、quote 归一化等共享工具
-- `resources/prompts.md` 四段模板/分组矩阵/转述句式/禁用词表/六条铁律
+- `resources/prompts.md` 四段模板/分组矩阵/转述句式/交叉核验（审稿模式）/禁用词表/六条铁律
 - `resources/checklist.md` 自检清单
 - `resources/result_schema.json` result.json 字段说明（本题域）
 - `examples/example_result.json` 最小示意输出（标注为示例）
+- `CHANGELOG.md` 版本变更记录、`LICENSE`（MIT）、`GITHUB_URL.txt`（源仓库定位）

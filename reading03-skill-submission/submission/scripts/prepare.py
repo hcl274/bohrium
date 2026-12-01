@@ -14,6 +14,11 @@
 
 术语候选只做"候选"，不锁定：锁定译名必须带原文逐字 quote（见 verify.py 的
 "没有 quote 不锁定"规则）。agent 在候选上补 target 并把 status 置为 locked。
+例外：case.json 自带术语表（glossary/术语表/terms）以 case_provided 最高优先级
+直接锁定合并（quote 自动从原文语料逐字回填）。
+
+同时产出：meta.src_lang/meta.direction（语言与翻译方向检测）、每段 protected
+（URL/DOI/邮箱等必须逐字保留的保护令牌，供 agent 翻译时保持、verify.py 强制核验）。
 
 用法：
   python3 prepare.py inventory    # 列出输入与可读状态
@@ -141,8 +146,14 @@ def _blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
         rc, out, _ = C.run_cmd(["pdftotext", "-bbox", str(pdf_path), "-"], timeout=300)
         if rc != 0:
             return blocks
-        pages = re.split(r"<page width=\"[\d.]+\" height=\"[\d.]+\">", out)
-        for pno, chunk in enumerate(pages[1:], start=1):
+        parts = re.split(r'<page width="([\d.]+)" height="([\d.]+)">', out)
+        # parts[0] 是页前导；之后每 3 项为 (宽, 高, 页面内容)
+        for i in range(1, len(parts), 3):
+            if i + 2 > len(parts):
+                break
+            pno = (i + 2) // 3
+            h_s, chunk = parts[i + 1], parts[i + 2]
+            page_h = float(h_s) if h_s else 0.0
             ws = []
             for m in re.finditer(
                 r"<word xMin=\"([\d.]+)\" yMin=\"([\d.]+)\" xMax=\"([\d.]+)\" yMax=\"([\d.]+)\">([^<]*)</word>",
@@ -155,13 +166,18 @@ def _blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
             for li, (key, items) in enumerate(sorted(lines.items())):
                 items = sorted(items, key=lambda it: it[0])
                 text = " ".join(it[4] for it in items)
-                if text.strip():
-                    blocks.append({
-                        "id": f"U{pno:04d}{li:03d}", "page": pno,
-                        "x0": min(it[0] for it in items), "y0": min(it[1] for it in items),
-                        "x1": max(it[2] for it in items), "y1": max(it[3] for it in items),
-                        "text": text.strip(), "type": "text", "col": 0,
-                    })
+                if not text.strip():
+                    continue
+                # 底部页眉页码（纯数字，位于页面底部 10% 内）不进正文
+                if page_h > 0 and re.fullmatch(r"\d+", text.strip()) \
+                        and min(it[1] for it in items) > 0.9 * page_h:
+                    continue
+                blocks.append({
+                    "id": f"U{pno:04d}{li:03d}", "page": pno,
+                    "x0": min(it[0] for it in items), "y0": min(it[1] for it in items),
+                    "x1": max(it[2] for it in items), "y1": max(it[3] for it in items),
+                    "text": text.strip(), "type": "text", "col": 0,
+                })
     except Exception:
         pass
     return blocks
@@ -250,9 +266,15 @@ def assign_columns(blocks: list) -> list:
         split = _detect_column_split(page_blocks, page)
         xs = [b for b in page_blocks if b["x1"] > b["x0"]]
         width = (max(b["x1"] for b in xs) - min(b["x0"] for b in xs)) if xs else 0
+        center = ((max(b["x1"] for b in xs) + min(b["x0"] for b in xs)) / 2) if xs else 0
         for b in page_blocks:
             span = b["x1"] - b["x0"]
-            if width > 0 and span > 0.55 * width:
+            mid = (b["x0"] + b["x1"]) / 2
+            # 居中元素（标题/作者/日期/摘要标题）横跨两栏中间，不是左栏或右栏内容：
+            # 中点接近版面水平中心时按通栏处理（col 0），避免单栏论文被误分两栏。
+            if width > 0 and abs(mid - center) < 0.15 * width and 0 < span < 0.6 * width:
+                b["col"] = 0
+            elif width > 0 and span > 0.55 * width:
                 b["col"] = 0
             elif split is not None:
                 c = (b["x0"] + b["x1"]) / 2
@@ -346,6 +368,7 @@ def build_segments(blocks: list) -> list:
     for i, s in enumerate(segments, start=1):
         s["id"] = f"S{s['page']:04d}-{i:03d}"
         s["src_chars"] = len(s["text"])
+        s["protected"] = protect_tokens(s["text"])
     return segments
 
 
@@ -389,6 +412,86 @@ def extract_glossary_candidates(segments: list, corpus: str, limit: int = 60) ->
             "evidence": {"quote": quote} if quote else {},
         })
     return out
+
+
+# ---------------------------------------------------------------------------
+# Language detection / protected tokens / case-provided glossary
+# ---------------------------------------------------------------------------
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_URL_RE = re.compile(r"https?://[^\s\)\]\},;]+")
+_DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s\)\]\},;]+")
+_EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]{2,}\b")
+
+
+def detect_language(text: str) -> str:
+    """启发式源语言检测：CJK 占比 >= 0.35 视为中文，否则英文（仅用于方向标注）。"""
+    cjk = len(_CJK_RE.findall(text or ""))
+    latin = len(_LATIN_RE.findall(text or ""))
+    if cjk + latin == 0:
+        return "unknown"
+    return "zh" if cjk / (cjk + latin) >= 0.35 else "en"
+
+
+def protect_tokens(text: str) -> list:
+    """URL/DOI/邮箱等必须逐字保留的保护令牌（agent 保持原样，verify 强制核验）。
+
+    令牌尾部标点（句号/逗号/括号等）不属于 URL/DOI 本体，剥掉后再记录，
+    避免译文把句尾标点换成中文标点时误报。
+    """
+    out = []
+    for regex in (_URL_RE, _DOI_RE, _EMAIL_RE):
+        for m in regex.finditer(text or ""):
+            token = re.sub(r"[.,;:!?\"'（）)\]]+$", "", m.group(0))
+            if token:
+                out.append(token)
+    return out
+
+
+def extract_case_glossary(case):
+    """案例自带术语表（最高优先级）。递归查找 glossary/术语表/terms 键：
+    列表条目取 source|src|term|en 与 target|tgt|translation|zh 字段；
+    纯字符串映射 dict 取 key/value。全部标记 case_provided + locked。"""
+    entries = []
+
+    def _as_entry(src, tgt):
+        if isinstance(src, str) and isinstance(tgt, str) and src.strip() and tgt.strip():
+            entries.append({
+                "source": src.strip(), "target": tgt.strip(),
+                "status": "locked", "origin": "case_provided",
+                "evidence": {"quote": "", "id": "", "page": None},
+            })
+
+    def visit(node):
+        if isinstance(node, dict):
+            for k in ("glossary", "术语表", "terms", "term_table", "glossary_entries"):
+                v = node.get(k)
+                if isinstance(v, dict):
+                    inner = v.get("entries") or v.get("items")
+                    if isinstance(inner, list):
+                        v = inner
+                    elif all(isinstance(x, str) for x in v.values()):
+                        for key, val in v.items():
+                            _as_entry(key, val)
+                        v = []
+                if isinstance(v, list):
+                    for item in v:
+                        if isinstance(item, dict):
+                            src = item.get("source") or item.get("src") or item.get("term") or item.get("en")
+                            tgt = item.get("target") or item.get("tgt") or item.get("translation") or item.get("zh")
+                            _as_entry(src, tgt)
+            for v in node.values():
+                visit(v)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+
+    visit(case or {})
+    dedup = {}
+    for e in entries:
+        dedup.setdefault(e["source"].lower(), e)
+    return list(dedup.values())
 
 
 # ---------------------------------------------------------------------------
@@ -494,7 +597,8 @@ def _segments_from_text(text: str, page: int = 1) -> list:
         # 由下游翻译/核验按真实段落处理（避免 2000 字截断造成漏译）。
         body = p
         segments.append({"id": f"S{page:04d}-{seq:03d}", "page": page, "col": 0,
-                         "type": seg_type, "text": body, "src_chars": len(body)})
+                         "type": seg_type, "text": body, "src_chars": len(body),
+                         "protected": protect_tokens(body)})
     return segments
 
 
@@ -526,7 +630,40 @@ def prepare(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
                 "segment_count": 0, "glossary_candidate_count": 0}
 
     corpus = "\n".join(s["text"] for s in segments)
+    lang = detect_language(corpus)
+    meta["src_lang"] = lang
+    meta["direction"] = "zh2en" if lang == "zh" else ("en2zh" if lang == "en" else "unknown")
     glossary = extract_glossary_candidates(segments, corpus)
+
+    # 案例自带术语表：最高优先级直接锁定合并（quote 自动从原文逐字回填）。
+    case = {}
+    for rel in C.discover_inputs(in_dir).get("case_json", []):
+        case = C.read_json(in_dir / rel, {})
+        if case:
+            break
+    case_glossary = extract_case_glossary(case)
+    norm_corpus = C.normalize_quote(corpus)
+    for g in case_glossary:
+        if not g["evidence"]["quote"]:
+            q = C.normalize_quote(g["source"])
+            if q and q in norm_corpus:
+                g["evidence"]["quote"] = g["source"]
+        if g["evidence"]["quote"]:
+            for s in segments:
+                if g["source"].lower() in s["text"].lower():
+                    g["evidence"]["id"] = s["id"]
+                    g["evidence"]["page"] = s["page"]
+                    break
+    if case_glossary:
+        merged = {g["source"].lower(): g for g in case_glossary}
+        for c in glossary:
+            merged.setdefault(c["source"].lower(), c)
+        glossary = list(merged.values())
+        result.setdefault("changes", []).append({
+            "step": "prepare", "at": C._now(),
+            "summary": f"合并案例自带术语表 {len(case_glossary)} 条（origin=case_provided，最高优先级，status=locked）。",
+        })
+
     prepared = {
         "meta": meta,
         "segments": segments,
@@ -630,6 +767,50 @@ def cmd_selftest() -> dict:
             "missing_information": len(miss_info),
             "missing_fields": [m.get("field") for m in miss_info
                                if m.get("severity") == "required"],
+        }
+
+        # --- 负例：组间数值调换（S4b）+ 否定极性丢失（S9）应被机械核验拦下 ---
+        in_dir3 = base / "in_swap"; wk3 = base / "work_swap"; out3 = base / "out_swap"
+        in_dir3.mkdir(parents=True)
+        (in_dir3 / "case.json").write_text(
+            json.dumps({"case_id": "selftest-swap", "output_contract": {"translation_path": "translation.md"}}),
+            encoding="utf-8")
+        (in_dir3 / "paper.txt").write_text(
+            "1 Introduction\n\nGroup A achieves 12.4% accuracy while Group B achieves 8.1% accuracy.\n\n"
+            "Methods\n\nWe did not observe a significant improvement. See https://example.org/paper for details.\n",
+            encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir3)
+        _os.environ[C._ENV_WORK] = str(wk3)
+        _os.environ[C._ENV_OUTPUT] = str(out3)
+        main(["run"])
+        seg3 = C.read_json(wk3 / "segments.json", {}).get("segments", [])
+        # 有缺陷的模拟译文：数值对调 + 否定丢失 + URL 丢失（均为人为缺陷，非正式案例结果）
+        tr3 = []
+        for s in seg3:
+            if s["text"].startswith("Group A"):
+                tr3.append({"id": s["id"],
+                            "zh": "Group A achieves 8.1% accuracy while Group B achieves 12.4% accuracy.",
+                            "status": "done", "note": "", "basis": "自检缺陷译文"})
+            elif s["text"].startswith("We did not"):
+                tr3.append({"id": s["id"], "zh": "We observed a significant improvement.",
+                            "status": "done", "note": "", "basis": "自检缺陷译文"})
+            else:
+                tr3.append({"id": s["id"], "zh": "译文：{}".format(s["text"]),
+                            "status": "done", "note": "", "basis": "自检直译"})
+        C.write_json(wk3 / "translations.json", {"translations": tr3})
+        import verify as V3
+        V3.main([])
+        ver3 = C.read_json(wk3 / "verification.json", {})
+        swap_flags = [f for c in ver3.get("checks", []) for f in c.get("failures", [])
+                      if f.startswith("number_label_swap")]
+        url_flags = [f for c in ver3.get("checks", []) for f in c.get("failures", [])
+                     if f.startswith("protected_token_missing")]
+        neg_flags = [w for c in ver3.get("checks", []) for w in c.get("warnings", [])
+                     if w == "negation_unverified"]
+        results["negative_swap_negation"] = {
+            "swap_flags": len(swap_flags),
+            "protected_flags": len(url_flags),
+            "negation_warnings": len(neg_flags),
         }
 
         # --- 负例：空输入（只有 case.json，无材料）仍产出 17 字段 result.json ---

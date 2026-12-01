@@ -1,0 +1,35 @@
+{
+  "_note": "合成示例图谱（仅用于 demo 自检，非任何正式案例结果）。所有 quote 均为对应段落逐字子串，预期 check 全部通过、status=ok。",
+  "nodes": [
+    {"id": "n-0001", "name": "Alpha", "type": "researcher", "source_id": "10.0000/demo1", "paragraph_id": "d1-p1", "quote": "Alpha"},
+    {"id": "n-0002", "name": "projection-profile method", "type": "method", "source_id": "10.0000/demo1", "paragraph_id": "d1-p1", "quote": "projection-profile method"},
+    {"id": "n-0003", "name": "task A", "type": "task", "source_id": "10.0000/demo1", "paragraph_id": "d1-p1", "quote": "task A"},
+    {"id": "n-0004", "name": "metric F1", "type": "metric", "source_id": "10.0000/demo1", "paragraph_id": "d1-p2", "quote": "metric F1"},
+    {"id": "n-0005", "name": "baseline method", "type": "method", "source_id": "10.0000/demo1", "paragraph_id": "d1-p2", "quote": "baseline method"},
+    {"id": "n-0006", "name": "Beta", "type": "researcher", "source_id": "10.0000/demo2", "paragraph_id": "d2-p1", "quote": "Beta"},
+    {"id": "n-0007", "name": "projection-profile method", "type": "method", "source_id": "10.0000/demo2", "paragraph_id": "d2-p1", "quote": "projection-profile method"},
+    {"id": "n-0008", "name": "task B", "type": "task", "source_id": "10.0000/demo2", "paragraph_id": "d2-p1", "quote": "task B"},
+    {"id": "n-0009", "name": "metric F1", "type": "metric", "source_id": "10.0000/demo2", "paragraph_id": "d2-p2", "quote": "metric F1"},
+    {"id": "n-0010", "name": "baseline method", "type": "method", "source_id": "10.0000/demo2", "paragraph_id": "d2-p2", "quote": "baseline method"}
+  ],
+  "edges": [
+    {"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses", "direction": "n-0001 -> n-0002", "conditions": "", "source_id": "10.0000/demo1", "paragraph_id": "d1-p1", "quote": "Alpha uses the projection-profile method", "evidence_strength": "direct"},
+    {"id": "e-0002", "source": "n-0002", "target": "n-0003", "relation": "applies_to", "direction": "n-0002 -> n-0003", "conditions": "", "source_id": "10.0000/demo1", "paragraph_id": "d1-p1", "quote": "the projection-profile method for task A", "evidence_strength": "direct"},
+    {"id": "e-0003", "source": "n-0002", "target": "n-0005", "relation": "outperforms", "direction": "n-0002 -> n-0005", "conditions": "on metric F1", "source_id": "10.0000/demo1", "paragraph_id": "d1-p2", "quote": "The projection-profile method outperforms the baseline method", "evidence_strength": "direct"},
+    {"id": "e-0004", "source": "n-0002", "target": "n-0004", "relation": "applies_to", "direction": "n-0002 -> n-0004", "conditions": "evaluated on F1", "source_id": "10.0000/demo1", "paragraph_id": "d1-p2", "quote": "The projection-profile method outperforms the baseline method on metric F1.", "evidence_strength": "direct"},
+    {"id": "e-0005", "source": "n-0006", "target": "n-0007", "relation": "uses", "direction": "n-0006 -> n-0007", "conditions": "", "source_id": "10.0000/demo2", "paragraph_id": "d2-p1", "quote": "Beta applies the projection-profile method", "evidence_strength": "direct"},
+    {"id": "e-0006", "source": "n-0007", "target": "n-0008", "relation": "applies_to", "direction": "n-0007 -> n-0008", "conditions": "", "source_id": "10.0000/demo2", "paragraph_id": "d2-p1", "quote": "the projection-profile method to task B", "evidence_strength": "direct"},
+    {"id": "e-0007", "source": "n-0007", "target": "n-0010", "relation": "contradicts", "direction": "n-0007 -> n-0010", "conditions": "on metric F1", "source_id": "10.0000/demo2", "paragraph_id": "d2-p2", "quote": "The projection-profile method contradicts the baseline method", "evidence_strength": "direct"}
+  ],
+  "alignments": [
+    {"node_a": "n-0002", "node_b": "n-0007", "kind": "same_as", "basis": "两篇论文均使用 projection-profile method 这一方法名称", "evidence": ""},
+    {"node_a": "n-0004", "node_b": "n-0009", "kind": "distinct", "basis": "F1 为两篇论文各自实验的指标，实验条件不同，不可合并", "evidence": ""},
+    {"node_a": "n-0005", "node_b": "n-0010", "kind": "distinct", "basis": "两篇论文的 baseline method 不是同一实例", "evidence": ""}
+  ],
+  "queries": [
+    {"id": "q1", "question": "第一篇论文中谁使用了 projection-profile method？", "results": ["n-0001", "e-0001"], "evidence": [{"quote": "Alpha uses the projection-profile method", "source_id": "10.0000/demo1", "paragraph_id": "d1-p1"}]},
+    {"id": "q2", "question": "projection-profile method 与 baseline method 在两篇论文中的关系是什么？", "results": ["e-0003", "e-0007"], "evidence": [{"quote": "The projection-profile method outperforms the baseline method", "source_id": "10.0000/demo1", "paragraph_id": "d1-p2"}, {"quote": "The projection-profile method contradicts the baseline method", "source_id": "10.0000/demo2", "paragraph_id": "d2-p2"}]},
+    {"id": "q3", "question": "metric F1 出现在哪些论文的哪些段落？", "results": ["n-0004", "n-0009"], "evidence": [{"quote": "metric F1", "source_id": "10.0000/demo1", "paragraph_id": "d1-p2"}, {"quote": "metric F1", "source_id": "10.0000/demo2", "paragraph_id": "d2-p2"}]},
+    {"id": "q4", "question": "第二篇论文中 Beta 使用的方法是什么？", "results": ["n-0007", "e-0005"], "evidence": [{"quote": "Beta applies the projection-profile method", "source_id": "10.0000/demo2", "paragraph_id": "d2-p1"}]}
+  ]
+}

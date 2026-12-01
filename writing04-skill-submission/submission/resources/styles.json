@@ -7,6 +7,13 @@
     "preprint": "{authors}. {title}[Z]. {year}.",
     "misc": "{authors}. {title}[Z]. {year}."
   },
+  "gb_t_7714_author_year": {
+    "journal": "{authors}. {year}. {title}[J]. {venue}, {volume}({issue}): {pages}.",
+    "conference": "{authors}. {year}. {title}[C]//{venue}. {pages}.",
+    "book": "{authors}. {year}. {title}[M]. {publisher}.",
+    "preprint": "{authors}. {year}. {title}[Z].",
+    "misc": "{authors}. {year}. {title}[Z]."
+  },
   "apa": {
     "journal": "{authors} ({year}). {title}. {venue}, {volume}({issue}), {pages}. https://doi.org/{doi}",
     "conference": "{authors} ({year}). {title}. In {venue} (pp. {pages}).",

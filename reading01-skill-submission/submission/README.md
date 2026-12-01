@@ -1,6 +1,6 @@
 # scientific-pdf-evidence-extractor
 
-面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单；PPTX 仅为可选演示。本包不含官方案例、答案、得分或反馈。
+面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.9.0）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单；PPTX 仅为可选演示。本包不含官方案例、答案、得分或反馈；`benchmarks/` 与 `characterization.json` 是本包自带的可复现自查材料。
 
 ## 安装与依赖
 
@@ -22,7 +22,7 @@ Harbor 默认目录为 `/input`、`/app/work`、`/app/output`；本地可用 `WE
 - `primary_result.document`：完整块序列、阅读顺序、栏号与 bbox、表格网格、图注、公式片段、参考文献和 chrome 计数；正文不按节截断。
 - `extracted_text.md` / `extracted_chrome.md`：视觉顺序正文，以及页眉、页脚、页码和脚注侧车。
 - 表格保留 caption、等长 rows、跨页续表页码与关系；公式保留编号、主表达式 `text/normalized_text`、全部原片段 `raw_text` 和逐片段 `components`。多块公式不再清空主表达式，也不把拼接结果冒充完整 LaTeX。
-- `evidence`：每条答案有 `field/page/quote/locator/kind`；`finalize.py` 回查原 block、数字来源、派生算术和表格单元格。未报告答案使用显式 `absence` 证据，不用空值冒充完成。
+- `evidence`：每条答案有 `field/page/quote/locator/kind`；`finalize.py` 回查原 block、数字来源、派生算术和表格单元格，并为验证通过的 quote 补脚本回查的 `context`（所在 block 原文与 bbox）。未报告答案使用显式 `absence` 证据，不用空值冒充完成。
 - `verification`：C1–C7 逐项报告 quote/页码、核心产物、合同与根镜像、结构诊断、答案证据、数字溯源、表格一致性。
 - 状态分离：`parse.status` 表示文档是否读出；`case_status` 表示合同是否答完且证据是否通过；顶层 `status` 是二者的保守组合。通用 14 类结构缺口只是诊断，不因原文没有公式或表格而误判整题失败。
 
@@ -30,11 +30,16 @@ Harbor 默认目录为 `/input`、`/app/work`、`/app/output`；本地可用 `WE
 
 Poppler bbox 提供词坐标；脚本检测双栏 gutter 并按视觉顺序重排，隔离全宽前置内容和重复页边文本，识别章节、表格网格、图注、独立公式编号、脚注与参考文献续行。v1.8 起，参考文献只在 `References`/`参考文献` 章节之后抽取；正文中的 `[16]` 引用不再误判为参考文献条目。作者-年份格式按悬挂缩进拆分；小字号 `R EFERENCES` 也能识别。表格必须有 `Table N`/`表 N` 题注，或至少三个数值单元组成的网格；`Figure` 题注、作者栏和正文段落不再当作表格。扫描页在无文字层时走 300 dpi OCR，逐页记录失败。复杂嵌套表头、图片表、三栏以上版式和混合扫描页仍需渲染复核，不保证完全恢复。
 
-## 自检
+v1.9 新增：短行（右栏顶部章节标题）不再被并入跨栏顶流；通栏表格在左对齐题注下不再被按栏切碎（按对侧单元格是否为长句正文判定）；`Table 2 lists …` 类交叉引用句不再误判为题注；`continued`/`cont.`/`续` 题注按基号分组跨页续表（行不合并）；替换/控制字符占比 ≥3% 时标注 `parse.garbled`，加密 PDF 标注 `parse.encrypted`；`sources` 记录 PDF sha256 与字节数；`finalize.py` 为验证通过的答案证据补脚本回查的 `context`。
+
+## 自检与对照基准
 
 ```bash
 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
 R01_FORCE_PDFTOTEXT=1 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
+python3 -B "$SKILL_ROOT/scripts/benchmark.py" --write   # 需要 pdflatex 生成样张
 ```
 
-`GITHUB_URL.txt` 原样保留；许可证 MIT。
+`selftest` 覆盖双栏阅读顺序、2 列表格网格、公式编号、17 基础字段正反例与来源 sha256 记录；`benchmark.py` 在带真值标签（SINGLEn/LEFTn/RIGHTn）的合成双栏样张上量化“无栏感知基线 vs Skill”：本地实测阅读顺序倒置数 baseline 12 → Skill 0（2/2 页精确顺序），字符保留率 ≥ 1.0，两张 2 列数值表全部重建，公式带编号检出；结果写入 `benchmarks/`，方法边界与失效模式见 `characterization.json`。二者均可随时复跑，数字不是平台正式案例成绩。
+
+`GITHUB_URL.txt` 原样保留；许可证 MIT。版本历史见 `CHANGELOG.md`。

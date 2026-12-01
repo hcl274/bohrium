@@ -1,6 +1,6 @@
 # methods-experiments-writing
 
-把散落的实验材料（配置/日志/代码/CSV/LAMMPS/SLURM/数据说明/依赖）自动抽取成带 `file:line` 的事实库与有序步骤序列，Agent 写自然正文，脚本自动把正文每个数字/版本/命令/模型名回映射到材料，抓无来源数字/版本(N01/V01)、串条件值(X01/T02)、捏造完整命令/GPU(P02/N02)、占位符(M01)、冲突值(C1)。交付 methods.md + docx + PDF 预览 + 参数表(name/value/unit/object/scope/source/status) + fact_map + 问题清单 + result.json 契约校验。
+把散落的实验材料（配置/日志/代码/CSV/LAMMPS/SLURM/数据说明/依赖/自由文本笔记/PDF 文本层）自动抽取成带 `file:line` 的事实库与六段写作 brief，Agent 写自然正文，脚本自动把正文每个数字/版本/命令/模型名/划分比例/统计显著性回映射到材料，抓无来源数字/版本/比例(N01/V01/R01)、串条件值(X01/T02)、捏造完整命令/GPU(P02/N02)、占位符(M01)、冲突值(C1)、缺节/节空/节过短(D01/D02/D03)。交付 methods.md + docx + PDF 预览 + 参数表(name/value/unit/object/scope/source/status) + fact_map + 问题清单 + result.json 契约校验。
 
 ## 解决什么问题
 
@@ -12,12 +12,14 @@
 4. 数字/命令无来源 → fact_map.json + 逐句回映射 + P02（捏造命令）。
 5. 占位符当事实 → M01（待定/TBD/XX）。
 6. 缺六类要素 → 自动缺口检测（G#）+ 有序步骤序列 + questions.md 追问清单。
-7. 材料只有自由文本笔记、没有标准配置格式 → 仍按「参数名 + 动词/句式 + 数值」「数值 + 计数名词」抽取参数（学习率设为 2e-5 / batch size 取 32 / 训练 5 个 epoch / learning rate of 2e-5），参数名经 lr↔learning_rate、batch↔batch_size 等别名归并。
-8. 只有 Markdown 无法核验 → 附 docx + PDF 预览 + 参数表 + 来源映射 + 契约校验。
+7. 材料只有自由文本笔记、没有标准配置格式 → 仍按「参数名 + 动词/句式 + 数值」「数值 + 计数名词」抽取参数（学习率设为 2e-5 / batch size 取 32 / 训练 5 个 epoch / learning rate of 2e-5），参数名经 lr↔learning_rate、batch↔batch_size 等别名归并；Markdown 参数表（| 参数 | 取值 |）、软件版本（PyTorch 2.0.1、CUDA 11.8）、代码块完整命令、统计表述（p<0.05、91.2±0.3）与划分比例（8:2/8:1:1）同样被抽取。
+8. 只写一段摘要 / 缺六段章节 → build 机器核查六段标题存在与内容非空（D01 缺节、D02 节空、D03 节过短），正文划分比例无来源 → R01。
+9. 只有 Markdown 无法核验 → 附 docx + PDF 预览 + 参数表 + 来源映射 + 契约校验。
+10. 材料含 nan/inf 记号 → 保留为字符串，所有 JSON 落盘经 NaN/Infinity 清洗（allow_nan=False），result.json 始终是合法 JSON，严格校验器不会崩。
 
 ## 方法
 
-自动抽取（config/log/code/LAMMPS/SLURM/CSV/notes/PDF 文本层，含 GBK 解码）+ 散文参数抽取（无标准配置格式时的「参数名 + 动词 + 数值」与「数值 + 计数名词」句式，中英双语）+ 有序步骤提取 + 语义类别/兼容作用域冲突检测 + 同义参数键归并 + 取值优先级（log > cli > config > code > notes）+ 正文回映射校验（N01/V01/X01/T02/C1/M01/N02/P02，含百分数量纲 80%↔0.8、前置/后置枚举作用域与完整命令精确匹配）+ 六类要素缺口检测 + output_contract 回填后重读校验。单脚本多子命令（`extract / build / finalize / selftest`）。
+自动抽取（config/log/code/LAMMPS/SLURM/CSV/notes/PDF 文本层，含 GBK 解码）+ 散文参数抽取（无标准配置格式时的「参数名 + 动词 + 数值」与「数值 + 计数名词」句式，中英双语）+ Markdown 参数表抽取 + 软件版本/代码块命令/统计显著性/划分比例抽取 + 有序步骤提取 + 语义类别/兼容作用域冲突检测 + 同义参数键归并 + 取值优先级（log > cli > config > code > notes）+ 正文回映射校验（N01/V01/X01/T02/C1/M01/N02/P02/D01/D02/D03/R01，含百分数量纲 80%↔0.8、前置/后置枚举作用域、共享条件句识别与完整命令精确匹配）+ 六段章节结构核查 + 六类要素缺口检测 + output_contract 回填后重读校验 + JSON NaN 清洗。单脚本多子命令（`extract / build / finalize / selftest`）。
 
 ## 依赖
 
@@ -29,7 +31,6 @@ Python 标准库实现主流程；读取 PDF 文本层调用预装 `pdftotext`�
 - 工作：`/app/work/brief.md`（数据/步骤/设置/对照/复现/限制六段清单与冲突缺口）
 - 输出：`/app/output/`
   - `methods.md` + `methods.docx`（可编辑）+ `methods_preview.pdf`（预览）
-  - `config-check.json`（带来源的配置核对与正文行定位）、`hyperparameters.json`（训练参数候选）
   - `param_table.csv/.md`（名称/取值/单位/作用对象/作用域/来源/状态）
   - `fact_map.json`（正文↔事实映射）、`questions.md`（缺口+冲突追问）
   - `review.md`、`check_report.json`、`result.json`（回填 output_contract + `missing_information` + `contract_validation` + 逐项 `verification.checks`）
@@ -52,7 +53,13 @@ python3 scripts/methods.py selftest  # 负例自检
 - `status` 由「必填字段非空 + 证据校验 fail==0 + 无未决冲突/缺口/warn」共同决定；未决项进入 questions.md 和 pending_human，不由“无报错就 ok”决定。
 - 编码乱码：gb18030 自动解码，失败则如实声明。
 - PDF/DOCX 预览依赖 pandoc/python-docx，缺失时跳过并注明。
+- nan/inf 记号保留为字符串；JSON 落盘 NaN/Infinity 清洗，不产生非法 JSON。
 
 ## 示例
 
 - `examples/example_result.json` 示意输出（标注为示例，非正式案例结果）。
+
+## 版本
+
+- 2.4.0（当前）：D01/D02/D03 章节结构核查、R01 划分比例溯源、Markdown 参数表/软件版本/代码块命令/统计显著性抽取、共享条件句 X01 修正、有序列表序号排除、NaN/Infinity JSON 清洗、契约字段同义表扩充、统计缺口追问、selftest 34 例。
+- 历史变更见 `CHANGELOG.md`。

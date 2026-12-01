@@ -1,0 +1,527 @@
+{
+  "_note": "20 条断言样例：从 resources/demo_paper.md（合成样例论文）逐条派生，quote 逐字可检索；locator.paragraph 为 demo_paper.md 的非标题段全局顺序（标题行不计段），page 恒为 1。仅作样例与自测，非任何正式案例结果。",
+  "assertions": [
+    {
+      "id": "np-0001",
+      "subject": "LatticeAttention method",
+      "predicate": "proposes",
+      "object": "protein-ligand binding affinity prediction",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0001"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 1,
+        "section": "Abstract"
+      }
+    },
+    {
+      "id": "np-0002",
+      "subject": "LatticeAttention method",
+      "predicate": "achieves",
+      "object": "a Pearson correlation of 0.87 on the BindingDB benchmark",
+      "conditions": "BindingDB benchmark",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0002"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 2,
+        "section": "Abstract"
+      }
+    },
+    {
+      "id": "np-0003",
+      "subject": "LatticeAttention method",
+      "predicate": "reduces",
+      "object": "mean absolute error by 14 percent compared with the baseline",
+      "conditions": "compared with the baseline",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0003"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 3,
+        "section": "Abstract"
+      }
+    },
+    {
+      "id": "np-0004",
+      "subject": "existing graph neural networks",
+      "predicate": "reports",
+      "object": "often ignore 3D geometry",
+      "conditions": "",
+      "confidence": "medium",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0004"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 5,
+        "section": "Introduction"
+      }
+    },
+    {
+      "id": "np-0005",
+      "subject": "binding affinity prediction",
+      "predicate": "reports",
+      "object": "a key task in drug discovery",
+      "conditions": "",
+      "confidence": "medium",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0005"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 4,
+        "section": "Introduction"
+      }
+    },
+    {
+      "id": "np-0006",
+      "subject": "the proposed method",
+      "predicate": "uses",
+      "object": "lattice convolution to encode atomic coordinates",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0006"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 6,
+        "section": "Introduction"
+      }
+    },
+    {
+      "id": "np-0007",
+      "subject": "the model",
+      "predicate": "consists_of",
+      "object": "an encoder, a message-passing layer and a readout head",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0007"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 8,
+        "section": "Methods"
+      }
+    },
+    {
+      "id": "np-0008",
+      "subject": "LatticeAttention method",
+      "predicate": "uses",
+      "object": "the BindingDB dataset",
+      "conditions": "learning rate 0.001",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0008"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 9,
+        "section": "Methods"
+      }
+    },
+    {
+      "id": "np-0009",
+      "subject": "training",
+      "predicate": "requires",
+      "object": "a learning rate of 0.001",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0009"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 10,
+        "section": "Methods"
+      }
+    },
+    {
+      "id": "np-0010",
+      "subject": "LatticeAttention",
+      "predicate": "outperforms",
+      "object": "the baseline in Pearson correlation",
+      "conditions": "by 4.2 percent",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0010"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 12,
+        "section": "Results"
+      }
+    },
+    {
+      "id": "np-0011",
+      "subject": "LatticeAttention",
+      "predicate": "reduces",
+      "object": "mean absolute error by 14 percent",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0011"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 13,
+        "section": "Results"
+      }
+    },
+    {
+      "id": "np-0012",
+      "subject": "LatticeAttention",
+      "predicate": "achieves",
+      "object": "a Pearson correlation of 0.82 on the PDBbind dataset",
+      "conditions": "PDBbind dataset",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0012"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 14,
+        "section": "Results"
+      }
+    },
+    {
+      "id": "np-0013",
+      "subject": "the improvement",
+      "predicate": "reports",
+      "object": "larger under low-data conditions",
+      "conditions": "low-data conditions",
+      "confidence": "medium",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0013"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 15,
+        "section": "Results"
+      }
+    },
+    {
+      "id": "np-0014",
+      "subject": "LatticeAttention",
+      "predicate": "compares",
+      "object": "GNN and MLP baselines",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0014"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 16,
+        "section": "Results"
+      }
+    },
+    {
+      "id": "np-0015",
+      "subject": "the evaluation",
+      "predicate": "measures",
+      "object": "the Pearson correlation and mean absolute error",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0015"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 17,
+        "section": "Results"
+      }
+    },
+    {
+      "id": "np-0016",
+      "subject": "3D geometry",
+      "predicate": "improves",
+      "object": "accuracy",
+      "conditions": "per the result",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0016"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 18,
+        "section": "Discussion"
+      }
+    },
+    {
+      "id": "np-0017",
+      "subject": "the result",
+      "predicate": "demonstrates",
+      "object": "that 3D geometry improves accuracy",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0017"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 18,
+        "section": "Discussion"
+      }
+    },
+    {
+      "id": "np-0018",
+      "subject": "the method",
+      "predicate": "is_limited_by",
+      "object": "high memory cost",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0018"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 19,
+        "section": "Discussion"
+      }
+    },
+    {
+      "id": "np-0019",
+      "subject": "high memory cost",
+      "predicate": "causes",
+      "object": "slow inference",
+      "conditions": "",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0019"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 20,
+        "section": "Discussion"
+      }
+    },
+    {
+      "id": "np-0020",
+      "subject": "the method",
+      "predicate": "generalizes_to",
+      "object": "unseen protein families under standard settings",
+      "conditions": "standard settings",
+      "confidence": "high",
+      "confidence_basis": "direct_evidence",
+      "evidence_ids": [
+        "ev-0020"
+      ],
+      "locator": {
+        "page": 1,
+        "paragraph": 21,
+        "section": "Discussion"
+      }
+    }
+  ],
+  "evidence": [
+    {
+      "id": "ev-0001",
+      "quote": "We propose the LatticeAttention method for protein-ligand binding affinity prediction.",
+      "locator": {
+        "page": 1,
+        "paragraph": 1
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0002",
+      "quote": "The method achieves a Pearson correlation of 0.87 on the BindingDB benchmark.",
+      "locator": {
+        "page": 1,
+        "paragraph": 2
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0003",
+      "quote": "It reduces mean absolute error by 14 percent compared with the baseline.",
+      "locator": {
+        "page": 1,
+        "paragraph": 3
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0004",
+      "quote": "Existing graph neural networks often ignore 3D geometry.",
+      "locator": {
+        "page": 1,
+        "paragraph": 5
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0005",
+      "quote": "Binding affinity prediction is a key task in drug discovery.",
+      "locator": {
+        "page": 1,
+        "paragraph": 4
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0006",
+      "quote": "The proposed method uses lattice convolution to encode atomic coordinates.",
+      "locator": {
+        "page": 1,
+        "paragraph": 6
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0007",
+      "quote": "The model consists of an encoder, a message-passing layer and a readout head.",
+      "locator": {
+        "page": 1,
+        "paragraph": 8
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0008",
+      "quote": "We train on the BindingDB dataset with a learning rate of 0.001.",
+      "locator": {
+        "page": 1,
+        "paragraph": 9
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0009",
+      "quote": "Training requires a learning rate of 0.001.",
+      "locator": {
+        "page": 1,
+        "paragraph": 10
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0010",
+      "quote": "LatticeAttention outperforms the baseline by 4.2 percent in Pearson correlation.",
+      "locator": {
+        "page": 1,
+        "paragraph": 12
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0011",
+      "quote": "It reduces mean absolute error by 14 percent.",
+      "locator": {
+        "page": 1,
+        "paragraph": 13
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0012",
+      "quote": "On the PDBbind dataset it achieves a Pearson correlation of 0.82.",
+      "locator": {
+        "page": 1,
+        "paragraph": 14
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0013",
+      "quote": "The improvement is larger under low-data conditions.",
+      "locator": {
+        "page": 1,
+        "paragraph": 15
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0014",
+      "quote": "We compare LatticeAttention with GNN and MLP baselines.",
+      "locator": {
+        "page": 1,
+        "paragraph": 16
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0015",
+      "quote": "The evaluation measures the Pearson correlation and mean absolute error.",
+      "locator": {
+        "page": 1,
+        "paragraph": 17
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0016",
+      "quote": "3D geometry improves accuracy",
+      "locator": {
+        "page": 1,
+        "paragraph": 18
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0017",
+      "quote": "The result demonstrates that 3D geometry improves accuracy.",
+      "locator": {
+        "page": 1,
+        "paragraph": 18
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0018",
+      "quote": "The method is limited by high memory cost.",
+      "locator": {
+        "page": 1,
+        "paragraph": 19
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0019",
+      "quote": "High memory cost causes slow inference.",
+      "locator": {
+        "page": 1,
+        "paragraph": 20
+      },
+      "type": "direct"
+    },
+    {
+      "id": "ev-0020",
+      "quote": "It generalizes to unseen protein families under standard settings.",
+      "locator": {
+        "page": 1,
+        "paragraph": 21
+      },
+      "type": "direct"
+    }
+  ]
+}

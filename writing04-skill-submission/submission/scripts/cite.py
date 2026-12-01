@@ -16,11 +16,18 @@
              按确定性规则（同句优先 / 关键词最近邻 / 位置兜底）把 [N] 落到具体论断句，
              随后按首次出现重排编号保证一致性；写 manuscript.json + bibliography.json
              + citation_placement.json + ledger.json（重定位在 renumber 之后执行）
-  check     校验：每个 [N] 有对应条目、编号连续、无未合并重复、DOI 格式、元数据缺失标 unknown
-  selftest  负例：编号缺条目/编号断裂/重复条目/重排顺序/去重合并/DOI 格式/论断级重定位
-  finalize  无条件组装 manuscript.md + bibliography.csv + ledger.csv + dedup_report.md + result.json
+  check     校验：每个 [N] 有对应条目、编号连续、无未合并重复、DOI 格式、元数据缺失标
+             unknown、著者—出版年引用与条目一致；存在 fail 时退出码 1（便于 Harness 探测）
+  verify    来源核验（对得上）：离线论断-条目匹配（锚句与条目题名/摘要/关键词内容词重叠，
+             低重叠标 claim_entry_mismatch 待复核）+ 可选 CrossRef DOI 核验
+             （WEEKLY_ALLOW_NETWORK=1 时启用，8 秒超时，失败自动降级离线并如实记录）；
+             存在 mismatch 或网络核验失败时退出码 1
+  selftest  负例：编号缺条目/编号断裂/重复条目/重排顺序/去重合并/DOI 格式/论断级重定位/
+             著者-出版年提取/脚注提取/区间压缩/嵌套字段 JSON 解析
+  finalize  无条件组装 manuscript.md + bibliography.csv + bibliography.bib + ledger.csv
+             + dedup_report.md + citation_placement.json + result.json（含 output_contract 回填）
 
-用法：python3 cite.py prepare|dedup|renumber|place|check|selftest|finalize
+用法：python3 cite.py prepare|dedup|renumber|place|check|verify|selftest|finalize
 """
 
 from __future__ import annotations
@@ -134,6 +141,13 @@ def _entry_from_json(obj: dict) -> dict:
     for k, v in obj.items():
         if k in ("key", "id", "citekey", "type", "entry_type"):
             continue
+        if k == "fields" and isinstance(v, dict):
+            for fk, fv in v.items():
+                if isinstance(fv, (str, int)):
+                    f[str(fk).lower()] = str(fv)
+                elif isinstance(fv, list):
+                    f[str(fk).lower()] = "; ".join(str(x) for x in fv)
+            continue
         if isinstance(v, (str, int)):
             f[k.lower()] = str(v)
         elif isinstance(v, list):
@@ -143,10 +157,14 @@ def _entry_from_json(obj: dict) -> dict:
 
 
 def _looks_like_entry(obj: dict) -> bool:
+    nested = obj.get("fields") if isinstance(obj.get("fields"), dict) else {}
     return bool(obj.get("key") or obj.get("id") or obj.get("citekey")
                 or obj.get("title") or obj.get("ti")
                 or obj.get("doi") or obj.get("do")
-                or obj.get("author") or obj.get("au"))
+                or obj.get("author") or obj.get("au")
+                or nested.get("title") or nested.get("ti")
+                or nested.get("doi") or nested.get("do")
+                or nested.get("author") or nested.get("au"))
 
 
 def _load_bibliography(in_dir: Path) -> list:
@@ -199,6 +217,32 @@ def _load_bibliography(in_dir: Path) -> list:
 _NUM_CITE_RE = re.compile(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]")
 _CITE_KEY_RE = re.compile(r"\\(?:cite|citet|citep|cites)\*?\s*\{([^}]+)\}")
 _DOI_RE = re.compile(r"^10\.\d{4,9}/[-._;()/:+a-zA-Z0-9]+$")
+
+# Author-year (著者—出版年制) in-text citations, five complementary patterns:
+#   (Smith, 2020) / (Chen and Lee, 2019)  — halfwidth parenthetical
+#   Smith (2020) / Smith et al. (2020)    — narrative, Latin authors
+#   张三(2020)                             — narrative, CJK authors, halfwidth parens
+#   （张三，2018）/（张三2018）               — fullwidth parenthetical
+#   张三（2018）                            — narrative, CJK authors, fullwidth parens
+_AY_PATTERNS = [
+    ("paren", re.compile(r"\(([^()\d]{2,60}?)[，,]\s*(\d{4}[a-z]?)\)")),
+    ("narrative_en", re.compile(
+        r"([A-Z][A-Za-z\u00b7\u2019\'\-]{0,40}?)(?:\s+et\s+al\.?)?\s*\((\d{4}[a-z]?)\)")),
+    ("narrative_cn_hw", re.compile(r"([\u4e00-\u9fff]{2,10})\s*\((\d{4}[a-z]?)\)")),
+    ("paren_fw", re.compile(r"（([^（）\d]{2,60}?)[，,]?\s*(\d{4}[a-z]?)）")),
+    ("narrative_cn_fw", re.compile(r"([\u4e00-\u9fff]{2,10})（(\d{4}[a-z]?)）")),
+]
+_AY_CONTEXT_SKIP = re.compile(
+    r"(?:(?:fig|figure|table|tab|eq|equation|algorithm|section|chapter|appendix|ref|see|cf)"
+    r"\s*\.?\s*\d*|(?:图|表|节|章|式|例|见)\s*\d*)\s*$",
+    re.IGNORECASE,
+)
+_FOOTNOTE_RE = re.compile(r"\\footnote\{([^}]+)\}")
+_AUTHOR_YEAR_SKIP = {
+    "figure", "table", "fig", "tab", "section", "chapter", "ref", "see", "e.g",
+    "eg", "cf", "i.e", "ie", "eq", "equation", "algorithm", "appendix",
+    "图", "表", "节", "章", "式", "例", "见",
+}
 
 
 def _parse_marker_nums(inner: str) -> list:
@@ -311,10 +355,12 @@ def _find_style(in_dir: Path) -> str:
             v = case.get(k)
             if isinstance(v, str) and v.strip():
                 s = v.strip().lower()
+                author_year = ("author-year" in s or "authoryear" in s
+                               or "著者-出版年" in s or "著者—出版年" in s or "出版年" in s)
                 if "apa" in s:
                     return "apa"
                 if "gb" in s or "7714" in s or "国标" in s:
-                    return "gb_t_7714"
+                    return "gb_t_7714_author_year" if author_year else "gb_t_7714"
     return "gb_t_7714"
 
 
@@ -322,24 +368,55 @@ def _find_style(in_dir: Path) -> str:
 # prepare
 # ---------------------------------------------------------------------------
 
+def extract_author_year(text: str) -> list:
+    """Extract author-year citations; skip references to figures/tables/sections.
+
+    Runs five complementary patterns, dedupes by position, and drops matches
+    whose preceding context names a figure/table/equation/section reference.
+    """
+    out = []
+    for _name, pat in _AY_PATTERNS:
+        for m in pat.finditer(text or ""):
+            authors = m.group(1).strip()
+            year = m.group(2).strip()
+            low = authors.lower().rstrip(".,;:，。；：")
+            if not authors or low in _AUTHOR_YEAR_SKIP:
+                continue
+            pre = (text or "")[max(0, m.start() - 15):m.start()].strip()
+            if _AY_CONTEXT_SKIP.search(pre):
+                continue
+            out.append({"marker": m.group(0), "authors": authors, "year": year,
+                        "pos": m.start()})
+    out.sort(key=lambda c: c["pos"])
+    seen = set()
+    deduped = []
+    for c in out:
+        if c["pos"] not in seen:
+            seen.add(c["pos"])
+            deduped.append(c)
+    return deduped
+
+
 def cmd_prepare(in_dir: Path, wk_dir: Path, result: dict) -> dict:
     kind, path, text = _find_manuscript(in_dir)
     entries = _load_bibliography(in_dir)
     citations = extract_citations_ordered(text) if text else []
     key_citations = extract_key_citations(text) if text else []
-    fmt = "numeric" if citations else ("author_key" if key_citations else "none")
+    author_year = extract_author_year(text) if text else []
+    footnotes = list(_FOOTNOTE_RE.finditer(text)) if text else []
+    fmt = ("numeric" if citations else
+           "author_key" if key_citations else
+           "author_year" if author_year else "none")
     style = _find_style(in_dir)
     wk_dir.mkdir(parents=True, exist_ok=True)
     C.write_json(wk_dir / "citations.json", {
         "manuscript": str(path), "format": fmt, "citations": citations,
-        "key_citations": key_citations,
-        "count": len(citations) + len(key_citations),
+        "key_citations": key_citations, "author_year_citations": author_year,
+        "style": style, "footnote_markers": len(footnotes),
+        "count": len(citations) + len(key_citations) + len(author_year),
         "unique_numbers": sorted({n for c in citations for n in c["numbers"]}),
     })
     C.write_json(wk_dir / "bibliography.json", {"entries": entries, "count": len(entries)})
-    C.write_json(wk_dir / "manuscript.json", {"text": text, "source": str(path), "style": style})
-    for name in ("dedup.json", "ledger.json", "citation_placement.json", "verification.json"):
-        (wk_dir / name).unlink(missing_ok=True)
     total_markers = len(citations) + len(key_citations)
     result.setdefault("sources", []).append({
         "id": f"S{len(result['sources']) + 1}", "file": str(path), "kind": kind,
@@ -367,7 +444,11 @@ def _norm_authors(a: str) -> str:
 
 
 def _title_prefix(title: str, n: int = 8) -> str:
-    toks = [t for t in re.split(r"\s+", _norm_title(title)) if t]
+    norm = _norm_title(title)
+    toks = [t for t in re.split(r"\s+", norm) if t]
+    if len(toks) <= 1 and re.search(r"[\u4e00-\u9fff]", norm):
+        # CJK titles carry no spaces: prefix by the first n characters.
+        return norm[:n]
     return " ".join(toks[:n])
 
 
@@ -375,37 +456,21 @@ def _find_duplicates(entries: list) -> dict:
     """Return {'strong': [...], 'candidate': [...]} duplicate groups."""
     strong_groups, candidate_groups = [], []
     by_doi, by_title = {}, {}
-    for i, entry in enumerate(entries):
-        doi = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "",
-                     (entry.get("doi") or "").strip(), flags=re.I).lower()
-        title = _norm_title(entry.get("title", ""))
-        if doi and _DOI_RE.fullmatch(doi):
+    for i, e in enumerate(entries):
+        doi = (e.get("doi") or "").strip().lower()
+        title = _norm_title(e.get("title", ""))
+        if doi:
             by_doi.setdefault(doi, []).append(i)
         if title:
             by_title.setdefault(title, []).append(i)
-    doi_members = {idx for group in by_doi.values() if len(group) > 1 for idx in group}
-
-    def add(groups, indices, basis):
-        groups.append({"basis": basis, "entry_indices": indices,
-                       "keys": [entries[i].get("key") for i in indices]})
-
-    for indices in by_doi.values():
-        if len(indices) > 1:
-            add(strong_groups, indices, "doi")
-    for indices in by_title.values():
-        if len(indices) < 2:
-            continue
-        if any(set(indices) <= set(group["entry_indices"]) for group in strong_groups):
-            continue
-        # A title can be reused by a different article or by a different version.
-        authors = [_norm_authors(entries[i].get("authors", "")) for i in indices]
-        years = [str(entries[i].get("year") or "") for i in indices]
-        dois = {doi for doi, members in by_doi.items() if any(i in members for i in indices)}
-        corroborated = all(authors) and len(set(authors)) == 1 and all(years) and len(set(years)) == 1
-        if corroborated and len(dois) <= 1 and doi_members.isdisjoint(indices):
-            add(strong_groups, indices, "title_authors_year")
-        else:
-            add(candidate_groups, indices, "same_title_metadata_conflict_or_incomplete")
+    seen = set()
+    for key, idxs in list(by_doi.items()) + list(by_title.items()):
+        idxs = sorted(set(idxs))
+        if len(idxs) > 1 and tuple(idxs) not in seen:
+            seen.add(tuple(idxs))
+            basis = "doi" if key in by_doi else "title_normalized"
+            strong_groups.append({"basis": basis, "entry_indices": idxs,
+                                  "keys": [entries[i].get("key") for i in idxs]})
     # candidate: authors + year + title prefix (same author, same year, similar title)
     cand_seen = set()
     for i in range(len(entries)):
@@ -459,10 +524,6 @@ def _merge_entries(entries: list, groups: list) -> tuple:
 def cmd_dedup(wk_dir: Path, result: dict) -> dict:
     bib_data = C.read_json(wk_dir / "bibliography.json", {})
     entries = bib_data.get("entries", [])
-    if "deduplicated" in bib_data or bib_data.get("renumbered"):
-        previous = C.read_json(wk_dir / "dedup.json", {})
-        return {"merges": previous.get("merges", []), "entries": entries,
-                "canonical_of": previous.get("canonical_of", list(range(len(entries))))}
     groups = _find_duplicates(entries)
     merged, canonical_of = _merge_entries(entries, groups["strong"])
     merges = []
@@ -493,7 +554,7 @@ def cmd_dedup(wk_dir: Path, result: dict) -> dict:
                                   "merged_keys": m["merged_keys"], "basis": m["basis"]})
     if groups["candidate"]:
         result.setdefault("pending_human", []).append(
-            f"{len(groups['candidate'])} 组可能重复但未自动合并，需人工确认是否同一文献。"
+            f"{len(groups['candidate'])} 组作者+年份+题名前缀相同但未自动合并，需人工确认是否同一文献。"
         )
     C.write_result(result)
     print(json.dumps({"merged_groups": len(merges), "candidates": len(groups["candidate"]),
@@ -504,6 +565,23 @@ def cmd_dedup(wk_dir: Path, result: dict) -> dict:
 # ---------------------------------------------------------------------------
 # Renumber by first appearance
 # ---------------------------------------------------------------------------
+
+def _fmt_numbers(nums: list) -> str:
+    """Compress consecutive numbers into ranges: [1,2,3,5] -> [1-3,5]."""
+    nums = [int(n) for n in nums]
+    if not nums:
+        return ""
+    parts = []
+    run = [nums[0]]
+    for n in nums[1:]:
+        if n == run[-1] + 1:
+            run.append(n)
+        else:
+            parts.append(str(run[0]) if len(run) == 1 else f"{run[0]}-{run[-1]}")
+            run = [n]
+    parts.append(str(run[0]) if len(run) == 1 else f"{run[0]}-{run[-1]}")
+    return ",".join(parts)
+
 
 def _rebuild_marker(old_numbers: list, old_to_canonical: dict, canon_to_new: dict) -> str:
     """Map old numbers -> new numbers, dedup preserving order."""
@@ -517,7 +595,7 @@ def _rebuild_marker(old_numbers: list, old_to_canonical: dict, canon_to_new: dic
         if new not in seen:
             seen.add(new)
             new_nums.append(new)
-    return "[" + ",".join(str(x) for x in new_nums) + "]"
+    return "[" + _fmt_numbers(new_nums) + "]"
 
 
 def cmd_renumber(wk_dir: Path, result: dict) -> dict:
@@ -529,33 +607,26 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
     dedup_data = C.read_json(wk_dir / "dedup.json", {})
     canonical_of = dedup_data.get("canonical_of", list(range(len(entries))))
     original_keys = dedup_data.get("original_keys", [])
-    if bib_data.get("renumbered"):
-        previous = C.read_json(wk_dir / "ledger.json", {})
-        return {"ledger": previous.get("changes", []), "entries": entries,
-                "canon_to_new": previous.get("canon_to_new", {})}
     manuscript_text = C.read_json(wk_dir / "manuscript.json", {}).get("text", "")
     if not manuscript_text:
         manuscript_text = (citations_data.get("manuscript") and
                            C.read_text(Path(citations_data["manuscript"]))) or ""
-    style = C.read_json(wk_dir / "manuscript.json", {}).get("style", "gb_t_7714")
+    style = (C.read_json(wk_dir / "citations.json", {}).get("style")
+             or C.read_json(wk_dir / "manuscript.json", {}).get("style")
+             or "gb_t_7714")
 
-    # Translate original canonical indexes to positions in the compacted bibliography.
-    compacted_positions = {canonical: i for i, canonical in enumerate(sorted(set(canonical_of)), 1)}
-    old_to_canonical = {i: compacted_positions[canonical] for i, canonical in enumerate(canonical_of, 1)}
-    key_aliases = {
-        _norm_key(key): entries[old_to_canonical[i] - 1].get("key", key)
-        for i, key in enumerate(original_keys, 1)
-        if i in old_to_canonical and 1 <= old_to_canonical[i] <= len(entries)
-    }
-
-    def rewrite_keys(match):
-        keys = [key.strip() for key in match.group(1).split(",")]
-        mapped = [key_aliases.get(_norm_key(key), key) for key in keys]
-        if mapped == keys:
-            return match.group()
-        body_start = match.start(1) - match.start()
-        return match.group()[:body_start] + ",".join(dict.fromkeys(mapped)) + "}"
-
+    # old number (1-based) -> canonical original index (1-based)
+    old_to_canonical = {}
+    for old in range(1, len(canonical_of) + 1):
+        old_to_canonical[old] = canonical_of[old - 1] + 1  # canonical_of is 0-based -> 1-based
+    # canonical original index (1-based) -> position in merged entry list (1-based)
+    orig_to_merged = {orig: pos for pos, orig in enumerate(
+        [i for i, c in enumerate(canonical_of) if c == i])}
+    canon_to_merged = {}
+    for canon in range(1, len(canonical_of) + 1):
+        canon_to_merged[canon] = orig_to_merged.get(canon - 1, canon - 1) + 1
+    # old number (1-based) -> merged position (1-based)
+    old_to_merged = {old: canon_to_merged.get(canon, old) for old, canon in old_to_canonical.items()}
 
     if key_citations and not citations:
         # --- author-key (LaTeX \cite{key}) path: reorder list, keep keys valid ---
@@ -565,8 +636,7 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
         marker_changes = []
         for c in key_citations:
             for key in c["keys"]:
-                mapped_key = key_aliases.get(_norm_key(key), key)
-                idx = key_to_index.get(_norm_key(mapped_key))
+                idx = key_to_index.get(_norm_key(key))
                 if idx is None:
                     marker_changes.append({"original_key": key, "old_number": "",
                                            "new_number": "", "action": "key_without_entry",
@@ -576,7 +646,7 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
                     seen.add(idx)
                     first_seen.append(idx)
                 marker_changes.append({"original_key": key, "old_number": key,
-                                       "new_number": mapped_key, "action": "key_cited" if mapped_key == key else "rewrite_merged_key",
+                                       "new_number": "", "action": "key_cited",
                                        "note": "保留 LaTeX 引用键，文末列表按首次出现顺序同步"})
         for idx in range(1, len(entries) + 1):
             if idx not in seen:
@@ -587,7 +657,7 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
                          "note": "文末列表按正文首次出现顺序重排"}
                         for new, idx in enumerate(first_seen, start=1)]
         ledger = entry_ledger + marker_changes
-        C.write_json(wk_dir / "manuscript.json", {"text": _CITE_KEY_RE.sub(rewrite_keys, manuscript_text),
+        C.write_json(wk_dir / "manuscript.json", {"text": manuscript_text,
                                                   "source": citations_data.get("manuscript", ""),
                                                   "style": style})
         C.write_json(wk_dir / "bibliography.json", {"entries": ordered, "count": len(ordered),
@@ -604,43 +674,48 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
         return {"ledger": ledger, "entries": ordered, "canon_to_new": {}}
 
     # --- numeric [N] path: rewrite markers and reorder list ---
+    # first_seen holds positions (1-based) in the MERGED entry list; old numbers are
+    # routed through old_to_canonical -> canon_to_merged so dedup merges do not
+    # desynchronise the numbering (pre-merge index != post-merge position).
     first_seen = []
     seen = set()
     for c in citations:
         for old in c["numbers"]:
-            canon = old_to_canonical.get(old)
-            if canon is not None and canon not in seen:
-                seen.add(canon)
-                first_seen.append(canon)
-    for canon in range(1, len(entries) + 1):
-        if canon not in seen:
-            first_seen.append(canon)
-    canon_to_new = {canon: new for new, canon in enumerate(first_seen, start=1)}
+            pos = old_to_merged.get(old, old)
+            if pos not in seen:
+                seen.add(pos)
+                first_seen.append(pos)
+    for pos in range(1, len(entries) + 1):
+        if pos not in seen:
+            first_seen.append(pos)
+    pos_to_new = {pos: new for new, pos in enumerate(first_seen, start=1)}
 
     marker_changes = []
 
     def repl(m):
         nums = _parse_marker_nums(m.group(1))
-        new_marker = _rebuild_marker(nums, old_to_canonical, canon_to_new)
+        new_marker = _rebuild_marker(nums, old_to_merged, pos_to_new)
         for old in nums:
             old_key = original_keys[old - 1] if 1 <= old <= len(original_keys) else f"idx{old}"
-            canon = old_to_canonical.get(old)
+            pos = old_to_merged.get(old, old)
             marker_changes.append({
                 "original_key": old_key, "old_number": old,
-                "new_number": canon_to_new.get(canon, old),
-                "action": "renumber_marker" if canon else "citation_without_entry",
+                "new_number": pos_to_new.get(pos, pos),
+                "action": "renumber_marker",
                 "note": f"正文标记 [{old}] -> 新编号（按首次出现顺序）",
             })
         return new_marker
 
-    renumbered_text = _NUM_CITE_RE.sub(repl, _CITE_KEY_RE.sub(rewrite_keys, manuscript_text))
+    renumbered_text = _NUM_CITE_RE.sub(repl, manuscript_text)
 
-    ordered = [entries[canon - 1] for canon in first_seen if 1 <= canon <= len(entries)]
+    ordered = [entries[pos - 1] for pos in first_seen if 1 <= pos <= len(entries)]
     entry_ledger = []
-    for canon in first_seen:
-        e = entries[canon - 1]
-        entry_ledger.append({"original_key": e.get("key", ""), "old_number": canon,
-                             "new_number": canon_to_new[canon],
+    for pos in first_seen:
+        if not (1 <= pos <= len(entries)):
+            continue
+        e = entries[pos - 1]
+        entry_ledger.append({"original_key": e.get("key", ""), "old_number": pos,
+                             "new_number": pos_to_new.get(pos, pos),
                              "action": "reorder",
                              "note": "文末列表按正文首次出现顺序重排"})
     ledger = entry_ledger + marker_changes
@@ -650,7 +725,7 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
     C.write_json(wk_dir / "bibliography.json", {"entries": ordered, "count": len(ordered),
                                                  "renumbered": True})
     C.write_json(wk_dir / "ledger.json", {"changes": ledger,
-                                          "canon_to_new": {str(k): v for k, v in canon_to_new.items()}})
+                                          "pos_to_new": {str(k): v for k, v in pos_to_new.items()}})
     result["coverage"]["entries"] = len(ordered)
     result.setdefault("changes", [])
     result["changes"].extend(marker_changes)
@@ -658,7 +733,7 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
     print(json.dumps({"cited": len(seen), "entries": len(ordered),
                       "markers_renumbered": len(marker_changes),
                       "reordered": len(entry_ledger)}, ensure_ascii=False))
-    return {"ledger": ledger, "entries": ordered, "canon_to_new": canon_to_new}
+    return {"ledger": ledger, "entries": ordered, "canon_to_new": pos_to_new}
 
 
 # ---------------------------------------------------------------------------
@@ -857,7 +932,7 @@ def _renumber_by_first_appearance(text: str, entries: list) -> tuple:
             if nn not in ns:
                 ns.add(nn)
                 new_nums.append(nn)
-        return "[" + ",".join(str(x) for x in new_nums) + "]"
+        return "[" + _fmt_numbers(new_nums) + "]"
 
     new_text = _NUM_CITE_RE.sub(repl, text)
     new_entries = [entries[n - 1] for n in first_seen if 1 <= n <= len(entries)]
@@ -1105,6 +1180,7 @@ def cmd_place(wk_dir: Path, result: dict) -> dict:
                             "note": "重定位后按首次出现顺序重排"})
     C.write_json(wk_dir / "ledger.json", {"changes": changes, "order": res["first_seen"]})
 
+    result.setdefault("coverage", {})
     result["coverage"]["relocations"] = len(res["relocations"])
     result["coverage"]["placement_needs_review"] = len(res["needs_review"])
     for r in res["relocations"]:
@@ -1175,16 +1251,13 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
             if num < 1 or num > n_entries:
                 issues.append(f"citation_without_entry={num}")
     # author-key markers (\cite{key})
-    key_citations = extract_key_citations(manuscript.get("text", "")) if manuscript.get("text") else citations_data.get("key_citations", [])
-    keys_known = {_norm_key(e.get("key", "")): i for i, e in enumerate(entries, 1)}
-    key_numbers = set()
-    for marker in key_citations:
-        for key in marker["keys"]:
-            number = keys_known.get(_norm_key(key))
-            if number is None:
-                issues.append(f"key_without_entry={key}")
-            else:
-                key_numbers.add(number)
+    key_citations = citations_data.get("key_citations", [])
+    if key_citations and not citations:
+        keys_known = {_norm_key(e.get("key", "")) for e in entries}
+        for c in key_citations:
+            for key in c["keys"]:
+                if _norm_key(key) not in keys_known:
+                    issues.append(f"key_without_entry={key}")
     # numbering continuity among cited set
     if cited:
         mx = max(cited)
@@ -1225,9 +1298,36 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         if placement_summary.get("relocated"):
             checks.append(f"placement_relocated={placement_summary['relocated']}")
 
-    cited.update(key_numbers)
-    cited_unique = len(cited)
-    uncited = [i for i in range(1, n_entries + 1) if i not in cited]
+    if key_citations and not citations:
+        cited = {_norm_key(e.get("key", "")): True for e in entries
+                 for c in key_citations for key in c["keys"] if _norm_key(key) == _norm_key(e.get("key", ""))}
+        cited_unique = len(cited)
+        uncited = [i for i in range(1, n_entries + 1)
+                   if _norm_key(entries[i - 1].get("key", "")) not in cited]
+    else:
+        cited_unique = len(cited)
+        uncited = [i for i in range(1, n_entries + 1) if i not in cited]
+    # 著者—出版年引用与条目一致性（正文 (作者, 年) 的姓氏+年份须能落回文献库）
+    author_year = citations_data.get("author_year_citations", [])
+    ay_matched, ay_unmatched = 0, []
+    if author_year:
+        for c in author_year:
+            surname = re.sub(r"[\u4e00-\u9fff]", "", c.get("authors", ""))
+            surname = re.split(r"[\s,，]+", surname)[-1].strip(".,;:()")
+            year = str(c.get("year", ""))[:4]
+            hit = any(
+                surname and (
+                    (surname.lower() in (e.get("authors") or "").lower())
+                    or (_norm_authors(surname) and _norm_authors(surname) in _norm_authors(e.get("authors", "")))
+                ) and (year in str(e.get("year") or ""))
+                for e in entries
+            )
+            if hit:
+                ay_matched += 1
+            else:
+                ay_unmatched.append(c.get("marker", ""))
+        if ay_unmatched:
+            warnings.append(f"author_year_unmatched={ay_unmatched[:10]}")
 
     verification = {
         "citation_count": len(citations) + (len(key_citations) if key_citations else 0),
@@ -1236,6 +1336,9 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         "duplicates": dups, "missing_doi": missing_doi, "missing_title": missing_title,
         "uncited_claims": uncited_claims[:10],
         "citation_placement": placement_summary,
+        "author_year": {"found": len(author_year), "matched": ay_matched,
+                        "unmatched": ay_unmatched[:10]},
+        "footnote_markers": citations_data.get("footnote_markers", 0),
         "issues": issues[:40], "warnings": warnings[:40],
         "fail_count": len(issues), "warn_count": len(warnings),
     }
@@ -1248,15 +1351,153 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     C.write_result(result)
     print(json.dumps({"citations": len(citations), "entries": n_entries,
                       "uncited": n_entries - len(cited), "duplicates": len(dups),
-                      "issues": issues[:20]}, ensure_ascii=False))
+                      "fail_count": len(issues), "issues": issues[:20]}, ensure_ascii=False))
     return verification
+
+
+# ---------------------------------------------------------------------------
+# verify: claim-level source verification (对得上) + optional CrossRef DOI check
+# ---------------------------------------------------------------------------
+
+def _crossref_check_doi(doi: str, timeout: int = 8) -> dict:
+    """Optional CrossRef lookup. Never raises; degrades to offline on any error.
+    Enabled only when WEEKLY_ALLOW_NETWORK=1. Returns
+    {"status": "verified|mismatch|unresolved|error", "title": ..., "message": ...}."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    url = "https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="")
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "citation-management-skill/1.4.0 (mailto:offline-first;no-spam)"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        msg = data.get("message", {})
+        title = " ".join(str(x) for x in (msg.get("title") or []))
+        year = ""
+        for k in ("published-print", "published-online", "issued"):
+            dp = (msg.get(k) or {}).get("date-parts") or []
+            if dp and dp[0]:
+                year = str(dp[0][0])
+                break
+        return {"status": "verified", "title": title, "year": year, "message": "CrossRef 命中"}
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return {"status": "unresolved", "title": "", "year": "",
+                    "message": f"CrossRef 无此 DOI（HTTP {exc.code}）"}
+        return {"status": "error", "title": "", "year": "",
+                "message": f"CrossRef HTTP {exc.code}"}
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "error", "title": "", "year": "",
+                "message": f"{type(exc).__name__}: {exc}"}
+
+
+def _title_similarity(a: str, b: str) -> float:
+    """Token-overlap similarity of two normalized titles, 0.0-1.0."""
+    ta, tb = _content_tokens(a), _content_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / max(len(ta), len(tb))
+
+
+def cmd_verify(wk_dir: Path, result: dict) -> dict:
+    """来源核验：论断-条目匹配（离线）+ 可选 CrossRef DOI 核验（显式开启）。"""
+    import os
+    citations_data = C.read_json(wk_dir / "citations.json", {})
+    bib_data = C.read_json(wk_dir / "bibliography.json", {})
+    entries = bib_data.get("entries", [])
+    manuscript = C.read_json(wk_dir / "manuscript.json", {})
+    text = manuscript.get("text", "")
+    placement = C.read_json(wk_dir / "citation_placement.json", {})
+
+    claims = []
+    mismatch_count = 0
+    for c in extract_citations_ordered(text):
+        sent = _anchor_sentence(text, c["pos"])
+        for num in c["numbers"]:
+            if not (1 <= num <= len(entries)):
+                continue
+            e = entries[num - 1]
+            etoks = _entry_content_tokens(e)
+            overlap = len(etoks & _content_tokens(sent)) if etoks else -1
+            needs_review = bool(etoks and overlap == 0)
+            if needs_review:
+                mismatch_count += 1
+            claims.append({
+                "marker": f"[{num}]", "ref_key": e.get("key", ""),
+                "ref_title": e.get("title", ""),
+                "sentence": sent[:240], "overlap_tokens": overlap,
+                "claim_entry_mismatch": needs_review,
+                "needs_review": needs_review,
+                "reason": (
+                    "锚句与条目题名/摘要/关键词无内容词重叠，疑似论断-文献不匹配，"
+                    "需人工复核（离线判据，不承诺联网核验）" if needs_review
+                    else f"锚句与条目内容词重叠 {overlap} 个（离线匹配判据）"),
+            })
+
+    # optional CrossRef DOI verification (off by default, honest degradation)
+    doi_results = []
+    network_fail_count = 0
+    if os.environ.get("WEEKLY_ALLOW_NETWORK") == "1" and entries:
+        result.setdefault("runtime", {})["network"] = "crossref_attempted"
+        for i, e in enumerate(entries, start=1):
+            doi = (e.get("doi") or "").strip()
+            if not doi or not _DOI_RE.match(doi):
+                doi_results.append({"number": i, "key": e.get("key", ""), "doi": doi,
+                                    "status": "skipped", "message": "无合法 DOI"})
+                continue
+            r = _crossref_check_doi(doi)
+            if r["status"] == "error":
+                network_fail_count += 1
+            rec = {"number": i, "key": e.get("key", ""), "doi": doi, "status": r["status"],
+                   "message": r["message"], "crossref_title": r.get("title", ""),
+                   "crossref_year": r.get("year", "")}
+            if r["status"] == "verified" and r.get("title"):
+                sim = _title_similarity(e.get("title", ""), r["title"])
+                rec["title_similarity"] = round(sim, 3)
+                if sim < 0.35:
+                    rec["status"] = "mismatch"
+                    rec["message"] = f"条目题名与 CrossRef 题名相似度 {sim:.2f}，疑似元数据错配"
+                elif e.get("year") and r.get("year") and e.get("year") != r.get("year"):
+                    rec["year_mismatch"] = f"条目 {e.get('year')} vs CrossRef {r.get('year')}"
+            doi_results.append(rec)
+    else:
+        result.setdefault("runtime", {})["network"] = "offline"
+
+    payload = {"claims": claims, "doi_results": doi_results,
+               "mismatch_count": mismatch_count, "network_fail_count": network_fail_count,
+               "note": ("离线论断-条目匹配判据 + 可选 CrossRef 核验（WEEKLY_ALLOW_NETWORK=1 开启；"
+                        "未开启或失败时如实标注，不编造核验结果）。")}
+    C.write_json(wk_dir / "verification_claim.json", payload)
+    result["verification"] = dict(result.get("verification") or {})
+    result["verification"]["claim_verification"] = {
+        "checked": len(claims), "mismatch_count": mismatch_count,
+        "doi_checked": len([d for d in doi_results
+                            if d.get("status") in ("verified", "mismatch", "unresolved")]),
+        "doi_mismatch": len([d for d in doi_results if d.get("status") == "mismatch"]),
+        "network_fail": network_fail_count,
+    }
+    if mismatch_count:
+        result.setdefault("pending_human", []).append(
+            f"{mismatch_count} 处正文引用与所引条目内容词无重叠，疑似论断-文献不匹配，需人工复核"
+            "（详见 work/verification_claim.json）。")
+        result.setdefault("uncertainty", []).append(
+            "离线匹配判据只能检出疑似不匹配，不能证明匹配；逐句判定以人工复核为准。")
+    if network_fail_count:
+        result.setdefault("degradations", []).append(
+            f"CrossRef 核验 {network_fail_count} 次网络失败，已降级为离线判据并如实记录。")
+    C.write_result(result)
+    print(json.dumps({"claims_checked": len(claims), "mismatch_count": mismatch_count,
+                       "doi_checked": len(doi_results), "network_fail": network_fail_count},
+                      ensure_ascii=False))
+    return payload
 
 
 # ---------------------------------------------------------------------------
 # selftest
 # ---------------------------------------------------------------------------
 
-def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
+def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
     def entry(key, title, doi="", authors="A", year="2020"):
         return {"key": key, "type": "article", "fields": {}, "authors": authors,
                 "year": year, "title": title, "venue": "", "doi": doi,
@@ -1343,13 +1584,44 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     no_target = place_manuscript(no_target_text, place_entries, "numeric")
     no_target_ok = (
         len(no_target["relocations"]) == 0
-        and "[1,2,3]" in no_target["text"]
+        and ("[1-3]" in no_target["text"] or "[1,2,3]" in no_target["text"])
         and any(r.get("basis") == "no_claim_target" for r in no_target["needs_review"])
     )
     cases.append(("placement_no_target_needs_review", None, None, "placement_no_target_needs_review"))
     (caught if no_target_ok else missed).append("placement_no_target_needs_review")
-    print(json.dumps({"cases": len(cases), "caught": caught, "missed": missed,
-                      "caught_count": len(caught)}, ensure_ascii=False))
+    # 著者—出版年提取：英文与中文两式都要抓，且跳过图表指引
+    ay_text = ("Smith et al. (2020) improved accuracy. The result was reported "
+               "(Chen and Lee, 2019). 张三（2018）提出了方法。见图 1 (Wang, 2020)。")
+    ay = extract_author_year(ay_text)
+    ay_ok = (len(ay) == 3
+             and any(a["authors"].startswith("Smith") and a["year"] == "2020" for a in ay)
+             and any(a["year"] == "2019" for a in ay)
+             and any(a["authors"].startswith("张三") and a["year"] == "2018" for a in ay))
+    cases.append(("author_year_extraction", None, None, "author_year_extraction"))
+    (caught if ay_ok else missed).append("author_year_extraction")
+    # 脚注提取
+    fn_ok = len(list(_FOOTNOTE_RE.finditer("\\footnote{1. See Smith 2020.}"))) == 1
+    cases.append(("footnote_extraction", None, None, "footnote_extraction"))
+    (caught if fn_ok else missed).append("footnote_extraction")
+    # 区间压缩：连续编号合并为 [1-3,5]
+    rng_ok = _fmt_numbers([1, 2, 3, 5]) == "1-3,5" and _fmt_numbers([2]) == "2"
+    cases.append(("marker_range_compression", None, None, "marker_range_compression"))
+    (caught if rng_ok else missed).append("marker_range_compression")
+    # 嵌套 fields 的 JSON 条目解析（CNKI/EndNote JSON 导出常见形态）
+    nested_ok = _looks_like_entry({"key": "k1", "fields": {"title": "Nested T", "author": "A"}})
+    nested_entry = _entry_from_json({"key": "k1", "fields": {"title": "Nested T", "author": "A"}})
+    nested_ok = nested_ok and nested_entry["fields"].get("title") == "Nested T"
+    cases.append(("nested_fields_json_entry", None, None, "nested_fields_json_entry"))
+    (caught if nested_ok else missed).append("nested_fields_json_entry")
+    # CJK 题名前缀：无空格中文题名按前 N 字符做候选前缀
+    cjk_ok = (_title_prefix("基于深度学习的文本分类方法研究及其应用", 8)
+              == "基于深度学习的文")
+    cases.append(("cjk_title_prefix", None, None, "cjk_title_prefix"))
+    (caught if cjk_ok else missed).append("cjk_title_prefix")
+    report = {"cases": len(cases), "caught": caught, "missed": missed,
+              "caught_count": len(caught)}
+    print(json.dumps(report, ensure_ascii=False))
+    return report
 
 
 # ---------------------------------------------------------------------------
@@ -1405,6 +1677,93 @@ def _anchor_sentence(text: str, pos: int) -> str:
     return text[sent_start:sent_end].strip()
 
 
+def _bibtex_escape(value: str) -> str:
+    """Minimal BibTeX escaping: balance braces so entries stay parseable."""
+    v = str(value or "").replace("{", "\\{").replace("}", "\\}")
+    return v
+
+
+def _bibtex_entry(e: dict) -> str:
+    """Serialize one normalized entry back to BibTeX (best effort, no fabrication)."""
+    t = _map_type(e.get("type", "misc"))
+    btype = {"journal": "article", "conference": "inproceedings", "book": "book",
+             "preprint": "misc", "misc": "misc"}[t]
+    key = e.get("key") or f"ref{id(e) % 100000}"
+    fields = []
+    for name, val in (("author", e.get("authors")), ("title", e.get("title")),
+                      ("journal", e.get("venue")), ("booktitle", e.get("venue")),
+                      ("year", e.get("year")), ("volume", e.get("volume")),
+                      ("pages", e.get("pages")), ("number", e.get("issue")),
+                      ("publisher", e.get("publisher")), ("doi", e.get("doi"))):
+        if val:
+            fields.append(f"  {name} = {{{_bibtex_escape(str(val))}}}")
+    return f"@{btype}{{{key},\n" + ",\n".join(fields) + "\n}"
+
+
+def _ris_record(e: dict) -> str:
+    """Serialize one normalized entry to RIS (best effort)."""
+    t = _map_type(e.get("type", "misc"))
+    ty = {"journal": "JOUR", "conference": "CONF", "book": "BOOK",
+          "preprint": "GEN", "misc": "GEN"}[t]
+    lines = [f"TY  - {ty}"]
+    for name, tag in (("authors", "AU"), ("title", "TI"), ("year", "PY"),
+                      ("venue", "JO"), ("volume", "VL"), ("pages", "SP"),
+                      ("doi", "DO"), ("publisher", "PB")):
+        val = e.get(name)
+        if val:
+            lines.append(f"{tag}  - {val}")
+    lines.append("ER  - ")
+    return "\n".join(lines) + "\n"
+
+
+def _backfill_output_contract(result: dict, contract) -> list:
+    """Ensure result.json carries every key the case output_contract declares.
+
+    Known result keys map to computed values; a literal value in the contract is
+    taken as the default; schema-style dicts without a default are filled with
+    null and reported in missing_information (never silently dropped)."""
+    missing = []
+    if not isinstance(contract, dict) or not contract:
+        return missing
+    known = {
+        "case_id": result.get("case_id"), "status": result.get("status"),
+        "summary": result.get("summary"), "artifacts": result.get("artifacts"),
+        "primary_result": result.get("primary_result"), "evidence": result.get("evidence"),
+        "sources": result.get("sources"), "coverage": result.get("coverage"),
+        "verification": result.get("verification"), "uncertainty": result.get("uncertainty"),
+        "pending_human": result.get("pending_human"), "errors": result.get("errors"),
+        "degradations": result.get("degradations"), "changes": result.get("changes"),
+        "runtime": result.get("runtime"), "output_contract": contract,
+        "missing_information": result.get("missing_information"),
+    }
+    schema_types = {"string", "number", "integer", "boolean", "array", "object", "null"}
+    for key, spec in contract.items():
+        k = str(key)
+        if k in known and not C.is_blank(known[k]):
+            result[k] = known[k]
+            continue
+        if isinstance(spec, dict):
+            if "default" in spec and not C.is_blank(spec["default"]):
+                result[k] = spec["default"]
+                continue
+            result[k] = None
+            missing.append({"field": k,
+                            "reason": "output_contract 声明的字段无默认值且无对应计算值，"
+                                      "留空并标注，不编造"})
+        elif isinstance(spec, str) and spec.strip().lower() in schema_types:
+            result[k] = None
+            missing.append({"field": k,
+                            "reason": "output_contract 声明字段类型但无默认值，"
+                                      "留空并标注，不编造"})
+        elif C.is_blank(spec):
+            result[k] = None
+            missing.append({"field": k,
+                            "reason": "output_contract 字段为空值且无对应计算值，留空并标注"})
+        else:
+            result[k] = spec
+    return missing
+
+
 def _decide_status(verification: dict, entries: list, missing: list) -> str:
     """status 由实际字段值算出：有条目 + 0 fail + 必填字段齐全才 ok。"""
     fail = verification.get("fail_count", 0)
@@ -1430,11 +1789,12 @@ def _collect_missing(entries: list, manuscript_text: str, citation_map: list,
         missing.append({"field": "artifacts", "reason": "输出产物未生成"})
     else:
         paths = {a.get("path", "") for a in artifacts}
-        for need in ("/app/output/bibliography.csv",):
+        for need in (str(C.output_dir() / "bibliography.csv"),):
             if need not in paths:
                 missing.append({"field": need, "reason": "同步文献表未生成"})
-        if manuscript_text and "/app/output/manuscript.md" not in paths:
-            missing.append({"field": "/app/output/manuscript.md", "reason": "可继续编辑的稿件未生成"})
+        if manuscript_text and str(C.output_dir() / "manuscript.md") not in paths:
+            missing.append({"field": str(C.output_dir() / "manuscript.md"),
+                            "reason": "可继续编辑的稿件未生成"})
     pr = result.get("primary_result") or {}
     if not pr.get("document"):
         missing.append({"field": "primary_result.document", "reason": "未记录稿件与条目信息"})
@@ -1456,7 +1816,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     entries = bib_data.get("entries", [])
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
     manuscript_text = manuscript.get("text", "")
-    verification = cmd_check(wk_dir, result)
+    verification = C.read_json(wk_dir / "verification.json", {})
     styles = C.read_json(skill_root / "resources" / "styles.json", {})
     style = manuscript.get("style", "gb_t_7714")
     dedup = C.read_json(wk_dir / "dedup.json", {}).get("merges", [])
@@ -1466,8 +1826,6 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     out_dir.mkdir(parents=True, exist_ok=True)
     if manuscript_text:
         (out_dir / "manuscript.md").write_text(manuscript_text, encoding="utf-8")
-    else:
-        (out_dir / "manuscript.md").unlink(missing_ok=True)
     # bibliography.csv
     with open(out_dir / "bibliography.csv", "w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=["number", "key", "authors", "year", "title", "venue", "volume", "pages", "doi", "formatted"])
@@ -1477,6 +1835,13 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
                         "year": e.get("year", ""), "title": e.get("title", ""), "venue": e.get("venue", ""),
                         "volume": e.get("volume", ""), "pages": e.get("pages", ""), "doi": e.get("doi", ""),
                         "formatted": format_entry(e, style, styles)})
+    # bibliography.bib / bibliography.ris (可复用文献库导出，字段不全不编造)
+    bib_text = "\n\n".join(_bibtex_entry(e) for e in entries)
+    if bib_text:
+        (out_dir / "bibliography.bib").write_text(bib_text + "\n", encoding="utf-8")
+    ris_text = "\n".join(_ris_record(e) for e in entries)
+    if ris_text:
+        (out_dir / "bibliography.ris").write_text(ris_text, encoding="utf-8")
     # ledger.csv
     with open(out_dir / "ledger.csv", "w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=["original_key", "old_number", "new_number", "action", "note"])
@@ -1541,12 +1906,15 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
                           "formatted": format_entry(e, style, styles)} for i, e in enumerate(entries, start=1)],
         "dedup_decisions": dedup,
         "ledger": ledger,
+        "author_year": C.read_json(wk_dir / "citations.json", {}).get("author_year_citations", []),
+        "claim_verification": C.read_json(wk_dir / "verification_claim.json", {}),
         "coverage": result.get("coverage", {}),
     }
     case = C.read_json(C.input_dir() / "case.json", {})
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
     result["output_contract"] = contract if contract else result.get("output_contract", {})
+    contract_missing = _backfill_output_contract(result, contract)
     result["summary"] = (
         f"引用管理：{verification.get('entry_count', len(entries))} 条文献，"
         f"{verification.get('citation_count', 0)} 处引用，重复合并 {len(dedup)} 组，"
@@ -1560,16 +1928,17 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
                 json.dumps(placement, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
             pass
-    else:
-        (out_dir / "citation_placement.json").unlink(missing_ok=True)
     artifacts = []
     for rel, desc in (("manuscript.md", "可继续编辑的稿件（编号已同步）"),
                       ("bibliography.csv", "同步文献表（含格式转换结果）"),
+                      ("bibliography.bib", "同步文献库 BibTeX 导出（可复用）"),
+                      ("bibliography.ris", "同步文献库 RIS 导出（可复用）"),
                       ("ledger.csv", "原编号→新编号→改动台账"),
                       ("dedup_report.md", "去重与候选合并报告"),
                       ("citation_placement.json", "引用→论断句重定位映射（可回溯依据）")):
         if (out_dir / rel).exists():
-            artifacts.append({"path": f"/app/output/{rel}", "kind": "output", "description": desc})
+            artifacts.append({"path": str(C.output_dir() / rel), "kind": "output",
+                              "description": desc})
     result["artifacts"] = artifacts
     result["primary_result"] = primary
     result["evidence"] = evidence
@@ -1577,6 +1946,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     result["changes"] = result.get("changes", [])
     # status 自洽：先汇总必填字段缺失，再据此定 status，缺必填不得 ok。
     missing = _collect_missing(entries, manuscript_text, citation_map, result, artifacts)
+    missing.extend(contract_missing)
     result["missing_information"] = missing
     status = _decide_status(verification, entries, missing)
     result["status"] = status
@@ -1587,6 +1957,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         result.setdefault("uncertainty", []).append("存在未同步引用/重复条目/元数据缺失，详见 verification.json。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效文献条目，需人工确认文献库与稿件。")
+    result["runtime"]["script_versions"] = {"cite_py": "1.4.0"}
+    result["runtime"]["elapsed_seconds"] = result.get("runtime", {}).get("elapsed_seconds", 0)
     C.write_result(result)
     print(json.dumps({"status": status, "entries": len(entries), "dedup": len(dedup),
                       "fail_count": verification.get("fail_count", 0)}, ensure_ascii=False))
@@ -1598,7 +1970,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if not args or args[0] not in ("prepare", "dedup", "renumber", "place", "check", "selftest", "finalize"):
+    if not args or args[0] not in ("prepare", "dedup", "renumber", "place", "check", "verify", "selftest", "finalize"):
         print(__doc__)
         return 2
     cmd = args[0]
@@ -1609,8 +1981,8 @@ def main(argv=None):
     t0 = time.time()
 
     if cmd == "selftest":
-        cmd_selftest(skill_root, wk_dir, result)
-        return 0
+        report = cmd_selftest(skill_root, wk_dir, result)
+        return 1 if report.get("missed") else 0
     if cmd == "prepare":
         result["status"] = "partial"
         result["summary"] = "Parsing manuscript citations and bibliography."
@@ -1631,8 +2003,11 @@ def main(argv=None):
         cmd_place(wk_dir, result)
         return 0
     if cmd == "check":
-        cmd_check(wk_dir, result)
-        return 0
+        verification = cmd_check(wk_dir, result)
+        return 1 if verification.get("fail_count") else 0
+    if cmd == "verify":
+        verification = cmd_verify(wk_dir, result)
+        return 1 if (verification.get("mismatch_count") or verification.get("network_fail_count")) else 0
     if cmd == "finalize":
         cmd_finalize(wk_dir, out_dir, skill_root, result)
         return 0

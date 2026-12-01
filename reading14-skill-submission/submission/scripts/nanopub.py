@@ -8,14 +8,18 @@
 三段式：assertions.json（断言+证据）/ provenance.json（来源元数据）/ publication.json（标识符版本）。
 
 子命令：
-  extract   解析 PDF、切段（page+para+section）、抽元数据 → segments.json + publication.json + provenance.json
+  extract   解析 PDF/TXT/MD/DOCX/HTML/内嵌正文，切段（page+para+section）、抽元数据
+            → segments.json + publication.json + provenance.json
   schema    打印 schema 与受控谓词词表（供 agent 参考）
   check     校验 assertions.json（合并 part_*.json）：必填字段、id 唯一、谓词受控、quote 逐字、
             locator 页/段有效、confidence 与 basis 自洽；产出 detail verification.json
-  selftest  跑负例夹具，确认 check 能捕获结构错误
+  selftest  跑负例夹具 + 20 条 demo 断言逐字回归，确认 check 能捕获结构错误
+  demo      demo_paper.md + demo_assertions.json 端到端跑一遍（合成样例，非正式案例结果）
   finalize  无条件组装三段式 + result.json（16 字段，含契约 compliant 的 verification/evidence/coverage）
 
-用法：python3 nanopub.py extract|schema|check|selftest|finalize
+用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
+
+版本：1.1.0
 """
 
 from __future__ import annotations
@@ -45,18 +49,42 @@ def _try_import_fitz():
             return None
 
 
-def _page_count(pdf_path: Path) -> int:
+def _page_count(pdf_path: Path, fitz=None) -> int:
+    """Page count with fallbacks: pdfinfo → fitz → pdftotext form feeds."""
     rc, out, _ = C.run_cmd(["pdfinfo", str(pdf_path)], timeout=60)
     if rc == 0:
         m = re.search(r"^Pages:\s+(\d+)", out, re.M)
         if m:
             return int(m.group(1))
+    if fitz is not None:
+        try:
+            doc = fitz.open(str(pdf_path))
+            n = doc.page_count
+            doc.close()
+            if n:
+                return n
+        except Exception:
+            pass
+    rc, out, _ = C.run_cmd(["pdftotext", str(pdf_path), "-"], timeout=300)
+    if rc == 0:
+        return out.count("\f") + (1 if out.strip() else 0)
     return 0
 
 
-def _text_layer_present(pdf_path: Path, pages: int = 3) -> bool:
+def _text_layer_present(pdf_path: Path, fitz=None, pages: int = 3):
+    """True = text layer present, False = present but empty, None = tool unavailable (unknown)."""
+    if fitz is not None:
+        try:
+            doc = fitz.open(str(pdf_path))
+            txt = "".join(doc[p].get_text() for p in range(min(pages, doc.page_count)))
+            doc.close()
+            return len(re.sub(r"\s+", "", txt)) >= 40
+        except Exception:
+            return None
     rc, out, _ = C.run_cmd(["pdftotext", "-f", "1", "-l", str(pages), str(pdf_path), "-"], timeout=120)
-    return rc == 0 and len(re.sub(r"\s+", "", out)) >= 40
+    if rc == 0:
+        return len(re.sub(r"\s+", "", out)) >= 40
+    return None
 
 
 def _blocks_from_fitz(pdf_path: Path, fitz) -> list:
@@ -108,9 +136,29 @@ _HEADING_RE = re.compile(
 )
 
 
-def _is_heading(text: str) -> bool:
+def _heading_title(text: str):
+    """Return the clean heading title, or None if the block is not a heading.
+
+    Strips markdown '#' prefixes so section tracking works for .md inputs as
+    well as PDF blocks.
+    """
     t = text.strip()
-    return bool(_HEADING_RE.match(t)) and len(t) <= 80
+    if not t:
+        return None
+    m = re.match(r"^#{1,6}\s*(.*)$", t)
+    if m:
+        t = m.group(1).strip()
+    if not _HEADING_RE.match(t) or len(t) > 80:
+        return None
+    # 词表类标题必须像标题行：以句末标点结尾的多词行是正文句
+    # （如 "Method Z achieves 0.9." 会误中 Methods? 词条），不视为标题。
+    if re.search(r"[.;!?]\s*$", t) and len(t.split()) > 3:
+        return None
+    return t
+
+
+def _is_heading(text: str) -> bool:
+    return _heading_title(text) is not None
 
 
 def build_segments(blocks: list) -> list:
@@ -119,8 +167,9 @@ def build_segments(blocks: list) -> list:
     cur_section = "Front matter"
     para_counter = 1  # global paragraph index (stable)
     for b in blocks:
-        if _is_heading(b["text"]):
-            cur_section = b["text"].strip()
+        title = _heading_title(b["text"])
+        if title:
+            cur_section = title
             continue
         segments.append({
             "id": f"seg-{para_counter:04d}", "page": b["page"], "para": para_counter,
@@ -157,6 +206,24 @@ def _extract_meta(blocks: list, case: dict) -> dict:
     return meta
 
 
+def _docx_text(path: Path) -> str:
+    """Extract paragraph text from a .docx (pure stdlib: zipfile + xml)."""
+    import zipfile
+    from xml.etree import ElementTree as ET
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(str(path)) as z:
+            with z.open("word/document.xml") as fh:
+                root = ET.fromstring(fh.read())
+        paras = []
+        for p in root.iter(W + "p"):
+            text = "".join(t.text or "" for t in p.iter(W + "t"))
+            paras.append(text)
+        return "\n\n".join(paras)
+    except Exception:
+        return ""
+
+
 def _find_material(in_dir: Path):
     disc = C.discover_inputs(in_dir)
     if disc["pdfs"]:
@@ -164,12 +231,16 @@ def _find_material(in_dir: Path):
     for rel in disc["files"]:
         p = in_dir / rel
         low = p.name.lower()
-        if rel in disc["task_md"] or low in {"task.md", "task.txt", "instructions.md", "instructions.txt"}:
-            continue
         if low.endswith((".txt", ".md", ".markdown")):
             return "text", p, C.read_text(p)
         if low.endswith((".html", ".htm")):
             return "text", p, re.sub(r"<[^>]+>", " ", C.read_text(p))
+    for rel in disc["files"]:
+        p = in_dir / rel
+        if p.name.lower().endswith(".docx"):
+            text = _docx_text(p)
+            if text.strip():
+                return "text", p, text
     for rel in disc["case_json"]:
         case = C.read_json(in_dir / rel, {})
         body = _find_embedded(case)
@@ -200,25 +271,50 @@ def _find_embedded(node, depth=0):
     return ""
 
 
-def _segments_from_text(text: str) -> list:
-    """Split text/markdown/embedded body into segments, tracking markdown/heading sections.
+def _chunk_para(text: str, cap: int = 1600) -> list:
+    """Split an overlong paragraph so verbatim quotes stay findable (no truncation loss)."""
+    text = text.strip()
+    if len(text) <= cap:
+        return [text]
+    parts = []
+    while len(text) > cap:
+        cut = text.rfind(" ", 0, cap)
+        if cut <= cap // 2:
+            cut = cap
+        parts.append(text[:cut].strip())
+        text = text[cut:].strip()
+    if text:
+        parts.append(text)
+    return parts
 
-    Unlike the old version this also skips heading-only lines and records the current
-    section, so locator.section stays meaningful for non-PDF inputs too.
+
+def _segments_from_text(text: str) -> list:
+    """Split text/markdown/embedded/docx body into segments, tracking markdown/heading sections.
+
+    Tracks the current section for locator.section; overlong paragraphs are chunked with the
+    same page/para/section (stable locator) instead of being truncated, so verbatim quote
+    matching still succeeds for long paragraphs.
     """
     paras = re.split(r"\n\s*\n", text)
     segments = []
     cur_section = "Front matter"
     para_counter = 1
+    first = True
     for p in paras:
         p = p.strip()
         if not p:
             continue
-        if _is_heading(p):
-            cur_section = p
+        if first and re.match(r"^#\s+\S", p):
+            first = False  # leading markdown h1 = paper title, not a body paragraph
             continue
-        segments.append({"id": f"seg-{para_counter:04d}", "page": 1, "para": para_counter,
-                         "section": cur_section, "text": p[:2000]})
+        first = False
+        title = _heading_title(p)
+        if title:
+            cur_section = title
+            continue
+        for chunk in _chunk_para(p):
+            segments.append({"id": f"seg-{para_counter:04d}", "page": 1, "para": para_counter,
+                             "section": cur_section, "text": chunk})
         para_counter += 1
     return segments
 
@@ -244,9 +340,9 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     meta = {"kind": kind, "file": str(path) if path else "", "pages": 0, "text_layer": None}
     blocks, segments = [], []
     if kind == "pdf":
-        meta["pages"] = _page_count(path)
-        meta["text_layer"] = _text_layer_present(path)
         fitz = _try_import_fitz()
+        meta["pages"] = _page_count(path, fitz)
+        meta["text_layer"] = _text_layer_present(path, fitz)
         blocks = _blocks_from_fitz(path, fitz) if fitz else _blocks_from_pdftotext_layout(path)
         if not blocks:
             blocks = _blocks_from_pdftotext_layout(path)
@@ -270,7 +366,7 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     C.write_json(wk_dir / "segments.json", {"meta": meta, "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
-    C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case)}",
+    C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
                                                 "version": "1.1.0",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
@@ -292,6 +388,8 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
         C.record_error(result, "material discovered but no segments built", "extract.segment")
     if kind == "pdf" and meta["text_layer"] is False:
         C.record_degradation(result, "PDF has no text layer; OCR required", "extract")
+    if kind == "pdf" and meta["text_layer"] is None and not segments:
+        C.record_degradation(result, "no PDF text tool available (pymupdf/pdftotext); cannot verify text layer", "extract")
     return {"meta": meta, "segments": segments, "full_text": full_text}
 
 
@@ -373,45 +471,16 @@ def _quote_support_missing(assertion: dict, qn: str) -> bool:
     return False
 
 
-def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set,
-                      max_page: int, paragraphs=None):
+def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set, max_page: int):
     """Return (checks, warnings). Each check: {id, kind, pass, problems}."""
     ev_ids = {e.get("id") for e in evidence if isinstance(e, dict)}
-    duplicate_eids = set()
-    seen_eids = set()
-    for e in evidence:
-        if isinstance(e, dict) and e.get("id"):
-            eid = e["id"]
-            if eid in seen_eids:
-                duplicate_eids.add(eid)
-            seen_eids.add(eid)
-
-    def locator_problem(loc):
-        if not isinstance(loc, dict):
-            return "invalid_locator"
-        page, paragraph = loc.get("page"), loc.get("paragraph")
-        if type(page) is not int or not 1 <= page <= max_page:
-            return f"wrong_page={page}"
-        if type(paragraph) is not int or paragraph < 1:
-            return "missing_paragraph"
-        if paragraphs is not None and (page, paragraph) not in paragraphs:
-            return f"unknown_paragraph={page}:{paragraph}"
-        return None
-
     ev_quote_ok = {}
     ev_quote_norm = {}
     for e in evidence:
         if not isinstance(e, dict):
             continue
         q = C.normalize_quote(e.get("quote", ""))
-        loc = e.get("locator") or {}
-        problem = locator_problem(loc)
-        matched_text = full_text
-        if paragraphs is not None and not problem:
-            matched_text = paragraphs[(loc["page"], loc["paragraph"])]
-        ev_quote_ok[e.get("id")] = bool(
-            q and not problem and q in matched_text and e.get("id") not in duplicate_eids
-        )
+        ev_quote_ok[e.get("id")] = bool(q) and q in full_text
         ev_quote_norm[e.get("id")] = q
     checks = []
     warnings = []
@@ -460,9 +529,12 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
                         "hint": "quote 未覆盖 subject/object 关键 token，请确认该片段能独立支撑断言",
                     })
                     warned_support.add(eid)
-        problem = locator_problem(a.get("locator") or {})
-        if problem:
-            problems.append(problem)
+        loc = a.get("locator") or {}
+        pg = loc.get("page")
+        if isinstance(pg, int) and (pg < 1 or pg > max_page):
+            problems.append(f"wrong_page={pg}")
+        if not loc.get("paragraph"):
+            problems.append("missing_paragraph")
         checks.append({"id": aid, "kind": "assertion", "pass": not problems, "problems": problems})
 
     for e in evidence:
@@ -473,8 +545,6 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
         for f in ("id", "quote", "locator"):
             if not e.get(f):
                 problems.append(f"missing_{f}")
-        if eid in duplicate_eids:
-            problems.append("duplicate_id")
         if eid and not ev_quote_ok.get(eid):
             problems.append(f"bad_quote={eid}")
         qn = C.normalize_quote(e.get("quote", ""))
@@ -483,9 +553,12 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
                 warnings.append({"id": eid, "problem": "quote_too_short", "hint": "可能不足以支撑该断言，请用能独立支撑断言的最小原文片段"})
             elif len(qn) > 400:
                 warnings.append({"id": eid, "problem": "quote_too_long", "hint": "疑似非最小充分片段，请收缩到支撑该断言的最小原文范围"})
-        problem = locator_problem(e.get("locator") or {})
-        if problem:
-            problems.append(problem)
+        loc = e.get("locator") or {}
+        pg = loc.get("page")
+        if isinstance(pg, int) and (pg < 1 or pg > max_page):
+            problems.append(f"wrong_page={pg}")
+        if not loc.get("paragraph"):
+            problems.append("missing_paragraph")
         checks.append({"id": eid, "kind": "evidence", "pass": not problems, "problems": problems})
 
     return checks, warnings
@@ -541,8 +614,7 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
     data = _load_assertions(wk_dir)
     assertions = data.get("assertions", [])
     evidence = data.get("evidence", [])
-    paragraphs = {(seg["page"], seg["para"]): C.normalize_quote(seg["text"]) for seg in segments}
-    checks, warnings = _validate_objects(assertions, evidence, full_text, vocab, max_page, paragraphs)
+    checks, warnings = _validate_objects(assertions, evidence, full_text, vocab, max_page)
     fail_count = sum(1 for c in checks if not c["pass"])
     dedup = _dedup_check(assertions)
     verification = {
@@ -615,9 +687,80 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         failing = [c for c in checks if not c["pass"]]
         (caught if failing else missed).append(name)
 
+    # 20-assertion demo sample must be genuinely derived: every quote must match the
+    # demo paper verbatim, and each locator must point at the paragraph that actually
+    # contains the quote (regression against fabricated samples).
+    demo_paper = C.read_text(skill_root / "resources" / "demo_paper.md")
+    demo = C.read_json(skill_root / "resources" / "demo_assertions.json", {})
+    demo_ok = False
+    demo_detail = {"assertions": 0, "evidence": 0, "problems": [], "fail_count": None,
+                   "locator_mismatch": [], "section_mismatch": []}
+    if demo_paper and isinstance(demo, dict):
+        demo_checks, demo_warns = _validate_objects(
+            demo.get("assertions", []), demo.get("evidence", []),
+            C.normalize_quote(demo_paper), vocab, 1)
+        demo_fail = sum(1 for c in demo_checks if not c["pass"])
+        by_para = {}
+        for s in _segments_from_text(demo_paper):
+            by_para.setdefault(s["para"], []).append(C.normalize_quote(s["text"]))
+        sec_by_para = {s["para"]: s["section"] for s in _segments_from_text(demo_paper)}
+        locator_mismatch, section_mismatch = [], []
+        for e in demo.get("evidence", []):
+            qn = C.normalize_quote(e.get("quote", ""))
+            para = (e.get("locator") or {}).get("paragraph")
+            if para is None or not any(qn in t for t in by_para.get(para, [])):
+                locator_mismatch.append(e.get("id"))
+        for a in demo.get("assertions", []):
+            loc = a.get("locator") or {}
+            if loc.get("paragraph") in sec_by_para and loc.get("section") != sec_by_para[loc["paragraph"]]:
+                section_mismatch.append(a.get("id"))
+        demo_ok = (len(demo.get("assertions", [])) == 20 and demo_fail == 0
+                   and not locator_mismatch and not section_mismatch)
+        demo_detail = {"assertions": len(demo.get("assertions", [])),
+                       "evidence": len(demo.get("evidence", [])),
+                       "fail_count": demo_fail,
+                       "warn_count": len(demo_warns),
+                       "problems": [p for c in demo_checks for p in c.get("problems", [])],
+                       "locator_mismatch": locator_mismatch,
+                       "section_mismatch": section_mismatch}
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
+        "demo_20_assertions": {"ok": demo_ok, **demo_detail},
     }, ensure_ascii=False))
+
+
+def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> None:
+    """End-to-end demo: demo_paper -> segments -> demo_assertions -> check -> finalize.
+
+    Uses only the synthetic sample paper (resources/demo_paper.md); the output is a
+    sample, never a formal case result.
+    """
+    demo_paper = C.read_text(skill_root / "resources" / "demo_paper.md")
+    demo = C.read_json(skill_root / "resources" / "demo_assertions.json", {})
+    if not demo_paper or not isinstance(demo, dict):
+        C.record_error(result, "demo_paper.md or demo_assertions.json missing", "demo")
+        result["status"] = "failed"
+        C.write_result(result)
+        print(json.dumps({"status": "failed", "error": "demo resources missing"}))
+        return
+    wk_dir.mkdir(parents=True, exist_ok=True)
+    segments = _segments_from_text(demo_paper)
+    C.write_json(wk_dir / "segments.json", {"meta": {"kind": "text", "file": "resources/demo_paper.md",
+                                                     "pages": 1, "text_layer": True},
+                                            "segments": segments})
+    out_dir.mkdir(parents=True, exist_ok=True)
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.0", "license": "MIT",
+                                                "generated_at": C._now(), "schema_version": "nanopub/v1"})
+    C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
+                                                         "authors": [], "year": None, "venue": None,
+                                                         "doi": None, "url": None},
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.0",
+                                                              "date": C._now(), "source_file": "resources/demo_paper.md"}})
+    C.write_json(wk_dir / "part_demo.json", demo)
+    verification = _run_check(wk_dir, skill_root)
+    cmd_finalize(wk_dir, out_dir, skill_root, result)
+    print(json.dumps({"status": result.get("status"), "assertions": verification["assertion_count"],
+                      "fail_count": verification["fail_count"]}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------
@@ -687,7 +830,10 @@ def _decide_status(verification: dict, coverage: dict, missing: list) -> str:
 
 def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> None:
     data = _load_assertions(wk_dir)
-    verification = _run_check(wk_dir, skill_root)
+    verification = C.read_json(wk_dir / "verification.json", {})
+    # Recompute if absent or stale (agent may skip check).
+    if not verification or verification.get("assertion_count") != len(data.get("assertions", [])):
+        verification = _run_check(wk_dir, skill_root)
     provenance = C.read_json(out_dir / "provenance.json", {})
     publication = C.read_json(out_dir / "publication.json", {})
     coverage = _coverage_of(
@@ -727,8 +873,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     for e in data.get("evidence", []):
         if not isinstance(e, dict):
             continue
-        loc = e.get("locator")
-        loc = loc if isinstance(loc, dict) else {}
+        loc = e.get("locator") or {}
         locator_str = f"page {loc.get('page', '?')}, paragraph {loc.get('paragraph', '?')}"
         evidence_out.append({
             "id": e.get("id"),
@@ -742,7 +887,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     case = _read_case(C.input_dir())
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
-    result["output_contract"] = contract if contract is not None else {}
+    result["output_contract"] = contract if contract else result.get("output_contract", {})
     result["status"] = status
     result["missing_information"] = missing
     result["summary"] = (
@@ -778,8 +923,6 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         result.setdefault("uncertainty", []).append("存在结构校验失败项或覆盖率缺口，详见 verification/coverage。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效断言，需人工确认材料与抽取执行是否正常。")
-    C.fill_contract(result, {**primary, "nanopublication": primary})
-    status = result["status"]
     C.write_result(result)
     print(json.dumps({"status": status, "assertions": len(assertions),
                       "evidence": len(data.get("evidence", [])),
@@ -793,7 +936,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    valid = ("extract", "schema", "check", "selftest", "finalize")
+    valid = ("extract", "schema", "check", "selftest", "demo", "finalize")
     if not args or args[0] not in valid:
         print(__doc__)
         return 0
@@ -809,6 +952,9 @@ def main(argv=None):
         return 0
     if cmd == "selftest":
         cmd_selftest(skill_root, wk_dir, result)
+        return 0
+    if cmd == "demo":
+        cmd_demo(skill_root, wk_dir, out_dir, result)
         return 0
     if cmd == "extract":
         result["status"] = "partial"

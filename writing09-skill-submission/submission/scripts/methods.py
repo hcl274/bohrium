@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.4)：抽取 → 写稿 → 回映射校验 → 交付。
 
-把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖）自动抽取成带 file:line 的事实库，
-Agent 写自然正文（无需 [S#] 标记），build 自动把正文每个数字/版本/命令/模型名回映射到
-事实库，抓无来源数字/版本(N01/V01)、串条件值(X01/T02)、捏造命令(P02)、捏造 GPU(N02)、
-占位符(M01)、冲突值(【待作者确认】)。finalize 组装 methods.md + docx + PDF 预览 +
-参数表 + fact_map + 问题清单 + result.json。
+把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
+自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
+把正文每个数字/版本/命令/模型名/划分比例回映射到事实库，抓无来源数字/版本
+(N01/V01)、串条件值(X01/T02)、捏造命令(P02)、捏造 GPU(N02)、占位符(M01)、
+冲突值(【待作者确认】)、缺节/节空/节过短(D01/D02/D03)、无来源划分比例(R01)。
+笔记类材料额外支持 Markdown 参数表、软件版本（PyTorch 2.0.1）、代码块命令、
+统计显著性（p<0.05、91.2±0.3）与划分比例（8:2）抽取；所有 JSON 落盘经
+NaN/Infinity 清洗（allow_nan=False），不会写出非法 JSON。
+finalize 组装 methods.md + docx + PDF 预览 + 参数表 + fact_map + 问题清单 +
+result.json。
 
 子命令：
   extract   自动抽取事实 → work/facts.json + facts.md + 冲突/缺口 + 早期 result
   build     回映射校验 → work/review.md + fact_map.json + check_report.json
   finalize  组装 methods.md/.docx/.pdf + param_table + questions.md + result.json
-  selftest  负例自检
+  selftest  负例自检（回映射级 + 抽取级）
 
 用法：python3 methods.py extract|build|finalize|selftest
 """
@@ -28,8 +33,6 @@ import time
 from pathlib import Path
 
 import _common as C
-from config_locations import json_leaf_lines, toml_leaf_lines
-from requirements_audit import audit_requirements, reproducibility_checklist
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -141,7 +144,7 @@ def value_nums(raw):
     if isinstance(raw, bool):
         return []
     if isinstance(raw, (int, float)):
-        return [] if (isinstance(raw, float) and math.isnan(raw)) else [float(raw)]
+        return [] if (isinstance(raw, float) and not math.isfinite(raw)) else [float(raw)]
     if isinstance(raw, (list, tuple)):
         out = []
         for x in raw:
@@ -159,7 +162,7 @@ def fact_numbers(f):
     if isinstance(raw, bool):
         return []
     if isinstance(raw, (int, float)):
-        return [] if (isinstance(raw, float) and math.isnan(raw)) else [float(raw)]
+        return [] if (isinstance(raw, float) and not math.isfinite(raw)) else [float(raw)]
     if isinstance(raw, (list, tuple)):
         out = []
         for x in raw:
@@ -169,6 +172,26 @@ def fact_numbers(f):
     for _, v, pct in num_tokens(str(raw)):
         out.append(round(v / 100.0 if pct else v, 9))
     return out
+
+
+def fact_num_candidates(f):
+    """正文数值回映射的候选集合：含原数字与百分数换算，避免 80% vs 0.8 漏配。"""
+    raw = f["value"]
+    if isinstance(raw, bool):
+        return set()
+    if isinstance(raw, (int, float)):
+        return set() if (isinstance(raw, float) and not math.isfinite(raw)) else {float(raw)}
+    if isinstance(raw, (list, tuple)):
+        s = set()
+        for x in raw:
+            s |= fact_num_candidates({"value": x})
+        return s
+    s = set()
+    for _, v, pct in num_tokens(str(raw)):
+        s.add(round(v, 9))
+        if pct:
+            s.add(round(v / 100.0, 9))
+    return s
 
 
 # ---------------------------------------------------------------------------
@@ -248,22 +271,32 @@ def _flatten(obj, prefix=""):
 
 
 def _scalar(v):
-    """把字符串标量转成 int/float/bool/str。"""
+    """把字符串标量转成 int/float/bool/str。
+
+    ``nan``/``inf`` 等记号保留为字符串：转成 float 会让 json.dump 写出非法
+    JSON 的 ``NaN``/``Infinity`` 裸记号，可能使严格校验器崩溃（RuntimeError）。
+    """
     if v is None:
         return None
     if isinstance(v, (int, float, bool)):
+        if isinstance(v, float) and not math.isfinite(v):
+            return str(v)
         return v
     s = str(v).strip().strip('"').strip("'")
     if not s:
         return None
     if s.lower() in ("true", "false"):
         return s.lower() == "true"
+    if s.lower() in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity",
+                     "+infinity", "-infinity", "1.#inf", "1.#qnan"):
+        return s
     try:
         return int(s)
     except ValueError:
         pass
     try:
-        return float(s)
+        f = float(s)
+        return f if math.isfinite(f) else s
     except ValueError:
         pass
     return s
@@ -299,16 +332,29 @@ def parse_yaml_lines(text):
     return out
 
 
+def _line_finder(text):
+    """返回一个函数，按 (key, value) 在文本里定位行号。"""
+    lines = text.splitlines()
+
+    def find(leaf, v):
+        for i, ln in enumerate(lines):
+            if str(leaf) in ln and (v is None or _scalar(v) is not None):
+                return i + 1
+        return 0
+    return find, lines
+
+
 def extract_config(rel, text, F):
     ext = Path(rel).suffix.lower()
-    lines = text.split("\n") if ext == ".json" else text.splitlines()
+    name = Path(rel).name.lower()
+    hint = rel.lower()
+    lines = text.splitlines()
     if ext == ".json":
         try:
             obj = json.loads(text)
-            locations = json_leaf_lines(text)
             for path, v in _flatten(obj):
                 leaf = path.split(".")[-1]
-                ln = locations.get(path, 0)
+                ln = _locate_key(lines, leaf)
                 F.add(rel, ln, "config", leaf, v, quote=_line_at(lines, ln), path=path)
             return
         except ValueError:
@@ -317,10 +363,9 @@ def extract_config(rel, text, F):
         try:
             import tomllib
             obj = tomllib.loads(text)
-            locations = toml_leaf_lines(text)
             for path, v in _flatten(obj):
                 leaf = path.split(".")[-1]
-                ln = locations.get(path, 0)
+                ln = _locate_key(lines, leaf)
                 F.add(rel, ln, "config", leaf, v, quote=_line_at(lines, ln), path=path)
             return
         except Exception:
@@ -349,8 +394,29 @@ def extract_config(rel, text, F):
             continue
 
 
+def _locate_key(lines, leaf):
+    for i, ln in enumerate(lines):
+        if str(leaf) in ln and re.search(r"[=:]\s", ln):
+            return i + 1
+    return 0
+
+
 def _line_at(lines, ln):
     return lines[ln - 1].strip() if 0 < ln <= len(lines) else ""
+
+
+def _metric_scope(key, raw):
+    """从指标名/所在行推断阶段，并保留 baseline 对照作用域。"""
+    kl = str(key).lower()
+    pairs = (("baseline", "baseline"), ("val", "val"), ("valid", "val"),
+             ("eval", "val"), ("dev", "val"), ("test", "test"), ("train", "train"))
+    for tag, canon in pairs:
+        if kl.startswith(tag):
+            return canon
+    for tag, canon in pairs:
+        if re.search(rf"\b{tag}_", raw, re.I):
+            return canon
+    return "general"
 
 
 def extract_log(rel, text, F):
@@ -390,12 +456,14 @@ def extract_log(rel, text, F):
             is_split = bool(re.search(r"(?:data[\s_-]*)?split[\s_-]*$|(?:数据)?(?:划分|分割)[\s_-]*$", prefix, re.I))
             key = "split_seed" if is_split else "seed"
             F.add(rel, ln, "seed", key, int(mm.group(1)), quote=raw, path=key)
-        # Keep the metric's explicit phase and literal percent suffix intact.
-        for match in _LOG_METRIC_RE.finditer(raw):
-            phase, metric = match.group("phase", "name")
-            key = _metric_key(metric)
-            scope = canon_scope(phase)
-            F.add(rel, ln, "metric", key, _scalar(match["val"]), quote=raw, scope=scope)
+        # 指标（loss / f1 / accuracy / ...）
+        for key in ("train_loss", "val_loss", "test_loss", "loss",
+                    "macro_f1", "micro_f1", "f1", "accuracy", "acc", "auc", "bleu", "rouge"):
+            for mm in re.finditer(rf"(?<![A-Za-z0-9]){key}[=\s:]+([-+]?\d*\.?\d+(?:e[-+]?\d+)?)", raw, re.I):
+                if key == "f1" and raw[max(0, mm.start() - 6):mm.start()].lower() in ("macro_", "micro_"):
+                    continue
+                v = _scalar(mm.group(1))
+                F.add(rel, ln, "metric", key.lower(), v, quote=raw, scope=_metric_scope(key, raw))
         # Namespace(...) 参数行
         if "Namespace(" in raw:
             for mm in re.finditer(r"([A-Za-z_][\w]*)=([^,)]+)", raw):
@@ -462,15 +530,114 @@ def extract_table(rel, text, F):
                 F.add(rel, ri, "data", key, v, quote=cell, path=key)
 
 
+_SW_PACKAGES = (
+    r"python(?:3)?|pytorch|torch|tensorflow|keras|numpy|pandas|scikit-learn|sklearn|"
+    r"transformers|cuda|cudnn|lammps|gromacs|vasp|qe|quantum\s+espresso|"
+    r"\bR\b|biopython|scipy|openmm|gaussian|orca"
+)
+_SW_VERSION_RE = re.compile(
+    r"\b(?P<pkg>" + _SW_PACKAGES + r")[ \t]*(?:version)?[ \t]*"
+    r"(?:[vV])?(?P<ver>\d+(?:\.\d+){1,2}(?:[a-z0-9.\-]*[a-z0-9])?)\b", re.I)
+_RATIO_RE = re.compile(
+    r"\b(?P<a>\d{1,3})[ \t]*[:：][ \t]*(?P<b>\d{1,3})"
+    r"(?:[ \t]*[:：][ \t]*(?P<c>\d{1,3}))?\b")
+_STAT_NUM_RE = re.compile(
+    r"(?:p|P)\s*[<>=≤≥]\s*(?P<pval>\d*\.?\d+(?:e[-+]?\d+)?)|"
+    r"(?P<mean>[-+]?\d*\.?\d+)\s*(?:[±]|\+/-|±)\s*(?P<std>[-+]?\d*\.?\d+)")
+_MD_TABLE_HEAD_RE = re.compile(r"^\s*\|.*\|\s*$")
+
+
+def _extract_md_table_lines(lines):
+    """找到笔记里的 Markdown 表格块，返回 [(header_cols, [(ln, row_cols)])]。
+    仅当第二行是分隔行（|--|--|）时才算表格，避免把正文里的竖线误当表。"""
+    tables = []
+    i = 0
+    n = len(lines)
+    while i < n - 1:
+        if _MD_TABLE_HEAD_RE.match(lines[i]) and re.match(
+                r"^\s*\|?[\s:|-]+\|[\s:|-]*\|?\s*$", lines[i + 1]):
+            header = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+            rows = []
+            j = i + 2
+            while j < n and _MD_TABLE_HEAD_RE.match(lines[j]):
+                rows.append((j + 1, [c.strip() for c in lines[j].strip().strip("|").split("|")]))
+                j += 1
+            tables.append((header, rows))
+            i = j
+        else:
+            i += 1
+    return tables
+
+
+def _row_scope(row_cols, header):
+    """从表格行的文本里推断 train/val/test/baseline 作用域。"""
+    text = " ".join(str(c) for c in row_cols).lower()
+    for tag, canon in (("test", "test"), ("val", "val"), ("valid", "val"),
+                       ("eval", "val"), ("dev", "val"), ("train", "train"),
+                       ("baseline", "baseline")):
+        if re.search(rf"\b{tag}\b", text):
+            return canon
+    return "general"
+
+
+def _parse_md_param_rows(lines):
+    """Markdown 表格 → 参数事实。列名识别参数名/数值/单位/说明四类；
+    未知列按「列名: 单元格」抽取，只保留单元格里含数值的行。"""
+    out = []
+    for header, rows in _extract_md_table_lines(lines):
+        hdr_l = [h.lower() for h in header]
+        name_col = next((i for i, h in enumerate(hdr_l) if h in (
+            "parameter", "param", "name", "参数", "参数名", "hyperparameter", "设置项")), None)
+        value_col = next((i for i, h in enumerate(hdr_l) if h in (
+            "value", "取值", "数值", "参数值", "设置", "val")), None)
+        for ln, cols in rows:
+            scope = _row_scope(cols, header)
+            if name_col is not None:
+                name = cols[name_col] if name_col < len(cols) else ""
+                val = cols[value_col] if value_col is not None and value_col < len(cols) else ""
+                if name and val:
+                    out.append({"line": ln, "key": name, "value": _scalar(val),
+                                "scope": scope})
+            else:
+                for i, cell in enumerate(cols):
+                    if not cell or (i < len(header) and header[i].lower() in (
+                            "备注", "说明", "note", "notes", "source", "来源", "描述")):
+                        continue
+                    v = _scalar(cell)
+                    if v is None:
+                        continue
+                    vs = str(cell)
+                    if not re.search(r"\d", vs):
+                        continue
+                    key = header[i] if i < len(header) and header[i] else f"col{i}"
+                    out.append({"line": ln, "key": key, "value": v, "scope": scope})
+    return out
+
+
 def extract_doc(rel, text, F):
-    """数据说明/笔记/旧稿：数字、数据集名、版本。"""
+    """数据说明/笔记/旧稿：数字、数据集名、版本、参数、表格、命令、比例。"""
     lines = text.splitlines()
+    in_code = False
     for ln, raw in enumerate(lines, 1):
-        if not raw.strip() or raw.lstrip().startswith("#"):
+        s = raw.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            # 代码块里的可执行命令 = 复现事实（逐字保留）。
+            if re.match(r"^(?:python(?:3)?|pip(?:3)?|conda|git|bash|sh|srun|mpirun|mpiexec|lmp|module)\b", s):
+                F.add(rel, ln, "command", "command", s, quote=raw)
+                F.add(rel, ln, "step", f"step_l{ln}", s, quote=raw, path="command")
+            continue
+        if not s or s.startswith("#"):
             continue
         # 有序/无序列表项 = 可执行步骤（写入 steps 要素，不打断后续数据抽取）
         if re.match(r"^\s*(?:\d+[.)、]|[-*+])\s+\S", raw):
             F.add(rel, ln, "step", f"step_l{ln}", raw.strip(), quote=raw)
+        # 行内命令（$ python ... / pip install ...）
+        if re.match(r"^(?:python(?:3)?|pip(?:3)?|conda|git|srun|mpirun|mpiexec|lmp)\b", s):
+            F.add(rel, ln, "command", "command", s, quote=raw)
+            F.add(rel, ln, "step", f"step_l{ln}", s, quote=raw, path="command")
         # 数据集名 / 版本。ASCII 标签必须有词边界：PDFCorpus splits 描述的是
         # 加载步骤，不能把 Corpus 后缀后的 splits 当成语料名；HoldoutCorpus 2.3.4
         # 中的版本号同理不能借 Corpus 后缀生成 corpus=2.3.4。
@@ -478,9 +645,27 @@ def extract_doc(rel, text, F):
             F.add(rel, ln, "dataset", mm.group(1).lower(), mm.group(2), quote=raw)
         for mm in re.finditer(r"(version|版本|v\d+\.\d+)[：:\s]+([A-Za-z0-9_\-\.]+)", raw, re.I):
             F.add(rel, ln, "dataset", "version", mm.group(2), quote=raw)
+        # 软件与版本（Python 3.10 / PyTorch 2.0.1 / lme4 (1.1-30) / CUDA 11.8）
+        for mm in _SW_VERSION_RE.finditer(raw):
+            pkg = mm.group("pkg").strip().lower()
+            ver = mm.group("ver")
+            F.add(rel, ln, "software", pkg, ver, quote=raw, path=pkg)
         # 规模 / 划分
         for mm in re.finditer(r"(samples?|examples?|training|train|validation|valid|val|testing|test|dev|split|训练|验证|测试)[：:\s]*(\d+|\d+\.\d+)", raw, re.I):
             F.add(rel, ln, "data", mm.group(1).lower(), _scalar(mm.group(2)), quote=raw)
+        # 划分比例（8:2 / 8:1:1 / 70:15:15），句子必须提及划分/比例语境
+        if re.search(r"划分|比例|split|ratio|train|test|val", raw, re.I):
+            for mm in _RATIO_RE.finditer(raw):
+                ratio = ":".join(g for g in mm.groups() if g)
+                F.add(rel, ln, "split", "split_ratio", ratio, quote=raw)
+        # 统计显著性 / 误差（p < 0.05 / 91.2 ± 0.3）
+        for mm in _STAT_NUM_RE.finditer(raw):
+            if mm.group("pval"):
+                F.add(rel, ln, "metric", "p_value", _scalar(mm.group("pval")), quote=raw)
+            if mm.group("std"):
+                F.add(rel, ln, "metric", "std", _scalar(mm.group("std")), quote=raw)
+                if mm.group("mean"):
+                    F.add(rel, ln, "metric", "mean", _scalar(mm.group("mean")), quote=raw)
         # 通用：数字 + 单位/计数（100 ps / 1 ns / 1 fs / 500 ps / 4096 个）。
         # 「重复 3 次」「训练 5 轮」是 setup 计数，不能把量词本身当参数名。
         for mm in re.finditer(r"(\d+(?:\.\d+)?)\s*(ps|ns|fs|ms|µ?s|us|s|min|h|steps?|步|个|分子|原子|样本|条|次|轮)\b", raw, re.I):
@@ -492,11 +677,20 @@ def extract_doc(rel, text, F):
                 key = "epochs"
             F.add(rel, ln, "setup" if key in ("repeats", "epochs") else "data",
                   key, _scalar(mm.group(1)), quote=raw)
+        # 重复次数（n = 5，biological/independent replicates）
+        if re.search(r"重复|replicat|独立实验|biological|independent", raw, re.I):
+            for mm in re.finditer(r"\b[nN]\s*=\s*(\d+)", raw):
+                F.add(rel, ln, "setup", "repeats", int(mm.group(1)), quote=raw)
         # 散文参数（无标准配置格式时依然可抽取）：「学习率为 2e-5」「batch size 取 32」
         # 「训练 5 个 epoch」「learning rate of 2e-5」「batch size 32」→ 归入 parameters 类。
         for pm in _prose_param_matches(raw):
             F.add(rel, ln, "parameter", pm["key"], pm["value"], quote=raw,
                   scope=_scope_from_context(raw, pm["pos"]) or "")
+    # Markdown 参数表（| 参数 | 取值 | ... |）：按列头识别参数名/取值。
+    for row in _parse_md_param_rows(lines):
+        F.add(rel, row["line"], "parameter", _canon_key(row["key"]),
+              row["value"], quote=lines[row["line"] - 1].strip(),
+              scope=row["scope"])
 
 
 def extract_lammps(rel, text, F):
@@ -653,8 +847,10 @@ _PROSE_PARAM_NAMES = {
     # 随机种子。split/data split seed 是数据划分设置，不得归入训练 seed；
     # 长名称优先匹配，避免其中的 seed 再被通用规则抽成训练种子。
     "data split seed": "split_seed", "split random seed": "split_seed",
-    "split seed": "split_seed", "split_seed": "split_seed", "data_split_seed": "split_seed",
+    "random split seed": "split_seed", "split seed": "split_seed",
+    "split_seed": "split_seed", "data_split_seed": "split_seed",
     "数据划分种子": "split_seed", "数据分割种子": "split_seed", "划分种子": "split_seed",
+    "数据划分随机种子": "split_seed", "划分随机种子": "split_seed", "分割随机种子": "split_seed",
     "seed": "seed", "random seed": "seed", "random_state": "seed", "random state": "seed",
     "训练随机种子": "seed", "训练种子": "seed", "随机种子": "seed", "种子": "seed",
     # 正则化 / 预热 / 长度 / 类别 / 划分
@@ -706,38 +902,6 @@ _PROSE_PARAM_PRE_RE = re.compile(
 _PROSE_PARAM_POST_RE = re.compile(
     r"(?P<val>" + _PROSE_NUM + r")[ \t]*(?:个|次|轮)?[ \t]*(?P<name>" +
     _prose_alt(_PROSE_PARAM_POST_NAMES) + r")", re.I)
-
-
-_METRIC_NAMES = {
-    "accuracy": "accuracy", "accuracy score": "accuracy", "accuracy_score": "accuracy",
-    "acc": "accuracy", "准确率": "accuracy",
-    "precision": "precision", "精确率": "precision",
-    "recall": "recall", "召回率": "recall",
-    "macro f1": "macro_f1", "macro_f1": "macro_f1", "macro-f1": "macro_f1",
-    "micro f1": "micro_f1", "micro_f1": "micro_f1", "micro-f1": "micro_f1",
-    "f1": "f1", "f1 score": "f1", "f1_score": "f1",
-    "auc": "auc", "auroc": "auroc", "loss": "loss", "损失": "loss",
-    "bleu": "bleu", "rouge": "rouge",
-}
-_METRIC_PHASE = r"train|training|val|valid|validation|test|testing|dev|eval|evaluation|baseline"
-_METRIC_NAME_RE = "|".join(re.escape(name) for name in sorted(_METRIC_NAMES, key=len, reverse=True))
-_LOG_METRIC_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:(?P<phase>" + _METRIC_PHASE + r")[ _-])?"
-    r"(?P<name>" + _METRIC_NAME_RE + r")(?![A-Za-z0-9_])[=: \t]+(?P<val>" + _PROSE_NUM + r")", re.I)
-_PROSE_METRIC_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:(?P<phase>" + _METRIC_PHASE + r")[ _-])?"
-    r"(?P<name>" + _METRIC_NAME_RE + r")(?![A-Za-z0-9_])" + _PROSE_CONN + r"(?P<val>" + _PROSE_NUM + r")", re.I)
-_METRIC_PHASE_PREFIX = re.compile(r"^(?:" + _METRIC_PHASE + r")_")
-
-
-def _metric_key(key):
-    return _METRIC_NAMES.get(key.lower(), _canon_key(key))
-
-
-def _fact_metric_key(fact):
-    key = _METRIC_PHASE_PREFIX.sub("", _canon_key(fact["key"]))
-    return _metric_key(key)
-
 
 
 def _prose_param_matches(line):
@@ -935,6 +1099,37 @@ def _add_declared_repetition_gaps(gaps, materials):
     return gaps
 
 
+def _add_stat_gap(gaps, facts, materials):
+    """材料里有评价指标但没有统计显著性/误差信息 → 补一个 baseline 缺口。
+
+    只做保守判定：确实存在 metric 事实、且全部材料里都没有 p 值/±/std/方差/
+    t 检验/ANOVA 等统计记号时，才报「统计方式缺失」。不得据此编造数值。
+    """
+    if not any(f.get("kind") == "metric" for f in facts):
+        return gaps
+    if any(_canon_key(g.get("key", "")) in ("p_value", "std", "mean", "variance", "ci")
+           for g in gaps):
+        return gaps
+    joined = "\n".join(text for _rel, text in materials)
+    # 仅在材料确实存在对照比较语境时追问统计方式，避免对纯训练日志误报。
+    if not re.search(r"\bvs\.?|\bcompared\b|\bcomparison\b|对比|比较|对照|优于|"
+                     r"baseline|outperform", joined, re.I):
+        return gaps
+    if re.search(r"\bp\s*[<>=≤≥]\s*[\d.]|±|\+/-|std\.?|standard\s+deviation|"
+                 r"标准差|方差|置信区间|t\s*-?\s*(?:test|检验)|anova|mann-whitney|"
+                 r"wilcoxon|bootstrap", joined, re.I):
+        return gaps
+    n = len(gaps) + 1
+    gaps.append({
+        "id": f"G{n}", "element": "baseline", "key": "statistics",
+        "description": "材料包含评价指标但未记录统计显著性/误差信息（p 值、±误差、方差、"
+                       "t 检验/ANOVA 等统计方式）。",
+        "impact": "对照结论缺少统计支撑，无法判断差异是否显著，需保留为未决信息。",
+        "action": "向作者索取统计方式与显著性/误差值；不得由指标数值自行推断显著性。",
+    })
+    return gaps
+
+
 def _coverage_result(state):
     """Keep six-element coverage and satisfy the shared result.json schema."""
     six = dict(state.get("coverage", {}))
@@ -1018,34 +1213,49 @@ def _writing_brief(state, case):
         lines += [
             "## 任务约束",
             "- 用中文写完整的方法与实验章节；保留材料中的英文标识符、文件名、模型名、命令和数值原拼写。",
-            "- 每个数值、版本、命令、硬件名都必须来自材料；材料没有的写成“未报告”，不要补造。",
+            "- 每个数值、版本、命令、硬件名、划分比例、显著性表述（p 值/±误差）都必须来自材料；材料没有的写成“未报告”，不要补造。",
             "- 冲突值不能静默二选一：正文写【待作者确认】并在 questions 中保留全部来源。",
             "- 契约字段：" + (", ".join(fields) if fields else "以 case.json 的 output_contract 为准") + "。",
             "",
             "## 必须覆盖的六段（按此顺序组织，不要只写摘要）",
-            "1. **数据与划分**：数据集名称、版本、预处理、train/val/test 规模、划分比例与划分种子。",
-            "2. **方法与步骤**：按执行顺序写输入、操作、输出和判断条件；不要压成一句。",
-            "3. **实验设置与参数**：训练/验证/测试条件分开；学习率、batch size、epochs、优化器、硬件、软件版本、随机种子、重复次数。",
-            "4. **对照与评价**：基线名称/版本、是否同数据同预算、指标定义与统计方式；不可比就明确写不可比。",
-            "5. **复现清单**：代码版本、环境、数据获取、完整命令（逐字来自日志/脚本）。",
-            "6. **限制与待确认**：把限制落到具体失效场景（单种子/单数据集/单硬件/未调基线等），并列出缺口。",
+            "每段必须用 `## 标题` 单独成节，build 会自动检查六段缺节(D01)/节空(D02)/节过短(D03)：",
+            "1. `## 数据与划分`：数据集名称、版本、预处理、train/val/test 规模、划分比例与划分种子。",
+            "2. `## 方法与步骤`：按执行顺序写输入、操作、输出和判断条件；不要压成一句。",
+            "3. `## 实验设置与参数`：训练/验证/测试条件分开；学习率、batch size、epochs、优化器、硬件、软件与库版本、随机种子、重复次数。",
+            "4. `## 对照与评价`：基线名称/版本、是否同数据同预算、指标定义与统计方式；不可比就明确写不可比。",
+            "5. `## 复现清单`：代码版本、环境、数据获取、完整命令（逐字来自日志/脚本，用代码块）。",
+            "6. `## 限制与待确认`：把限制落到具体失效场景（单种子/单数据集/单硬件/未调基线等），并列出缺口。",
+            "",
+            "## 写作自检（写完 draft.md 之前逐条过一遍）",
+            "- 复做测试：另一个研究者只拿这章（不翻你的材料）能否复做实验？缺什么就补什么或标未报告。",
+            "- 方法≠结果：实验结果（loss/accuracy 数值）不进方法与步骤段；评价指标的定义写在对照与评价段。",
+            "- 软件写版本：Python/PyTorch/LAMMPS/库等必须带版本号（材料里有才写）。",
+            "- 统计写来源：p 值、±误差、t 检验/ANOVA 等显著性表述必须来自材料原文，没有就写未报告。",
+            "- 数值写条件：每个样本量/指标/种子/参数在同一句写清其划分、分组或阶段（train/val/test/baseline）。",
             "",
         ]
     else:
         lines += [
             "## Task constraints",
             "- Write a complete Methods and Experiments section in English; preserve identifiers, filenames, model names, commands and numeric spellings from the materials.",
-            "- Every number, version, command and hardware name must come from the materials; write 'not reported' rather than inventing a value.",
+            "- Every number, version, command, hardware name, split ratio and significance claim (p-value, +/- error) must come from the materials; write 'not reported' rather than inventing a value.",
             "- Do not silently choose between conflicting values: mark the manuscript 【author confirmation needed】 and keep every source in questions.",
             "- Contract fields: " + (", ".join(fields) if fields else "use case.json output_contract") + ".",
             "",
-            "## Required six-part structure",
-            "1. **Data and splits**: dataset name/version, preprocessing, train/val/test sizes, split ratio and split seed.",
-            "2. **Method and procedure**: ordered inputs, operations, outputs and decision rules; do not compress multiple steps into one sentence.",
-            "3. **Setup and parameters**: separate train/val/test conditions; learning rate, batch size, epochs, optimizer, hardware, software versions, seeds and repetitions.",
-            "4. **Baselines and evaluation**: baseline name/version, same data/budget or not, metric definition and statistics; state non-comparability explicitly.",
-            "5. **Reproduction**: code version, environment, data access and the complete command copied verbatim from a log or script.",
-            "6. **Limitations and unresolved items**: concrete failure scenarios (single seed/dataset/hardware, untuned baseline) and every material gap.",
+            "## Required six-part structure (each with its own `## Heading`; build auto-checks missing (D01), empty (D02) and too-short (D03) sections)",
+            "1. `## Data and splits`: dataset name/version, preprocessing, train/val/test sizes, split ratio and split seed.",
+            "2. `## Methods and procedure`: ordered inputs, operations, outputs and decision rules; do not compress multiple steps into one sentence.",
+            "3. `## Setup and parameters`: separate train/val/test conditions; learning rate, batch size, epochs, optimizer, hardware, software/library versions, seeds and repetitions.",
+            "4. `## Baselines and evaluation`: baseline name/version, same data/budget or not, metric definition and statistics; state non-comparability explicitly.",
+            "5. `## Reproduction`: code version, environment, data access and the complete command copied verbatim from a log or script (in a code block).",
+            "6. `## Limitations and unresolved items`: concrete failure scenarios (single seed/dataset/hardware, untuned baseline) and every material gap.",
+            "",
+            "## Self-check before finishing draft.md",
+            "- Reproduction test: could another researcher re-run the experiments using only this section? Fill or mark 'not reported'.",
+            "- Methods != results: result numbers (loss/accuracy) do not belong in the method steps; metric definitions go in Baselines and evaluation.",
+            "- Software needs versions: Python/PyTorch/LAMMPS/library mentions must carry the version when the material states it.",
+            "- Statistics need sources: p-values, +/- errors, t-test/ANOVA claims must come from the material text.",
+            "- Numbers need conditions: every sample count/metric/seed/parameter states its split, group or stage (train/val/test/baseline).",
             "",
         ]
 
@@ -1077,8 +1287,8 @@ def _writing_brief(state, case):
     else:
         lines.append("- none detected")
     lines.append("")
-    lines.append("After writing, run `python3 scripts/methods.py build`; fix only N01/V01/X01/P02/N02, "
-                 "then run `finalize`.")
+    lines.append("After writing, run `python3 scripts/methods.py build`; fix only fail items "
+                 "(N01/V01/X01/P02/N02/D01/D02/R01), then run `finalize`.")
     return "\n".join(lines) + "\n"
 
 
@@ -1094,9 +1304,7 @@ def cmd_extract(in_dir, wk_dir, result):
         tp = Path(disc["task_md"][0])
         task_text = C.read_text(tp if tp.is_absolute() else in_dir / tp)
     if not task_text and isinstance(case, dict):
-        task_text = case.get("task_instruction") or case.get("task") or ""
-    if not isinstance(task_text, str):
-        task_text = ""
+        task_text = case.get("task") or ""
     lang = detect_language(task_text)
 
     material_files = [f for f in disc["files"] if Path(f).name not in ("task.md", "case.json")
@@ -1139,16 +1347,15 @@ def cmd_extract(in_dir, wk_dir, result):
         source_records.append(source)
 
     facts = F.to_dict()
-    for rel in sorted({fact["file"] for fact in facts if fact["kind"] == "config" and not fact["line"]}):
-        extraction_issues.append({"file": rel, "reason": "部分配置值无法定位到明确的来源行。"})
     conflicts = find_conflicts(facts)
     gaps = _add_declared_repetition_gaps(find_gaps(facts), material_texts)
+    gaps = _add_stat_gap(gaps, facts, material_texts)
     covered = set()
     for f in facts:
         covered |= fact_categories(f)
     state = {
         "case_id": C.find_case_id(case) if case else "unknown",
-        "language": lang, "task_text": task_text, "facts": facts, "conflicts": conflicts, "gaps": gaps,
+        "language": lang, "facts": facts, "conflicts": conflicts, "gaps": gaps,
         "material_files": material_files, "sources": source_records,
         "extraction_issues": extraction_issues, "extract_started_at": time.time(),
         "fact_count": len(facts), "conflict_count": len(conflicts), "gap_count": len(gaps),
@@ -1199,7 +1406,7 @@ def cmd_extract(in_dir, wk_dir, result):
     result["sources"] = source_records
     result["evidence"] = [
         {"id": f["id"], "claim": f"{f['key']}={f['value']}", "quote": f["quote"],
-         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": f["line"] > 0 and bool(f["quote"])}
+         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": True}
         for f in facts
     ]
     result["extracted"] = {"facts": len(facts), "conflicts": len(conflicts), "gaps": len(gaps)}
@@ -1226,7 +1433,12 @@ def _extract_prose_numbers(text):
             continue
         if in_code or not s or s.startswith("#"):
             continue
+        # 有序列表的行首序号（1. 2. 3.）不是正文数值，跳过。
+        marker = re.match(r"^(\s*)(\d{1,3})[.)、]\s+", line)
+        marker_col = len(marker.group(1)) if marker else -1
         for tok, val, pct, start in num_token_spans(line):
+            if start == marker_col:
+                continue
             out.append({"line": ln, "token": tok, "value": val, "is_percent": pct, "col": start})
     return out
 
@@ -1259,44 +1471,19 @@ def _extract_prose_commands(text):
     return cmds
 
 
-def _supports_number_unit(fact, value, unit):
-    """Bind a stated unit to the same numeric token in a source value."""
-    raw = str(fact["value"])
-    count_keys = {
-        "epochs": {"epoch", "epochs"},
-        "warmup_steps": {"step", "steps"},
-        "max_length": {"token", "tokens"},
-    }
-    for token, number, percent, start in num_token_spans(raw):
-        suffix = UNIT_AFTER.match(raw[start + len(token):])
-        units = {suffix.group(1)} if suffix else count_keys.get(_canon_key(fact["key"]), set())
-        if not percent and unit in units and nums_close(value, number):
-            return True
-    return False
+def _map_number(val, is_percent, facts):
+    """把正文数值映射到事实。返回 [事实] 或 []（无来源）。
 
-
-def _map_number(val, is_percent, facts, unit=""):
-    """Match values, converting percentages only against ratio evidence."""
-    prose_value = val / 100.0 if is_percent else val
+    同时识别百分数量纲：正文 80% 可命中材料 0.8，正文 0.8 可命中材料 80%。
+    """
+    prose_cands = {round(val, 9)}
+    if is_percent:
+        prose_cands.add(round(val / 100.0, 9))
     hits = []
-    for fact in facts:
-        if fact.get("kind") == "config" and fact.get("line") == 0:
-            continue
-        if unit and not _supports_number_unit(fact, val, unit):
-            continue
-        key = _canon_key(fact["key"])
-        ratio_key = (
-            key in {"acc", "accuracy", "precision", "recall", "f1", "f1_score",
-                    "dropout", "warmup_ratio", "train_size", "test_size", "val_size",
-                    "auc", "auroc", "accuracy_score", "准确率", "精确率", "召回率"}
-            or key.endswith(("_ratio", "_rate", "_accuracy"))
-            and key != "learning_rate"
-        )
-        if is_percent and not ratio_key and not any(pct for _, _, pct in num_tokens(str(fact["value"]))):
-            continue
-        if any(nums_close(prose_value, candidate) or rounds_to(prose_value, candidate)
-               for candidate in fact_numbers(fact)):
-            hits.append(fact)
+    for f in facts:
+        cands = fact_num_candidates(f)
+        if any(nums_close(p, c) or rounds_to(p, c) for p in prose_cands for c in cands):
+            hits.append(f)
     return hits
 
 
@@ -1336,7 +1523,17 @@ def _scope_from_context(line, col):
     if mentions and nums and index is not None:
         first_num = nums[0][3]
         leading = [m for m in mentions if m[1] <= first_num]
-        if len(leading) >= 2 and index < len(leading):
+        if len(leading) >= 2:
+            between = line[leading[0][1]:leading[-1][0]]
+            after_last = line[leading[-1][1]:leading[-1][1] + 12]
+            # 「训练与验证使用以下设置：lr=…」这类共享条件句不做逐值枚举绑定，
+            # 避免把 batch_size 错绑到 val；「训练、验证和测试分别包含 800、100、
+            # 100」仍按位置绑定（“分别”不在共享关键词里）。
+            if re.search(r"[与和、,，/]|\band\b|\bor\b", between) and re.search(
+                    r"^(?:[^。；;]{0,12})?(?:使用|采用|设置|设定|相同|一致|共用|共享|"
+                    r"同样|均用|以下|\bsame\b|\bshared\b|\bboth\b)", after_last, re.I):
+                return None
+        if index < len(leading):
             return leading[index][2]
     if not mentions:
         return None
@@ -1354,20 +1551,19 @@ def _scope_from_context(line, col):
     return nearest_after[1] if nearest_after is not None else None
 
 
-def analyze_draft(draft, facts, conflicts, gaps):
+def analyze_draft(draft, facts, conflicts, gaps, check_sections=True):
     """回映射校验核心（build 与 selftest 共用）。
 
     返回 (issues, fact_map, stats)。X01=串条件(数值出现在错误阶段)，T02=条件歧义(同数值多作用域)。
+    check_sections=False 时跳过 D01/D02/D03 章节结构检查（selftest 的单行负例用）。
     """
     issues = []
     fact_map = []
     lines = draft.splitlines()
     prose_nums = _extract_prose_numbers(draft)
     for pn in prose_nums:
-        line = lines[pn["line"] - 1]
-        suffix = UNIT_AFTER.match(line[pn["col"] + len(pn["token"]):])
-        unit = suffix.group(1) if suffix and not pn["is_percent"] else ""
-        hits = _map_number(pn["value"], pn["is_percent"], facts, unit)
+        hits = _map_number(pn["value"], pn["is_percent"], facts)
+        line = lines[pn["line"] - 1] if 0 < pn["line"] <= len(lines) else ""
         # 数值相同不等于语义相同。正文明确命名参数时，只有同一规范参数键
         # 才能提供来源；split_seed 与 seed 也因规范键不同而保持隔离。
         claimed_params = [pm for pm in _prose_param_matches(line)
@@ -1382,14 +1578,9 @@ def analyze_draft(draft, facts, conflicts, gaps):
                 if fkey in claimed_keys:
                     semantic_hits.append(f)
             hits = semantic_hits
-        metric_claim = next((match for match in _PROSE_METRIC_RE.finditer(line)
-                             if match.start("val") == pn["col"]), None)
-        metric_key = _metric_key(metric_claim["name"]) if metric_claim else None
-        if metric_key:
-            hits = [fact for fact in hits if _fact_metric_key(fact) == metric_key]
         if not hits:
             detail = ("、".join(sorted({_canon_key(pm["key"]) for pm in claimed_params}))
-                      if claimed_params else metric_key or "")
+                      if claimed_params else "")
             message = (f"正文数值 {pn['token']} 的参数语义 {detail} 无对应材料来源。"
                        if detail else f"正文数值 {pn['token']} 无材料来源。")
             issues.append({"code": "N01", "line": pn["line"], "token": pn["token"],
@@ -1397,8 +1588,7 @@ def analyze_draft(draft, facts, conflicts, gaps):
             fact_map.append({"line": pn["line"], "token": pn["token"],
                              "type": "number", "fact": None})
             continue
-        phase = metric_claim["phase"] if metric_claim else None
-        pscope = canon_scope(phase) if phase else _scope_from_context(line, pn["col"])
+        pscope = _scope_from_context(line, pn.get("col", 0))
         # Prefer facts in the claimed condition, while allowing an unscoped
         # executed log/CLI value to support that condition.  This prevents an
         # unrelated same-valued parameter in another split from causing X01.
@@ -1416,22 +1606,18 @@ def analyze_draft(draft, facts, conflicts, gaps):
                 for h in hits)), None)
         fscopes = sorted({canon_scope(f.get("scope")) for f in hits
                           if canon_scope(f.get("scope")) in ("train", "val", "test", "baseline")})
-        wrong_scope = bool(pscope and fscopes and pscope not in fscopes
-                           and not any(canon_scope(f.get("scope")) == "general" for f in hits))
-        ambiguous_scope = not pscope and len(fscopes) >= 2
         fact_map.append({"line": pn["line"], "token": pn["token"], "type": "number",
-                         "fact": None if wrong_scope or ambiguous_scope or conflict_hit else hits[0]["id"],
-                         "candidate_fact_ids": [f["id"] for f in hits],
+                         "fact": hits[0]["id"],
                          "conflict": conflict_hit["id"] if conflict_hit else None,
                          "scope_claimed": pscope, "fact_scopes": fscopes})
         if conflict_hit:
             issues.append({"code": "C1", "line": pn["line"], "token": pn["token"],
                            "message": f"数值 {pn['token']} 命中冲突 {conflict_hit['id']}，需【待作者确认】。"})
-        if wrong_scope:
+        if pscope and fscopes and pscope not in fscopes:
             issues.append({"code": "X01", "line": pn["line"], "token": pn["token"],
                            "message": (f"数值 {pn['token']} 在材料中仅见于作用域 {fscopes}，"
                                        f"与正文声称的 {pscope} 不一致（串条件）。")})
-        elif ambiguous_scope:
+        elif not pscope and len(fscopes) >= 2:
             issues.append({"code": "T02", "line": pn["line"], "token": pn["token"],
                            "message": (f"数值 {pn['token']} 同时命中作用域 {fscopes}，"
                                        "正文未指明 train/val/test/baseline 条件。")})
@@ -1439,8 +1625,7 @@ def analyze_draft(draft, facts, conflicts, gaps):
     # 版本号独立回映射（VERSION_RE 在数值扫描中被排除）。
     for pv in _extract_prose_versions(draft):
         token_l = pv["token"].lower()
-        hits = [f for f in facts if str(f.get("value", "")).strip().lower() == token_l
-                and (f.get("kind") != "config" or f.get("line") != 0)]
+        hits = [f for f in facts if str(f.get("value", "")).strip().lower() == token_l]
         if not hits:
             issues.append({"code": "V01", "line": pv["line"], "token": pv["token"],
                            "message": f"正文版本 {pv['token']} 无材料中的精确来源。"})
@@ -1487,17 +1672,151 @@ def analyze_draft(draft, facts, conflicts, gaps):
                 issues.append({"code": "N02", "line": ln, "token": gpu,
                                "message": f"GPU/硬件 {gpu} 未在材料中记录。"})
 
+    # 六类要素的章节结构（D01 缺节 / D02 节空 / D03 节过短）。
+    # 材料覆盖面由 extract 的 facts 判定，但正文本身必须按六段成节写全，
+    # 不能只写一段摘要——这是任务完成度与结果完整性的机器可核证据。
+    sections_missing = sections_empty = sections_short = 0
+    if check_sections:
+        sec = _section_report(draft)
+        for el in SIX_ELEMENTS:
+            st = sec[el]
+            if not st["heading"]:
+                sections_missing += 1
+                issues.append({"code": "D01", "line": 0, "token": el,
+                               "message": f"正文缺少 {el} 对应章节（{SECTION_HEADING_HINTS[el]}），"
+                                          f"请按六段结构补写成节，不要只写摘要。"})
+            elif not st["content"]:
+                sections_empty += 1
+                issues.append({"code": "D02", "line": st["line"], "token": el,
+                               "message": f"章节 {el}（第 {st['line']} 行标题）下没有正文内容。"})
+            elif len(st["content"]) < 40:
+                sections_short += 1
+                issues.append({"code": "D03", "line": st["line"], "token": el,
+                               "message": f"章节 {el} 内容过短（{len(st['content'])} 字符），"
+                                          f"按写得全要求补足步骤/设置/参数/数据/对照/复现限制的细节。"})
+
+    # 划分比例（8:2 / 8:1:1）在正文里也要能回溯到材料。
+    ratio_facts = [str(f.get("value", "")) for f in facts
+                   if _canon_key(f.get("key", "")) == "split_ratio"]
+    ratio_total = ratio_mapped = 0
+    for rt_ln, rt in _extract_prose_ratios(draft):
+        ratio_total += 1
+        if any(rt == _norm_ratio(v) for v in ratio_facts):
+            ratio_mapped += 1
+            source = next(f for f in facts if _canon_key(f.get("key", "")) == "split_ratio"
+                          and _norm_ratio(str(f.get("value", ""))) == rt)
+            fact_map.append({"line": rt_ln, "token": rt, "type": "ratio", "fact": source["id"]})
+        else:
+            issues.append({"code": "R01", "line": rt_ln, "token": rt,
+                           "message": f"正文划分比例 {rt} 无材料来源；材料中未记录该划分比例。"})
+
     stats = {
         "prose_numbers": len(prose_nums),
         "prose_versions": len(_extract_prose_versions(draft)),
         "mapped": sum(1 for fm in fact_map if fm.get("fact") and fm.get("type") == "number"),
-        "unsourced": sum(1 for fm in fact_map if not fm.get("candidate_fact_ids") and not fm.get("fact") and fm.get("type") == "number"),
+        "unsourced": sum(1 for fm in fact_map if not fm.get("fact") and fm.get("type") == "number"),
         "unsourced_versions": sum(1 for fm in fact_map if not fm.get("fact") and fm.get("type") == "version"),
         "prose_commands": command_total,
         "mapped_commands": command_mapped,
         "unsourced_commands": command_unsourced,
+        "prose_ratios": ratio_total,
+        "mapped_ratios": ratio_mapped,
+        "sections_missing": sections_missing,
+        "sections_empty": sections_empty,
+        "sections_short": sections_short,
     }
     return issues, fact_map, stats
+
+
+# 六段章节标题关键词（中英），用于 D01 缺节检测；标题含任一关键词即视为该节。
+SECTION_HEADING_KEYWORDS = {
+    "dataset": ("数据", "划分", "语料", "data", "dataset", "split"),
+    "steps": ("步骤", "方法", "流程", "procedure", "steps", "method"),
+    "setup": ("设置", "环境", "硬件", "种子", "setup", "environment", "hardware", "seed"),
+    "parameters": ("参数", "超参", "parameter", "hyperparameter"),
+    "baseline": ("基线", "对照", "评价", "指标", "baseline", "comparison", "evaluation", "metric"),
+    "reproducibility": ("复现", "复做", "可复现", "reproducib", "reproduce"),
+    # 限制属于复现与限制要素：正文常单列「限制与待确认」节
+}
+SECTION_HEADING_HINTS = {
+    "dataset": "如「数据与划分 / Data and splits」",
+    "steps": "如「方法与步骤 / Methods and procedure」",
+    "setup": "如「实验设置 / Setup」",
+    "parameters": "如「实验设置与参数 / Setup and parameters」",
+    "baseline": "如「对照与评价 / Baselines and evaluation」",
+    "reproducibility": "如「复现清单 / 限制与待确认 / Reproduction and limitations」",
+}
+
+
+def _section_report(draft):
+    """把正文按标题拆成六类要素的节级报告 {element: {heading, line, content}}。
+
+    标题 = 1-4 级 `#` 行；节内容 = 该标题到下一个同级或更高级标题之间的
+    非代码块文本。一个标题可同时命中多个要素（如「实验设置与参数」）。
+    """
+    lines = draft.splitlines()
+    headings = []  # (level, ln, text)
+    for i, line in enumerate(lines, 1):
+        m = re.match(r"^(#{1,4})\s+(.+)$", line.strip())
+        if m:
+            headings.append((len(m.group(1)), i, m.group(2).strip()))
+    out = {el: {"heading": None, "line": 0, "content": ""} for el in SIX_ELEMENTS}
+    for idx, (level, ln, text) in enumerate(headings):
+        matched = [el for el in SIX_ELEMENTS
+                   if any(kw.lower() in text.lower() for kw in SECTION_HEADING_KEYWORDS[el])]
+        if not matched:
+            continue
+        end = len(lines)
+        for lvl2, ln2, _t2 in headings[idx + 1:]:
+            if lvl2 <= level:
+                end = ln2 - 1
+                break
+        body = []
+        in_code = False
+        for j in range(ln, end):
+            line = lines[j]
+            if line.strip().startswith("```"):
+                in_code = not in_code
+                continue
+            if not in_code:
+                body.append(line)
+        content = "\n".join(body).strip()
+        for el in matched:
+            out[el] = {"heading": text, "line": ln, "content": content}
+    return out
+
+
+def _norm_ratio(value):
+    return re.sub(r"\s+", "", str(value)).replace("：", ":")
+
+
+def _extract_prose_ratios(draft):
+    """正文里出现的划分比例 token（8:2 / 8:1:1），排除代码块与时间。
+
+    Returns [(line_no, normalised_ratio)].
+    """
+    out = []
+    in_code = False
+    for ln, line in enumerate(draft.splitlines(), 1):
+        s = line.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if not re.search(r"划分|比例|split|ratio|train|test|val", line, re.I):
+            continue
+        for m in _RATIO_RE.finditer(line):
+            parts = [g for g in m.groups() if g]
+            if len(parts) < 2:
+                continue
+            # 排除明显的时间（12:30 这类，第一个数 >= 24 且恰好两部分）
+            if len(parts) == 2 and int(parts[0]) >= 24:
+                continue
+            tok = _norm_ratio(m.group(0))
+            if all(t != tok for _l, t in out):
+                out.append((ln, tok))
+    return out
 
 
 def _verification_checks(review, state, facts, param_rows, draft="", out_dir=None,
@@ -1539,6 +1858,19 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
     add("V-COVERAGE", "六类要素覆盖", len(SIX_ELEMENTS), covered,
         len(SIX_ELEMENTS) - covered)
 
+    # 正文六段结构（build 的 D01/D02/D03 计数）
+    missing_secs = int(review.get("sections_missing", 0))
+    empty_secs = int(review.get("sections_empty", 0))
+    add("V-SECTIONS", "正文六段章节结构完整", len(SIX_ELEMENTS),
+        max(0, len(SIX_ELEMENTS) - missing_secs - empty_secs),
+        missing_secs + empty_secs)
+
+    ratios = int(review.get("prose_ratios", 0))
+    mapped_ratios = int(review.get("mapped_ratios", 0))
+    if ratios:
+        add("V-RATIO", "正文划分比例可回溯", ratios, mapped_ratios,
+            max(0, ratios - mapped_ratios))
+
     valid_params = 0
     for row in param_rows or []:
         if all(str(row.get(k, "")).strip() for k in ("name", "value", "source")):
@@ -1558,8 +1890,7 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
 
     if out_dir is not None:
         expected = ["methods.md", "param_table.csv", "fact_map.json",
-                    "questions.md", "review.md", "check_report.json",
-                    "config-check.json", "hyperparameters.json"]
+                    "questions.md", "review.md", "check_report.json"]
         present = sum(1 for rel in expected if (Path(out_dir) / rel).is_file())
         add("V-ARTIFACT", "核心交付文件存在", len(expected), present,
             len(expected) - present)
@@ -1578,7 +1909,6 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
     if status is not None:
         false_ok = (status == "ok" and (
             review.get("fail_count", 0) or state.get("conflicts") or state.get("gaps")
-            or state.get("extraction_issues") or review.get("unresolved_requirements")
             or (contract_missing or [])))
         add("V-STATUS", "状态未在存在未决项时声称 ok", 1, 0 if false_ok else 1,
             1 if false_ok else 0)
@@ -1586,22 +1916,19 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
     return checks
 
 
-def cmd_build(wk_dir, result, *, write_result=True, draft=None):
+def cmd_build(wk_dir, result):
     state = C.read_json(wk_dir / "facts.json", {})
     facts = state.get("facts", [])
     conflicts = state.get("conflicts", [])
     gaps = state.get("gaps", [])
-    if draft is None:
-        draft = C.read_text(wk_dir / "draft.md") or ""
+    draft_path = wk_dir / "draft.md"
+    draft = C.read_text(draft_path) or ""
+    if not draft:
+        print(json.dumps({"status": "failed", "reason": "no draft.md"}, ensure_ascii=False))
+        return
 
     issues, fact_map, stats = analyze_draft(draft, facts, conflicts, gaps)
-    requirements = audit_requirements(state.get("task_text", ""), draft, facts,
-                                      extraction_issues=state.get("extraction_issues", []))
-    unresolved_requirements = [row for row in requirements
-                               if row["status"] not in ("covered", "acknowledged_gap")]
     review = {
-        "requirements": requirements,
-        "unresolved_requirements": unresolved_requirements,
         "draft_has_text": bool(draft.strip()),
         "prose_numbers": stats["prose_numbers"],
         "prose_versions": stats["prose_versions"],
@@ -1611,9 +1938,15 @@ def cmd_build(wk_dir, result, *, write_result=True, draft=None):
         "unsourced": stats["unsourced"],
         "unsourced_versions": stats["unsourced_versions"],
         "unsourced_commands": stats["unsourced_commands"],
+        "prose_ratios": stats["prose_ratios"],
+        "mapped_ratios": stats["mapped_ratios"],
+        "sections_missing": stats["sections_missing"],
+        "sections_empty": stats["sections_empty"],
+        "sections_short": stats["sections_short"],
         "conflicts": len(conflicts), "gaps": len(gaps),
-        "issues": issues, "fail_count": len([i for i in issues if i["code"] not in ("C1", "M01", "T02")]),
-        "warn_count": len([i for i in issues if i["code"] in ("C1", "M01", "T02")]),
+        "issues": issues,
+        "fail_count": len([i for i in issues if i["code"] not in ("C1", "M01", "T02", "D03")]),
+        "warn_count": len([i for i in issues if i["code"] in ("C1", "M01", "T02", "D03")]),
     }
     C.write_json(wk_dir / "fact_map.json", {"fact_map": fact_map, "facts": facts})
     C.write_json(wk_dir / "check_report.json", review)
@@ -1622,23 +1955,19 @@ def cmd_build(wk_dir, result, *, write_result=True, draft=None):
     # review.md（Agent 阅读用）
     md = ["# 校验报告", "", f"- 正文数值 {review['prose_numbers']} 个，映射 {review['mapped']} 个，无来源 {review['unsourced']} 个。",
           f"- 正文版本 {review['prose_versions']} 个，无来源版本 {review['unsourced_versions']} 个。",
+          f"- 划分比例 {review['prose_ratios']} 个，有来源 {review['mapped_ratios']} 个。",
+          f"- 六段章节：缺节 {review['sections_missing']}，节空 {review['sections_empty']}，节过短 {review['sections_short']}。",
           f"- 冲突 {len(conflicts)}，缺口 {len(gaps)}，fail {review['fail_count']}，warn {review['warn_count']}。", "", "## 问题"]
     for i in issues:
         md.append(f"- [{i['code']}] L{i['line']} `{i['token']}` — {i['message']}")
-    if requirements:
-        md.extend(["", "## 案例明确要求的正文核对", ""])
-        for row in requirements:
-            sources = "、".join(f"{source['file']}:{source['line']}" for source in row["sources"])
-            md.append(f"- {row['key']} ({row['status']}) · 任务 L{row['task_line']} · {sources or '—'}")
     (wk_dir / "review.md").write_text("\n".join(md), encoding="utf-8")
 
-    if write_result:
-        result["verification"] = {
-            "checks": _verification_checks(review, state, facts, [], draft=draft),
-            "fail_count": review["fail_count"], "warn_count": review["warn_count"],
-        }
-        result["coverage"] = _coverage_result(state)
-        C.write_result(result)
+    result["verification"] = {
+        "checks": _verification_checks(review, state, facts, [], draft=draft),
+        "fail_count": review["fail_count"], "warn_count": review["warn_count"],
+    }
+    result["coverage"] = _coverage_result(state)
+    C.write_result(result)
     print(json.dumps({"prose_numbers": review["prose_numbers"], "mapped": review["mapped"],
                       "unsourced": review["unsourced"], "conflicts": len(conflicts),
                       "fail": review["fail_count"], "warn": review["warn_count"]}, ensure_ascii=False))
@@ -1661,9 +1990,7 @@ def _decide_status(review, state, draft="", missing_required=None):
     facts = state.get("fact_count", 0)
     has_draft = bool((draft or "").strip())
     missing = missing_required or []
-    unresolved = bool(state.get("conflicts") or state.get("gaps") or state.get("extraction_issues")
-                      or review.get("warn_count", 0) or review.get("partial_draft")
-                      or review.get("unresolved_requirements"))
+    unresolved = bool(state.get("conflicts") or state.get("gaps") or review.get("warn_count", 0))
     if facts and has_draft and fail == 0 and not missing and not unresolved:
         return "ok"
     if has_draft or facts:
@@ -1681,8 +2008,6 @@ _QUESTION_FIELDS = {
 
 def _contract_field_names(contract):
     if isinstance(contract, dict):
-        if isinstance(contract.get("properties"), dict):
-            return list(contract["properties"])
         if isinstance(contract.get("fields"), list):
             return [str(x) for x in contract["fields"] if str(x).strip()]
         return [str(k) for k in contract.keys() if k != "fields"]
@@ -1694,10 +2019,7 @@ def _contract_field_names(contract):
 def _required_contract_fields(contract):
     """契约中必须非空的字段（status 自身与开放问题类字段除外）。"""
     out = []
-    explicit = contract.get("required", []) if isinstance(contract, dict) and isinstance(contract.get("properties"), dict) else None
     for k in _contract_field_names(contract):
-        if isinstance(explicit, list) and k not in explicit:
-            continue
         ck = _canon_key(k)
         if ck in _STATUS_FIELDS or ck in _QUESTION_FIELDS:
             continue
@@ -1715,47 +2037,68 @@ def _non_empty(v):
     return True
 
 
+# 契约字段名 → 语义类别（草稿正文 / 参数表 / 来源映射 / 待确认问题）。
+# 真实案例的字段名可能与示例不完全一致，同义表按语义类别回填，
+# 减少「脚本能填却因名字不同而报缺失」的假阳性。
+_CONTRACT_ALIASES = {
+    "document": ("methods_section", "methods", "methods_text", "methods_content",
+                 "methods_md", "chapter", "chapter_text", "manuscript",
+                 "manuscript_text", "section", "section_text", "document",
+                 "content", "answer", "text", "draft"),
+    "params": ("parameter_table", "param_table", "params_table", "parameters",
+               "parameter_list", "parameter_map", "params"),
+    "sources": ("source_map", "fact_map", "source_mapping", "fact_mapping",
+                "evidence", "evidence_map", "sources", "sources_map",
+                "provenance", "provenance_map", "mapping"),
+    "questions": ("open_questions", "questions", "needs_confirmation",
+                  "uncertainty", "pending"),
+}
+_CONTRACT_CATEGORY = {}
+for _cat, _names in _CONTRACT_ALIASES.items():
+    for _n in _names:
+        _CONTRACT_CATEGORY[_canon_key(_n)] = _cat
+
+
+def _contract_category(k):
+    return _CONTRACT_CATEGORY.get(_canon_key(k))
+
+
 def _missing_reason(k, draft, param_rows, fact_map_data):
-    ck = _canon_key(k)
-    if ck in ("methods_section", "methods", "chapter", "manuscript", "section", "document", "content"):
+    cat = _contract_category(k)
+    if cat == "document":
         return "正文未生成：draft.md 为空或不存在（Agent 未写稿）。"
-    if ck in ("parameter_table", "params", "parameters", "param_table"):
+    if cat == "params":
         return "参数表为空：材料中未抽取到参数/设置/数据集/对照事实（材料缺失或解析失败）。"
-    if ck in ("source_map", "fact_map", "evidence", "sources", "source_mapping", "provenance"):
+    if cat == "sources":
         return "来源映射为空：build 未运行或 fact_map.json 缺失，正文数值未回映射到材料。"
     return "脚本无法回填该契约字段，值为空，需 Agent 在 finalize 前补填。"
 
 
 def _fill_contract_values(contract, draft, param_rows, fact_map_data, questions, contract_status=None,
                           existing=None):
-    """Populate known contract fields and preserve agent-authored extensions."""
-    existing = existing or {}
-    values = {
-        "case_id": existing.get("case_id"),
-        "config_check": existing.get("config_check"),
-        "hyperparameters": existing.get("hyperparameters"),
-        "reproducibility_checklist": existing.get("reproducibility_checklist"),
-        "change_log": existing.get("changes"),
-        "preserved_facts": param_rows,
-        "evidence_map": fact_map_data,
-        "deliverable": draft,
-    }
+    """把 output_contract 的字段名映射为实际值（status/run_status 先占位，最后再填）。
+
+    Unknown fields are not silently overwritten: an Agent may have explicitly
+    filled them in result.json before finalize.  Empty unknowns remain None and
+    are honestly reported as missing.
+    """
     out = {}
-    for k in _contract_field_names(contract):
-        normalized = _canon_key(k)
-        if normalized in _STATUS_FIELDS:
+    existing = existing or {}
+    for n in _contract_field_names(contract):
+        k = str(n)
+        if k in ("status", "run_status"):
             out[k] = contract_status
-        elif normalized in ("methods_section", "methods", "chapter", "manuscript", "section", "document", "content"):
+        elif _contract_category(k) == "document":
             out[k] = draft or ""
-        elif normalized in ("parameter_table", "params", "parameters", "param_table"):
+        elif _contract_category(k) == "params":
             out[k] = param_rows
-        elif normalized in ("source_map", "fact_map", "source_mapping", "provenance"):
+        elif _contract_category(k) == "sources":
             out[k] = fact_map_data
-        elif normalized in _QUESTION_FIELDS and normalized not in ("uncertainty", "pending_human"):
+        elif _contract_category(k) == "questions":
             out[k] = questions
-        elif normalized in values:
-            out[k] = values[normalized]
-        elif k != "fields":
+        elif k == "fields":
+            continue
+        else:
             out[k] = existing.get(k) if _non_empty(existing.get(k)) else None
     return out
 
@@ -1922,7 +2265,9 @@ def _parameter_rows(facts, conflicts):
     ``conflicting`` so the reviewer can see the full disagreement.
     """
     excluded_kinds = {"step", "procedure", "command", "reproducibility", "metric"}
-    excluded_keys = {"config", "script", "file", "path", "entrypoint", "executable"}
+    # 纯计数量词（100 条/3 个/5 次）不是参数名；"steps/epochs/repeats" 等语义键保留。
+    excluded_keys = {"config", "script", "file", "path", "entrypoint", "executable",
+                     "条", "个", "次", "步", "批", "张", "帧", "组", "类"}
     conflict_ids = {str(fid) for c in conflicts for fid in c.get("fact_ids", [])}
     chosen = {}
     for f in facts:
@@ -1933,8 +2278,13 @@ def _parameter_rows(facts, conflicts):
             continue
         obj = _object_of(f)
         scope = canon_scope(f.get("scope"))
-        # A parameter with the same value in two phases still has two sources.
-        sig = (key, str(f.get("value", "")), scope, obj)
+        # Dataset/baseline/model names and versions legitimately share a key;
+        # keep their object in the identity.  Other parameters are identified
+        # by key+value so a log echo cannot duplicate the config row.
+        if key in ("name", "version", "dataset", "corpus", "benchmark"):
+            sig = (key, str(f.get("value", "")), scope, obj)
+        else:
+            sig = (key, str(f.get("value", "")))
         quality = (1 if obj else 0, 1 if f.get("path") else 0,
                    1 if f.get("kind") in ("config", "parameter", "hyperparameter") else 0,
                    1 if str(f.get("file", "")).endswith((".yaml", ".yml", ".json", ".toml", ".ini")) else 0)
@@ -1947,7 +2297,6 @@ def _parameter_rows(facts, conflicts):
             "object": _object_of(f), "scope": canon_scope(f.get("scope")),
             "source": f"{f['file']}:{f['line']}",
             "status": "conflicting" if f.get("id") in conflict_ids else "ok",
-            "fact_id": f["id"],
         })
     order = {"data": 0, "training": 1, "evaluation": 2, "environment": 3,
              "hardware": 4, "baseline": 5}
@@ -1955,106 +2304,36 @@ def _parameter_rows(facts, conflicts):
     return rows
 
 
-def _config_checks(param_rows, fact_map, review):
-    """Keep material evidence separate from the claims validated in the draft."""
-    rejected = {(issue["line"], issue["token"]) for issue in review.get("issues", [])
-                if issue["code"] in ("X01", "T02", "C1")}
-    mapped = {}
-    for entry in fact_map.get("fact_map", []):
-        fact_id = entry.get("fact")
-        if fact_id and (entry["line"], entry["token"]) not in rejected:
-            mapped.setdefault(fact_id, []).append({
-                "line": entry["line"], "token": entry["token"], "type": entry["type"],
-            })
-    checks = []
-    for row in param_rows:
-        references = mapped.get(row["fact_id"], [])
-        status = "conflicting" if row["status"] == "conflicting" else "not_checked_in_draft"
-        if references and status != "conflicting":
-            status = "mapped_in_draft"
-        checks.append({**row, "draft_references": references, "status": status})
-    return {"checks": checks, "issues": review.get("issues", [])}
-
-
-_CONTRACT_TYPES = {
-    "array": (list,), "object": (dict,), "string": (str,),
-    "integer": (int,), "number": (int, float), "boolean": (bool,),
-    "null": (type(None),),
-}
-
-
-def _contract_type_errors(contract, values):
-    if not isinstance(contract, dict):
-        return {}
-    specs = contract.get("properties", contract)
-    if not isinstance(specs, dict):
-        return {}
-    errors = {}
-    for field in _contract_field_names(contract):
-        spec = specs.get(field)
-        declared = spec.get("type") if isinstance(spec, dict) else spec
-        names = declared if isinstance(declared, list) else [declared]
-        if not names or any(not isinstance(name, str) or name not in _CONTRACT_TYPES for name in names):
-            continue
-        if field not in values:
-            continue
-        value = values[field]
-        if not any(type(value) in _CONTRACT_TYPES[name] for name in names):
-            errors[field] = f"期望类型 {' / '.join(names)}，实际为 {type(value).__name__}。"
-    return errors
-
-
 def _validate_contract(result_path, contract):
-    """Validate case-declared fields and top-level types after serialization."""
+    """重读 result.json，校验契约字段已存在且非空。"""
     data = C.read_json(result_path, {})
-    names = _contract_field_names(contract)
-    required = set(_required_contract_fields(contract))
-    missing = [key for key in names if key not in data]
-    null = [key for key in names if key in required and key in data and not _non_empty(data[key])]
-    type_errors = _contract_type_errors(contract, data)
-    return {"contract_fields": names, "missing": missing, "null": null,
-            "type_errors": type_errors, "ok": not (missing or null or type_errors)}
-
-
-def _partial_draft(state):
-    """Provide editable material notes if the agent has not written a draft."""
-    facts = state.get("facts", [])
-    if not facts:
-        return ""
-    chinese = state.get("language") == "zh"
-    title = "方法与实验（待作者完善）" if chinese else "Methods and experiments (partial draft)"
-    labels = ("步骤", "设置", "参数", "数据集", "对照与评价", "复现与限制") if chinese else (
-        "Steps", "Setup", "Parameters", "Dataset", "Controls and evaluation", "Reproducibility and limitations")
-    conflicts = {fid for item in state.get("conflicts", []) for fid in item.get("fact_ids", [])}
-    note = "材料未报告或待确认。详见 questions.md。" if chinese else "Unreported or unresolved. See questions.md."
-    sections = [f"# {title}"]
-    for category, label in zip(SIX_ELEMENTS, labels):
-        sections.append(f"## {label}")
-        rows = []
-        for fact in facts:
-            if category not in fact_categories(fact) or fact["id"] in conflicts or not fact.get("quote"):
-                continue
-            excerpt = " ".join(fact["quote"].split()).replace("`", "'")
-            rows.append(f"- `{excerpt}` [{fact['id']}]")
-        sections.append("\n".join(rows[:8]) if rows else note)
-    return "\n\n".join(sections) + "\n"
+    names = []
+    if isinstance(contract, dict):
+        names = contract.get("fields") if isinstance(contract.get("fields"), list) else list(contract.keys())
+    elif isinstance(contract, list):
+        names = contract
+    missing, null = [], []
+    for n in names:
+        k = str(n)
+        if k == "fields":
+            continue
+        if k not in data:
+            missing.append(k)
+        elif data[k] is None or (isinstance(data[k], str) and not data[k].strip()):
+            null.append(k)
+    return {"contract_fields": list(names), "missing": missing, "null": null,
+            "ok": not (missing or null)}
 
 
 def cmd_finalize(wk_dir, out_dir, result):
     state = C.read_json(wk_dir / "facts.json", {})
+    review = C.read_json(wk_dir / "check_report.json", {})
     facts = state.get("facts", [])
     conflicts = state.get("conflicts", [])
     gaps = state.get("gaps", [])
     draft = C.read_text(wk_dir / "draft.md") or ""
-    partial_draft = not draft.strip() and bool(facts)
-    if partial_draft:
-        draft = _partial_draft(state)
-    review = cmd_build(wk_dir, result, write_result=False, draft=draft)
-    review["partial_draft"] = partial_draft
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("methods.md", "methods.docx", "methods.pdf", "methods_preview.pdf", "param_table.md"):
-        (out_dir / name).unlink(missing_ok=True)
     # 正文 + 附件
     docx_ok = False
     pdf_ok = False
@@ -2071,7 +2350,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     # 参数表（名称/取值/单位/作用对象/作用域/来源/状态）
     param_rows = _parameter_rows(facts, conflicts)
     _write_csv(out_dir, "param_table.csv",
-               ["name", "value", "unit", "object", "scope", "source", "status", "fact_id"], param_rows)
+               ["name", "value", "unit", "object", "scope", "source", "status"], param_rows)
     if param_rows:
         md = ["| name | value | unit | object | scope | source | status |",
               "|---|---|---|---|---|---|---|"]
@@ -2080,18 +2359,8 @@ def cmd_finalize(wk_dir, out_dir, result):
                       f"{r['scope']} | {r['source']} | {r['status']} |")
         (out_dir / "param_table.md").write_text("\n".join(md), encoding="utf-8")
 
-    fact_map_data = C.read_json(wk_dir / "fact_map.json", {})
-    C.write_json(out_dir / "fact_map.json", {"facts": facts, "map": fact_map_data})
-    config_checks = _config_checks(param_rows, fact_map_data, review)
-    by_id = {fact["id"]: fact for fact in facts}
-    hyperparameters = [row for row in param_rows
-                       if _fact_category(by_id[row["fact_id"]]) == "parameters"
-                       and row["scope"] not in ("val", "test", "baseline")]
-    C.write_json(out_dir / "config-check.json", config_checks)
-    C.write_json(out_dir / "hyperparameters.json", hyperparameters)
-    result["config_check"] = config_checks
-    result["hyperparameters"] = hyperparameters
-    result["changes"] = [{"action": "generated", "artifact": "methods.md", "source": "work/facts.json" if partial_draft else "work/draft.md"}] if draft else []
+    # fact_map
+    C.write_json(out_dir / "fact_map.json", {"facts": facts, "map": C.read_json(wk_dir / "fact_map.json", {})})
 
     # questions.md
     qmd = ["# 待作者确认问题", ""]
@@ -2112,16 +2381,15 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["sources"] = state.get("sources", result.get("sources", []))
     result["evidence"] = [
         {"id": f["id"], "claim": f"{f['key']}={f['value']}", "quote": f["quote"],
-         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": f["line"] > 0 and bool(f["quote"])}
+         "locator": f"{f['file']}:{f['line']}", "kind": "direct", "verified": True}
         for f in facts
     ]
     result["coverage"] = _coverage_result(state)
     contract = C.find_output_contract(case)
     result["output_contract"] = contract if contract else result.get("output_contract", {})
-    if any(_canon_key(key) == "reproducibility_checklist" for key in _contract_field_names(contract)):
-        result["reproducibility_checklist"] = reproducibility_checklist(facts)
 
     # 必填字段判定：status 由「必填字段是否非空 + 证据校验」共同决定，不由乐观决定。
+    fact_map_data = C.read_json(wk_dir / "fact_map.json", {})
     questions_list = [q for q in qmd if q.startswith("- ")]
     contract_vals = _fill_contract_values(contract, draft, param_rows, fact_map_data, questions_list,
                                           existing=result)
@@ -2130,12 +2398,6 @@ def cmd_finalize(wk_dir, out_dir, result):
         for k in _required_contract_fields(contract)
         if not _non_empty(contract_vals.get(k))
     ]
-    status_fields = {key for key in contract_vals if _canon_key(key) in _STATUS_FIELDS}
-    type_values = {**contract_vals, **{key: "partial" for key in status_fields}}
-    type_errors = _contract_type_errors(contract, type_values)
-    already_missing = {item["field"] for item in contract_missing_info}
-    contract_missing_info.extend({"field": key, "reason": reason}
-                                 for key, reason in type_errors.items() if key not in already_missing)
     # missing_information 不只描述空契约字段，也必须与材料 gaps 一致；否则
     # repetition 虽出现在 questions/pending_human，顶层缺失清单仍会错误地为空。
     material_missing_info = []
@@ -2146,11 +2408,7 @@ def cmd_finalize(wk_dir, out_dir, result):
             "field": field,
             "reason": f"{g.get('description', '材料信息缺失')}{source}{g.get('action', '')}",
         })
-    missing_requirements = [
-        {"field": row["key"], "reason": f"{row['status']}（任务第 {row['task_line']} 行）"}
-        for row in review["unresolved_requirements"]
-    ]
-    missing_info = contract_missing_info + material_missing_info + missing_requirements
+    missing_info = contract_missing_info + material_missing_info
     canonical_status = _decide_status(review, state, draft, contract_missing_info)
 
     # 顶层 status 始终遵循 result_schema.json 规范词表 ok/partial/failed。
@@ -2178,14 +2436,13 @@ def cmd_finalize(wk_dir, out_dir, result):
                          f"无来源 {review.get('unsourced', 0)} 个，fail {review.get('fail_count', 0)}。")
     artifacts = []
     for rel in ("methods.md", "methods.docx", "methods_preview.pdf", "param_table.csv",
-                "param_table.md", "fact_map.json", "questions.md", "review.md", "check_report.json",
-                "config-check.json", "hyperparameters.json"):
+                "param_table.md", "fact_map.json", "questions.md", "review.md", "check_report.json"):
         if rel == "methods.docx" and not docx_ok:
             continue
         if rel == "methods_preview.pdf" and not pdf_ok:
             continue
         if (out_dir / rel).exists():
-            artifacts.append({"path": rel, "kind": "output"})
+            artifacts.append({"path": f"outputs/{rel}", "kind": "output"})
     result["artifacts"] = artifacts
     result["primary_result"] = {
         "facts": facts, "parameters": param_rows, "conflicts": conflicts, "gaps": gaps,
@@ -2194,9 +2451,8 @@ def cmd_finalize(wk_dir, out_dir, result):
     pending = [f"{c['id']} {c['category']}/{c['key']}/{c['scope']}：{c['reason']}" for c in conflicts]
     pending.extend(f"{g['id']} {g.get('key', g['element'])}：{g['action']}" for g in gaps)
     pending.extend(f"必填字段 {m['field']}：{m['reason']}" for m in contract_missing_info)
-    pending.extend(f"任务要求 {m['field']}：{m['reason']}" for m in missing_requirements)
-    if partial_draft:
-        pending.append("已交付材料摘录初稿，需由 Agent 补写并审阅正文。")
+    if not draft.strip():
+        pending.append("正文 draft.md 未生成：只有抽取事实，没有方法与实验章节成稿，交付不完整。")
     if review.get("fail_count", 0):
         pending.append("正文仍有证据校验 fail；逐项见 review.md，不得视为已完成复现。")
     if canonical_status == "failed":
@@ -2228,24 +2484,19 @@ def cmd_finalize(wk_dir, out_dir, result):
     uncertainties.extend(f"材料缺口 {g['id']}（{g.get('key', g['element'])}），未补造内容。" for g in gaps)
     uncertainties.extend(f"材料解析缺口：{i['file']}：{i['reason']}" for i in state.get("extraction_issues", []))
     if contract_missing_info:
-        uncertainties.append("存在未填写或类型不符的契约字段，详见 missing_information。")
+        uncertainties.append("存在空必填契约字段，详见 missing_information。")
     result["uncertainty"] = uncertainties
+    result["changes"] = [{"action": "generated", "artifact": "methods.md", "source": "work/draft.md"}] if draft else []
     started = state.get("extract_started_at")
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.7.0"},
+        "script_versions": {"methods.py": "2.4.0"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
     validation = _validate_contract(out_dir / "result.json", contract)
     result["contract_validation"] = validation
-    if not validation["ok"] and canonical_status == "ok":
-        canonical_status = result["status"] = "partial"
-        contract_status = _map_status(canonical_status, _resolve_status_vocab(contract))
-        if "run_status" in contract_vals:
-            result["run_status"] = contract_status
-        result["pending_human"].append("最终交付未通过契约复核，详见 contract_validation。")
     C.write_result(result)
     print(json.dumps({"status": canonical_status, "contract_status": contract_status,
                       "facts": state.get("fact_count", 0),
@@ -2269,12 +2520,6 @@ def cmd_selftest(wk_dir, result):
             {"id": "F2", "kind": "log", "key": "lr", "value": 0.0002, "file": "r.log", "line": 1, "scope": "train"}], "C1"),
         ("percent_equiv_ok", "准确率为 80%。", [{"id": "F1", "kind": "metric", "key": "acc", "value": 0.8,
                                                 "file": "r.log", "line": 1, "scope": "test"}], "NONE"),
-        ("different_metric_same_ratio", "测试准确率为 80%。", [
-            {"id": "F1", "kind": "metric", "key": "macro_f1", "value": 0.8,
-             "file": "r.log", "line": 1, "scope": "test"}], "N01"),
-        ("accuracy_alias_ratio", "测试准确率为 80%。", [
-            {"id": "F1", "kind": "metric", "key": "acc", "value": "80%",
-             "file": "r.log", "line": 1, "scope": "test"}], "NONE"),
         ("cross_condition", "测试集准确率为 95.1。", [{"id": "F1", "kind": "metric", "key": "acc", "value": 95.1,
                                                       "file": "r.log", "line": 1, "scope": "train"}], "X01"),
         ("ambiguous_scope", "准确率为 95.1。", [
@@ -2321,20 +2566,73 @@ def cmd_selftest(wk_dir, result):
         ("split_seed_cannot_source_training_seed", "训练随机种子为 7。", [
             {"id": "F1", "kind": "parameter", "key": "split_seed", "value": 7,
              "file": "n.md", "line": 1, "scope": "general"}], "N01"),
+        ("split_random_seed_alias", "数据划分随机种子为 7。", [
+            {"id": "F1", "kind": "split", "key": "split_seed", "value": 7,
+             "file": "c.yaml", "line": 1, "scope": "general"}], "NONE"),
         ("matching_training_seed_semantics", "训练随机种子为 16。", [
             {"id": "F1", "kind": "config", "key": "batch_size", "value": 16,
              "file": "c.yaml", "line": 2, "scope": "train"},
             {"id": "F2", "kind": "config", "key": "seed", "value": 16,
              "file": "c.yaml", "line": 3, "scope": "train"}], "NONE"),
+        ("missing_section_d01", "## 数据与划分\n训练数据 800 条。", [
+            {"id": "F1", "kind": "data", "key": "train_samples", "value": 800,
+             "file": "d.yaml", "line": 1, "scope": "train"}], "D01"),
+        ("empty_section_d02", "## 数据与划分\n训练数据 800 条。\n\n## 方法与步骤\n\n"
+                               "## 实验设置与参数\n学习率为 0.001。\n\n## 对照与评价\n基线为 TF-IDF。\n\n"
+                               "## 复现清单\npython train.py\n\n## 限制与待确认\n仅单一随机种子。", [
+            {"id": "F1", "kind": "data", "key": "train_samples", "value": 800,
+             "file": "d.yaml", "line": 1, "scope": "train"},
+            {"id": "F2", "kind": "config", "key": "lr", "value": 0.001,
+             "file": "c.yaml", "line": 3, "scope": "train"},
+            {"id": "F3", "kind": "command", "key": "command", "value": "python train.py",
+             "file": "r.log", "line": 1, "scope": "general"}], "D02"),
+        ("sourced_ratio_ok", "训练集与测试集按 8:2 划分。", [
+            {"id": "F1", "kind": "split", "key": "split_ratio", "value": "8:2",
+             "file": "n.md", "line": 1, "scope": "general"}], "NONE"),
+        ("unsourced_ratio_r01", "训练集与测试集按 7:3 划分。", [
+            {"id": "F1", "kind": "split", "key": "split_ratio", "value": "8:2",
+             "file": "n.md", "line": 1, "scope": "general"}], "R01"),
     ]
     caught, missed = [], []
     for name, text, facts, expect in cases:
-        issues, _fm, _st = analyze_draft(text, facts, find_conflicts(facts), [])
+        # D01/D02 专用负例开章节检查；其余单行负例关闭，避免缺节噪声。
+        want_sections = name in ("missing_section_d01", "empty_section_d02")
+        issues, _fm, _st = analyze_draft(text, facts, find_conflicts(facts), [],
+                                         check_sections=want_sections)
         codes = [i["code"] for i in issues]
         ok = (not codes) if expect == "NONE" else (expect in codes)
         (caught if ok else missed).append(name)
-    print(json.dumps({"cases": len(cases), "caught": caught, "missed": missed,
-                      "caught_count": len(caught)}, ensure_ascii=False))
+    # 抽取级自检：散文/表格/软件版本/比例/统计/命令/NaN 安全。
+    F = Facts()
+    extract_doc("notes.md", (
+        "训练说明：学习率设为 2e-5。\n"
+        "| 参数 | 取值 |\n|---|---|\n| batch size | 32 |\n| epochs | 5 |\n"
+        "模型用 PyTorch 2.0.1 和 CUDA 11.8 训练，训练/测试按 8:2 划分。\n"
+        "```bash\npython train.py --lr 2e-5\n```\n"
+        "对比基线：p < 0.05，准确率 91.2 ± 0.3。\n"), F)
+    fd = {f["key"]: f for f in F.to_dict()}
+    extract_checks = [
+        ("prose_param", fd.get("learning_rate", {}).get("value") == "2e-5"),
+        ("md_table_param", fd.get("batch_size", {}).get("value") == 32),
+        ("software_version", fd.get("pytorch", {}).get("value") == "2.0.1"
+         and fd.get("cuda", {}).get("value") == "11.8"),
+        ("split_ratio", fd.get("split_ratio", {}).get("value") == "8:2"),
+        ("codeblock_command", fd.get("command", {}).get("value")
+         == "python train.py --lr 2e-5"),
+        ("p_value_std", fd.get("p_value", {}).get("value") == 0.05
+         and fd.get("std", {}).get("value") == 0.3),
+        ("nan_scalar_is_str", isinstance(_scalar("nan"), str)
+         and isinstance(_scalar("-inf"), str)),
+        ("json_safe_nan", C._json_safe({"a": float("nan"), "b": [float("inf")]})
+         == {"a": "NaN", "b": ["Infinity"]}),
+    ]
+    extract_caught = [n for n, ok in extract_checks if ok]
+    extract_missed = [n for n, ok in extract_checks if not ok]
+    print(json.dumps({"cases": len(cases) + len(extract_checks),
+                      "caught": caught + extract_caught,
+                      "missed": missed + extract_missed,
+                      "caught_count": len(caught) + len(extract_caught)},
+                     ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------

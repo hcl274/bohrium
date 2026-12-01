@@ -2,24 +2,68 @@
   "_note": "示意输出（最小示例，仅说明接口与字段，非任何正式案例结果）",
   "case_id": "demo",
   "status": "partial",
-  "summary": "双语对照翻译：2/3 段完成，术语表 2 条（锁定 1 条），机械核验 fail 1、warn 1、缺译法依据 0 段。覆盖率 0.667。",
+  "summary": "双语对照翻译（en2zh）：2/3 段完成，术语表 2 条（锁定 1 条，一致率 1.0），机械核验 fail 1、warn 1、缺译法依据 0 段。覆盖率 0.667。",
   "artifacts": [
-    {"path": "outputs/translation.md", "kind": "output"},
-    {"path": "outputs/glossary.csv", "kind": "output"},
-    {"path": "outputs/extracted_text.md", "kind": "output"}
+    {
+      "path": "outputs/translation.md",
+      "kind": "output"
+    },
+    {
+      "path": "outputs/glossary.csv",
+      "kind": "output"
+    },
+    {
+      "path": "outputs/extracted_text.md",
+      "kind": "output"
+    }
   ],
   "primary_result": {
-    "document": {"title": "A Demo Paper", "pages": 1},
+    "document": {
+      "title": "A Demo Paper",
+      "pages": 1,
+      "src_lang": "en",
+      "direction": "en2zh"
+    },
     "unit_index": [
-      {"id": "S0001-001", "page": 1, "type": "heading", "src_chars": 15},
-      {"id": "S0001-002", "page": 1, "type": "text", "src_chars": 88},
-      {"id": "S0001-003", "page": 1, "type": "text", "src_chars": 64}
+      {
+        "id": "S0001-001",
+        "page": 1,
+        "type": "heading",
+        "src_chars": 15
+      },
+      {
+        "id": "S0001-002",
+        "page": 1,
+        "type": "text",
+        "src_chars": 88
+      },
+      {
+        "id": "S0001-003",
+        "page": 1,
+        "type": "text",
+        "src_chars": 64
+      }
     ],
     "glossary": [
-      {"src": "NLP", "tgt": "自然语言处理（NLP）", "status": "locked"}
+      {
+        "src": "NLP",
+        "tgt": "自然语言处理（NLP）",
+        "status": "locked"
+      }
     ],
-    "coverage": {"units_total": 3, "units_translated": 2, "units_not_done": 1, "coverage_rate": 0.667,
-                 "required": 3, "done": 2, "rate": 0.667, "missing": ["S0001-003"], "notes": "示例，非正式案例结果"},
+    "coverage": {
+      "units_total": 3,
+      "units_translated": 2,
+      "units_not_done": 1,
+      "coverage_rate": 0.667,
+      "required": 3,
+      "done": 2,
+      "rate": 0.667,
+      "missing": [
+        "S0001-003"
+      ],
+      "notes": "示例，非正式案例结果"
+    },
     "placeholder_semantics": {
       "not_done": "〔待补:…〕 未做",
       "script_placeholder": "〔未译:…〕 脚本占位",
@@ -37,29 +81,144 @@
     }
   ],
   "sources": [
-    {"id": "S1", "file": "/input/paper.pdf", "kind": "pdf", "pages": 1, "readable": true, "text_layer": true}
+    {
+      "id": "S1",
+      "file": "/input/paper.pdf",
+      "kind": "pdf",
+      "pages": 1,
+      "readable": true,
+      "text_layer": true
+    }
   ],
-  "coverage": {"units_total": 3, "units_translated": 2, "units_not_done": 1, "coverage_rate": 0.667,
-               "required": 3, "done": 2, "rate": 0.667, "missing": ["S0001-003"], "notes": "示例，非正式案例结果"},
+  "coverage": {
+    "units_total": 3,
+    "units_translated": 2,
+    "units_not_done": 1,
+    "coverage_rate": 0.667,
+    "required": 3,
+    "done": 2,
+    "rate": 0.667,
+    "missing": [
+      "S0001-003"
+    ],
+    "notes": "示例，非正式案例结果"
+  },
   "verification": {
-    "checks": [{"id": "S0001-002", "pass": true, "failures": [], "warnings": ["basis_missing"]}],
+    "checks": [
+      {
+        "id": "S0001-002",
+        "pass": true,
+        "failures": [],
+        "warnings": [
+          "basis_missing"
+        ]
+      }
+    ],
     "check_summary": [
-      {"id": "S4", "name": "numbers_preserved", "checked": 3, "passed": 3, "failed": 0}
+      {
+        "id": "S4",
+        "name": "numbers_preserved",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S4b",
+        "name": "number_label_swap",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S5",
+        "name": "units_verified_or_equivalent",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S5b",
+        "name": "unit_converted_equivalent_review",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S6",
+        "name": "citations_and_formula_numbers_preserved",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S6b",
+        "name": "protected_tokens_preserved",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S7",
+        "name": "glossary_consistency",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0
+      },
+      {
+        "id": "S8",
+        "name": "basis_present",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S9",
+        "name": "negation_polarity_review",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      }
     ],
     "fail_count": 1,
     "warn_count": 1,
-    "basis_missing": ["S0001-002"],
-    "glossary_consistency": {"total": 1, "consistent": 1, "ratio": 1.0, "checked_terms": []}
+    "basis_missing": [
+      "S0001-002"
+    ],
+    "glossary_consistency": {
+      "total": 1,
+      "consistent": 1,
+      "ratio": 1.0,
+      "checked_terms": []
+    }
   },
   "missing_information": [
-    {"field": "translations.S0001-003", "reason": "该段无有效译文（未译/占位未完成）", "severity": "required"},
-    {"field": "translations[].basis", "reason": "1 段已译但未写译法依据：S0001-002", "severity": "warning"}
+    {
+      "field": "translations.S0001-003",
+      "reason": "该段无有效译文（未译/占位未完成）",
+      "severity": "required"
+    },
+    {
+      "field": "translations[].basis",
+      "reason": "1 段已译但未写译法依据：S0001-002",
+      "severity": "warning"
+    }
   ],
-  "uncertainty": ["部分段落未完成或有机械核验失败项"],
+  "uncertainty": [
+    "部分段落未完成或有机械核验失败项"
+  ],
   "pending_human": [],
   "errors": [],
   "degradations": [],
-  "changes": [{"step": "finalize", "summary": "示例，非正式案例结果"}],
-  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {}},
+  "changes": [
+    {
+      "step": "finalize",
+      "summary": "示例，非正式案例结果"
+    }
+  ],
+  "runtime": {
+    "requests": 0,
+    "elapsed_seconds": 0,
+    "script_versions": {}
+  },
   "output_contract": {}
 }

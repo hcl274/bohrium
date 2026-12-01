@@ -1,0 +1,13 @@
+{
+  "case_id": "selftest-case-01",
+  "title": "自测夹具案例",
+  "citation_style": "GB/T 7714",
+  "output_contract": {
+    "case_id": "string",
+    "status": "string",
+    "summary": "string",
+    "manuscript": {"type": "string", "description": "可继续编辑的稿件路径"},
+    "bibliography_count": {"type": "integer", "description": "合并后文献条目数"},
+    "citation_analysis": {"default": "见 artifacts/ledger.csv"}
+  }
+}

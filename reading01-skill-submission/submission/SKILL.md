@@ -1,6 +1,6 @@
 ---
 name: scientific-pdf-evidence-extractor
-description: 科研 PDF 文献解析、结构化与可核验问答。用于多栏阅读顺序、复杂表格、公式与编号、章节/图表/参考文献、页眉页脚/脚注、扫描件 OCR，以及基于原文的提取、翻译、比较和数值推理；输出带物理页码和逐字引用的 result.json。
+description: 科研 PDF 文献解析、结构化与可核验问答；触发场景包括「解析这篇论文/PDF」「提取全文与阅读顺序」「恢复双栏/多栏顺序」「表格/公式/参考文献提取」「按页码给出原文依据」。用于多栏阅读顺序、复杂表格、公式与编号、章节/图表/参考文献、页眉页脚/脚注、扫描件 OCR，以及基于原文的提取、翻译、比较和数值推理；输出带物理页码、区块定位和逐字引用的 result.json。
 version: 1.9.0
 license: MIT
 ---
@@ -41,6 +41,7 @@ license: MIT
 - **原文未报告**：答案写 `{"status":"not_reported","reason":"...","search_scope":"...","search_terms":["..."]}`；证据用 `kind="absence"`、空 quote、明确 locator 和相同检索词。它只证明“在声明范围内未检索到”，不是语义上绝对不存在的证明。无法判断则用 `cannot_determine` 并附实际直接证据。
 - **冲突材料**：并列报告两个值和各自页码，不要擅自选一个；在 `uncertainty` 说明冲突。
 - 一个答案有多条证据时分别给相同 `field`；父级证据只能覆盖其子路径，不能拿一条泛泛的“全文总结”替代具体页码证据。`finalize.py` 会把合同答案镜像到结果根，但不会覆盖系统字段。
+- `finalize.py` 会为通过逐字校验的答案证据自动补 `context`（所在 block 的原文摘要与 bbox，由脚本回查得到，不是模型自述）；证据写不清时优先引用所在 block 的连续原文。
 
 ## 输出状态
 
@@ -75,8 +76,22 @@ license: MIT
 | 数字只在计算结果中出现、quote 中没有 | 改引包含原始数值的句子；若为计算，补 operands 与 derivation |
 | 表格答案是拼接出的整行 | 改引单元格或 caption，并给 table/row/column/value |
 | 双栏串行、页眉混入正文 | 查看 `extracted_chrome.md` 与块坐标；对问题页渲染复核，不要按文本文件行号猜栏 |
-| 扫描页无文字 | 即使文件其他页可读，也按物理页对没有提取到原生文字的页尝试 300 dpi OCR。请复核 `source.ocr_pages` 和 `source.unreadable_pages`。 |
+| 扫描页无文字 | 让解析器尝试 300 dpi OCR；仍失败则写 `degradations` 和 `pending_human`，不得编造正文 |
+| 乱码（缺 ToUnicode） | 检查 `degradations` 的 `parse.garbled`；受影响页渲染复核，保留原码位不“修复” |
+| 加密 PDF | 检查 `errors` 的 `parse.encrypted`；报告无法读取，不得声称成功 |
+| 跨页续表 | 看表格的 `continuation_group`/`continuation_part`/`continuation_pages`；行不合并，引用时分部注明页码 |
 | 可选 PPT/预览失败 | 记录降级；只有合同明确要求时才视为失败 |
+
+## 自查与对照基准
+
+提交或改版后先跑回归（全部走确定性脚本，数字可复现）：
+
+```bash
+python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
+python3 -B "$SKILL_ROOT/scripts/benchmark.py" --write
+```
+
+`selftest` 覆盖双栏阅读顺序、2 列表格网格、公式编号与 17 基础字段的正反例；`benchmark.py` 生成带真值标签（SINGLEn/LEFTn/RIGHTn）的合成双栏样张，量化“无栏感知基线 vs Skill”的阅读顺序倒置数、字符保留率、表格网格与公式检测，并写入 `benchmarks/benchmark_results.json` 与 `benchmarks/benchmark_report.md`（本地实测：baseline 12 倒置 → Skill 0 倒置）。`characterization.json` 记录方法覆盖范围、失效模式与证据工件；两者均为可复现自查材料，不冒充平台正式案例结果。
 
 ## 最小调用示例（示意，不是正式案例）
 

@@ -1,0 +1,92 @@
+{
+  "skill": "scientific-pdf-evidence-extractor",
+  "version": "1.9.0",
+  "purpose": "方法边界与失效模式的机器可读特征记录：覆盖范围、已验证的正例/负例、已知降级与证据工件。用于评审复核，不包含平台正式案例、答案或得分。",
+  "envelope": [
+    {
+      "axis": "pages",
+      "covered": "2 页合成双栏样张（benchmark）、2 页合成双栏样张（selftest）；开发期另验证过多页论文的块切分",
+      "outside": "未验证：超长文档（>100 页）与竖排（东亚竖排）版面"
+    },
+    {
+      "axis": "layout",
+      "covered": "单栏、双栏（gutter 投影法）、跨栏标题/摘要/通栏表格、栏内表格、居中作者/日期元数据、跨栏续表（2a/2b 与 continued/续 题注分组）",
+      "outside": "三栏以上只按单一 gutter 处理；正文绕图、边注与水印未做专门过滤；复杂嵌套表头、图片型表格需渲染复核"
+    },
+    {
+      "axis": "source",
+      "covered": "带文字层的 PDF（Poppler bbox 为主后端；PyMuPDF/pdfplumber 后备）",
+      "outside": "无文字层扫描件仅做 300 dpi OCR 兜底（需 tesseract），无 OCR 后端时如实标注 degradation；加密 PDF 检测并报告，不解密"
+    },
+    {
+      "axis": "formula",
+      "covered": "独立公式编号配对、上下标与希腊字母按 Unicode 原样保留、跨块片段保留 raw_text/components",
+      "outside": "不做 LaTeX 重建与数学语义；bbox 后端拍平上下标定位（保留字符，不保留角标位次）"
+    }
+  ],
+  "failure_modes": [
+    {
+      "mode": "扫描版或无文字层页面",
+      "impact": "自动 OCR（300 dpi）；无 tesseract 时该页无文本，parse.status 降级，degradations 记录，不编造正文",
+      "evidence_artifact": "scripts/parse_pdf.py::_ocr_pdf"
+    },
+    {
+      "mode": "加密或口令保护 PDF",
+      "impact": "检测 pdftotext 的 encrypt/password 报错并写入 parse.encrypted 错误，整体 status=failed，不尝试破解",
+      "evidence_artifact": "scripts/parse_pdf.py::_probe_encrypted"
+    },
+    {
+      "mode": "字体缺 ToUnicode、文字乱码",
+      "impact": "原样保留码位，不“修复”；替换/控制字符占比 >=3% 时逐页标注 parse.garbled 并要求视觉复核",
+      "evidence_artifact": "scripts/parse_pdf.py::_garbled_ratio"
+    },
+    {
+      "mode": "表格无线框或仅有题注",
+      "impact": "bbox 词坐标重建行列网格（medium/low confidence + note）；仅有题注无网格时输出 caption-only 记录",
+      "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox"
+    },
+    {
+      "mode": "跨页续表",
+      "impact": "Table 2a/2b 后缀与 continued/续 题注按基号分组（continuation_group/pages），行不合并",
+      "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox 尾部"
+    },
+    {
+      "mode": "题注与表格同页但通栏表格左对齐题注",
+      "impact": "按“对侧单元格是否为长句正文”判定是否限缩网格区域，避免通栏表被按栏切碎",
+      "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox（opposite-side prose 检查）"
+    }
+  ],
+  "deviations_from_paper": [
+    {
+      "target": "reading_order",
+      "metric": "inversion_count",
+      "actual_value": 0,
+      "reference_value": 12,
+      "score": 1.0,
+      "note": "参考值是同一合成样张上无栏感知 y 顺序的倒置数（baseline），真值是样张自身标签（SINGLEn/LEFTn/RIGHTn）；数字为本地复现测量，不是平台正式成绩。"
+    },
+    {
+      "target": "character_retention",
+      "metric": "ratio",
+      "actual_value": 1.0054,
+      "reference_value": 1.0,
+      "score": 1.0,
+      "note": "skill 提取字符数与 pdftotext 原文之比；略大于 1 源于 bbox 词重组保留的排版碎片，实际不低于原始字符量。"
+    },
+    {
+      "target": "table_grids",
+      "metric": "count",
+      "actual_value": 2,
+      "reference_value": 2,
+      "score": 1.0,
+      "note": "样张内两张 2 列数值表均重建为等长行列网格。"
+    }
+  ],
+  "evidence_artifacts": [
+    "benchmarks/benchmark_results.json",
+    "benchmarks/benchmark_report.md",
+    "scripts/benchmark.py",
+    "scripts/parse_pdf.py selftest",
+    "examples/example_result.json"
+  ]
+}

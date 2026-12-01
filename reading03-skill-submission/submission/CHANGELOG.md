@@ -1,0 +1,24 @@
+# CHANGELOG
+
+## 1.3.0
+
+- 翻译方向：`prepare.py` 自动检测源语言（`meta.src_lang`/`meta.direction`），支持中译英；`translations[]` 兼容 `zh`/`target` 双键，`translation.md` 按方向切换中/英标注。
+- 术语稳：案例自带术语表（`case.json` 的 `glossary`/`terms`/`术语表`）以 `case_provided` 最高优先级自动锁定合并，quote 自动从原文逐字回填；术语冲突裁定记录进 `changes`。
+- 关系准（机械核验升级，`verify.py` S4–S9）：
+  - S4 数字守恒：千分位写法归一化（1,234 与 1234 不误报）。
+  - S4b 组间数值调换：同段 ≥2 个"标签+数值"对（Group A/B、Model 1/2 等）时，检测标签后窗口内数值对调（failure）。
+  - S5b 单位等价换算：Decimal 精确标度 + °C↔K 偏移，5 mg ↔ 0.005 g 等合法换算不再误报（warning 级复核项）。
+  - S6 引用/公式编号：空格差异（[1,2] 与 [1, 2]）不误报。
+  - S6b 保护令牌：URL/DOI/邮箱逐字保留，缺失计 failure（`segments[].protected` 同步产出）。
+  - S7 术语一致：公式/参考文献段（原文保留）不参与术语判定，消除误报。
+  - S9 否定极性：原文含否定词而译文完全无否定词记 warning 供人工核实。
+- 可核验：`evidence` 条数上限 40 → 120；`finalize.py` 新增 output_contract 门禁（契约点名的必填字段/翻译类产物文件缺失 → `missing_information`）。
+- 长文体验：SKILL.md 明确批次滑动上下文（上一批末段结尾 + 本批命中锁词）与 50% 进度 checkpoint。
+- 自检：`prepare.py selftest` 新增组间调换/否定丢失/URL 丢失负例回归。
+- 状态口径与失败处理与 1.2.0 一致：退出码恒 0、诚实降级、占位符语义不变。
+
+## 1.2.0
+
+- 文本/内嵌正文回退路径补全语义分类（标题/图注/公式/参考文献），公式与参考文献段保留原文。
+- `verify.py` 术语一致率改为逐段映射口径；`evidence` 带 `id/claim/quote/locator/kind/verified` 且 verified 交叉校验原文逐字命中与关键 token 保留。
+- `result_schema.json` 与脚本实际输出对齐（17 顶层字段）；`prepare.py selftest` 端到端正例 + 缺译/空输入负例。

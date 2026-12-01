@@ -1,2 +1,2 @@
-https://github.com/hcl274/bohrium/tree/c10a2fdda42ec5c7266145ad1c57a69952b78a9b/reading15-skill-submission/submission
+https://github.com/hcl274/bohrium/tree/main/reading15-skill-submission/submission
 SKILL.md

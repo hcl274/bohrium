@@ -28,8 +28,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import csv
-import io
 import json
 import math
 import os
@@ -79,13 +77,6 @@ def page_count(pdf_path: Path) -> int:
         m = re.search(r"^Pages:\s+(\d+)", out, re.M)
         if m:
             return int(m.group(1))
-    fitz = _try_import_fitz()
-    if fitz:
-        try:
-            with fitz.open(pdf_path) as document:
-                return len(document)
-        except (OSError, ValueError, RuntimeError):
-            pass
     return 0
 
 
@@ -665,7 +656,12 @@ def assign_columns(blocks: list) -> list:
         if split is not None:
             body_lines = []
             for b in page_blocks:
-                if b.get("chrome") or b["x1"] <= b["x0"] or len(b.get("text", "")) < 25:
+                # Short lines matter here: a section heading near the top of
+                # the right column ("2 Methods") must be able to advance
+                # body_start so it is NOT pushed into the top flow above the
+                # left column's body.  Only keep the tiny fragments (lone
+                # equation numbers like "(1)") out.
+                if b.get("chrome") or b["x1"] <= b["x0"] or len(b.get("text", "")) < 5:
                     continue
                 if width and (b["x1"] - b["x0"]) > 0.55 * width:
                     continue
@@ -768,7 +764,8 @@ def _is_caption_text(text: str) -> bool:
         return bool(_CAPTION_RE.match(text.strip()))
     rest = match.group(1).lstrip()
     return not re.match(r"(?:is|are|was|were|and|shows?|reports?|introduces?|"
-                        r"summarizes?|remains?|contains?)\b", rest, re.I)
+                        r"summarizes?|remains?|contains?|lists?|presents?|"
+                        r"describes?|compares?|illustrates?)\b", rest, re.I)
 
 
 _FORMULA_HINT_RE = re.compile(r"[=<>≤≥±×÷∫∑∏√∞∂∇≈≠]|\\[a-zA-Z]+")
@@ -1238,6 +1235,11 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
             # a real table in the right.  If its nearby caption belongs wholly
             # to one side of the detected gutter, restrict the run to that side.
             # Full-width captions leave the run untouched (e.g. table*).
+            # A left-aligned caption under a full-width centred table must NOT
+            # trigger the restriction: check the caption's opposite side — if
+            # its cells read like prose (several words per cell), they are the
+            # stray column; if they are short (numbers/headers), the table
+            # legitimately spans the gutter and the whole run is kept.
             rough_bbox = [min(w[0] for _, ws, _ in expanded for w in ws),
                           min(w[1] for _, ws, _ in expanded for w in ws),
                           max(w[2] for _, ws, _ in expanded for w in ws),
@@ -1251,16 +1253,27 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                 elif cap["x1"] <= page_gutter:
                     side = "left"
                 if side:
-                    localized = []
+                    opposite = "left" if side == "right" else "right"
+                    opp_cells = []
                     for key, ws, _ in expanded:
-                        local_ws = [w for w in ws if (w[0] >= page_gutter if side == "right"
-                                                     else w[2] <= page_gutter)]
-                        if not local_ws:
-                            continue
-                        cells = _split_cells(local_ws, split_gap)
-                        if cells:
-                            localized.append((key, local_ws, cells))
-                    expanded = localized
+                        opp_ws = [w for w in ws if (w[2] <= page_gutter if opposite == "left"
+                                                    else w[0] >= page_gutter)]
+                        for grp in _split_cells(opp_ws, split_gap):
+                            t = str(grp[4] or "").strip()
+                            if t:
+                                opp_cells.append(t)
+                    opp_median_words = _median([len(c.split()) for c in opp_cells]) if opp_cells else 0.0
+                    if opp_median_words > 4:
+                        localized = []
+                        for key, ws, _ in expanded:
+                            local_ws = [w for w in ws if (w[0] >= page_gutter if side == "right"
+                                                         else w[2] <= page_gutter)]
+                            if not local_ws:
+                                continue
+                            cells = _split_cells(local_ws, split_gap)
+                            if cells:
+                                localized.append((key, local_ws, cells))
+                        expanded = localized
             grid = _grid_from_run(expanded, split_gap)
             if not grid:
                 continue
@@ -1300,6 +1313,26 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
             table["continuation_group"] = f"Table-{number}"
             table["continuation_part"] = part
             table["continuation_pages"] = sorted({t["page"] for _, t in members})
+    # Captions like "Table 2 (Continued)" / "表 2（续）" also mark a cross-page
+    # continuation even without a letter suffix.  Rows are never merged; the
+    # grouping key and part marker only link the parts for the reader.
+    for table in tables:
+        caption = table.get("caption", "") or ""
+        match = re.search(r"\b(?:Table|表)\s*(\d+)\b", caption, re.I)
+        if match and re.search(r"continued|cont\.?\b|续", caption, re.I):
+            table["continuation_group"] = f"Table-{match.group(1)}"
+            table.setdefault("continuation_part", "continued")
+            note = "Explicit continuation caption; grouped by base table number (rows kept separate)."
+            table["note"] = (table.get("note") + " " if table.get("note") else "") + note
+    group_pages = {}
+    for table in tables:
+        group = table.get("continuation_group")
+        if group:
+            group_pages.setdefault(group, set()).add(table["page"])
+    for table in tables:
+        group = table.get("continuation_group")
+        if group:
+            table["continuation_pages"] = sorted(group_pages[group])
     return tables
 
 
@@ -1850,29 +1883,7 @@ def write_extracted_chrome(blocks: list, out_path: Path) -> str:
     return text
 
 
-def _ocr_line_blocks(tsv: str, page: int, dpi: int) -> list:
-    words_by_line = {}
-    for row in csv.DictReader(io.StringIO(tsv), delimiter="\t"):
-        text = (row.get("text") or "").strip()
-        if row.get("level") != "5" or not text:
-            continue
-        try:
-            left, top, width, height = (int(row[k]) for k in ("left", "top", "width", "height"))
-        except (KeyError, TypeError, ValueError):
-            continue
-        key = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
-        words_by_line.setdefault(key, []).append((text, left, top, left + width, top + height))
-    scale = 72 / dpi
-    return [
-        {"id": f"U{page:04d}{i:03d}", "page": page,
-         "x0": min(w[1] for w in words) * scale, "y0": min(w[2] for w in words) * scale,
-         "x1": max(w[3] for w in words) * scale, "y1": max(w[4] for w in words) * scale,
-         "text": " ".join(w[0] for w in words), "type": "text", "col": 0, "ocr": True}
-        for i, words in enumerate(words_by_line.values())
-    ]
-
-
-def _ocr_pdf(pdf_path: Path, result: dict, pages: list[int]) -> list:
+def _ocr_pdf(pdf_path: Path, out_dir: Path, result: dict) -> list:
     """OCR a scanned (no-text-layer) PDF with pdftoppm + tesseract.
 
     Returns blocks in the same shape as the extraction ladder. If tesseract or
@@ -1893,32 +1904,36 @@ def _ocr_pdf(pdf_path: Path, result: dict, pages: list[int]) -> list:
     try:
         with tempfile.TemporaryDirectory(prefix="ocr") as td:
             td = Path(td)
-            deadline = time.monotonic() + 180
-            rc, installed, _ = C.run_cmd([tess, "--list-langs"], timeout=10)
-            choices = set(installed.splitlines()) if rc == 0 else set()
-            languages = "+".join(code for code in ("eng", "chi_sim") if code in choices) or "eng"
-            for page in pages:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+            rc, _, err = C.run_cmd(
+                [pdftoppm, "-png", "-r", "300", str(pdf_path), str(td / "page")], timeout=900)
+            if rc != 0:
+                C.record_degradation(result, f"pdftoppm render failed for OCR: {err[:120]}", "parse.ocr")
+                return blocks
+            langs = []
+            for cand in ("eng+chi_sim", "eng", "chi_sim"):
+                rc2, out2, _ = C.run_cmd([tess, "--list-langs"], timeout=60)
+                if rc2 == 0 and all(l in out2 for l in cand.split("+")):
+                    langs = cand.split("+")
                     break
-                stem = td / f"page-{page}"
-                rc, _, err = C.run_cmd(
-                    [pdftoppm, "-f", str(page), "-l", str(page), "-singlefile", "-png", "-r", "300",
-                     str(pdf_path), str(stem)], timeout=min(30, remaining))
-                if rc != 0:
-                    C.record_error(result, f"OCR rendering failed on physical page {page}: {err[:120]}", "parse.ocr")
+            if not langs:
+                langs = ["eng"]
+            for png in sorted(td.glob("page-*.png")):
+                page = int(re.sub(r"\D", "", png.stem.split("-")[-1]) or 0)
+                if page <= 0:
                     continue
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
                 rc3, out3, err3 = C.run_cmd(
-                    [tess, str(stem.with_suffix(".png")), "-", "-l", languages, "--psm", "1", "tsv"],
-                    timeout=min(60, remaining))
-                page_blocks = _ocr_line_blocks(out3, page, 300) if rc3 == 0 else []
-                if not page_blocks:
+                    [tess, str(png), "-", "-l", "+".join(langs), "--psm", "1"], timeout=300)
+                if rc3 != 0 or not out3.strip():
                     C.record_error(result, f"OCR failed or returned no text on physical page {page}: "
                                            f"rc={rc3}; {err3.strip()[:200]}", "parse.ocr")
-                blocks.extend(page_blocks)
+                if rc3 == 0 and out3.strip():
+                    for li, line in enumerate(out3.splitlines()):
+                        if line.strip():
+                            blocks.append({
+                                "id": f"U{page:04d}{li:03d}", "page": page,
+                                "x0": 0, "y0": li * 12, "x1": 0, "y1": li * 12 + 12,
+                                "text": line.strip(), "type": "text", "col": 0, "ocr": True,
+                            })
             if blocks:
                 C.record_degradation(result, "scanned PDF processed via OCR; confidence is lower than a native text layer", "parse.ocr")
     except Exception as exc:
@@ -1930,6 +1945,38 @@ def _ocr_pdf(pdf_path: Path, result: dict, pages: list[int]) -> list:
 # Main pipeline
 # ---------------------------------------------------------------------------
 
+def _garbled_ratio(blocks: list) -> tuple:
+    """Return (ratio, affected_pages) of replacement/control characters.
+
+    Broken or missing ToUnicode CMaps surface as U+FFFD-style replacement
+    characters or stray control bytes.  The text is preserved verbatim (never
+    "repaired" into plausible content), but the pages are flagged for visual
+    re-check instead of silently trusting the extraction.
+    """
+    total, bad = 0, 0
+    pages = {}
+    for b in blocks:
+        text = b.get("text", "") or ""
+        page = b.get("page")
+        n_bad = sum(1 for ch in text
+                    if ch in "\ufffd\ufffe\uffff"
+                    or (ord(ch) < 32 and ch not in "\t\n\r"))
+        if n_bad:
+            pages[page] = pages.get(page, 0) + n_bad
+        total += len(text)
+        bad += n_bad
+    if not total:
+        return 0.0, []
+    return bad / total, sorted(pages)
+
+
+def _probe_encrypted(pdf_path: Path) -> bool:
+    """Heuristic: does pdftotext report encryption/password protection?"""
+    rc, _out, err = C.run_cmd(
+        ["pdftotext", "-f", "1", "-l", "1", str(pdf_path), "-"], timeout=60)
+    return rc != 0 and bool(re.search(r"encrypt|password", (err or ""), re.I))
+
+
 def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
     started = time.time()
     meta = {
@@ -1938,17 +1985,37 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
         "text_layer": text_layer_present(pdf_path),
         "ocr": False,
     }
+    try:
+        meta["bytes"] = pdf_path.stat().st_size
+    except OSError:
+        meta["bytes"] = 0
+    meta["sha256"] = C.sha256_file(pdf_path)
     blocks = extract_blocks(pdf_path)
     meta["text_backend"] = _LAST_TEXT_BACKEND
-    native_pages = {block["page"] for block in blocks if block.get("text", "").strip()}
-    requested_ocr = sorted(set(range(1, meta["pages"] + 1)) - native_pages)
-    if requested_ocr:
-        ocr_blocks = _ocr_pdf(pdf_path, result, requested_ocr)
-        blocks.extend(ocr_blocks)
-        meta["ocr"] = bool(ocr_blocks)
-    meta["native_pages"] = sorted(native_pages)
-    meta["ocr_pages"] = sorted({block["page"] for block in blocks if block.get("ocr")})
-    meta["unreadable_pages"] = sorted(set(requested_ocr) - set(meta["ocr_pages"]))
+    if not blocks:
+        # Scanned or image-only PDF: run OCR automatically rather than leaving
+        # the agent to hand-roll it (which the base agent can also do).
+        blocks = _ocr_pdf(pdf_path, out_dir, result)
+        if blocks:
+            meta["ocr"] = True
+    if blocks:
+        garbled, garbled_pages = _garbled_ratio(blocks)
+        meta["garbled_ratio"] = round(garbled, 4)
+        if garbled >= 0.03:
+            C.record_degradation(
+                result,
+                f"possible garbled text on {len(garbled_pages)} page(s) "
+                f"({garbled:.1%} replacement/control chars, pages {garbled_pages[:8]}); "
+                "characters preserved as-is, affected pages need visual re-check",
+                "parse.garbled",
+            )
+    elif _probe_encrypted(pdf_path):
+        C.record_error(
+            result,
+            f"{pdf_path.name} appears to be encrypted or password-protected; "
+            "no text was extracted and no password is available",
+            "parse.encrypted",
+        )
     blocks = assign_columns(blocks)
     page_dims = get_page_dims(pdf_path)
     chrome_counts = mark_chrome(blocks, page_dims)
@@ -1991,12 +2058,14 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
         "id": f"S{len(result['sources'])+1}",
         "file": str(pdf_path), "kind": "pdf", "pages": meta["pages"],
         "readable": bool(blocks), "text_layer": meta["text_layer"],
-        "ocr": meta["ocr"], "native_pages": meta["native_pages"],
-        "ocr_pages": meta["ocr_pages"], "unreadable_pages": meta["unreadable_pages"],
+        "ocr": meta["ocr"], "sha256": meta.get("sha256", ""),
+        "bytes": meta.get("bytes", 0),
     })
     result["runtime"]["elapsed_seconds"] = round(time.time() - started, 1)
     if not blocks:
-        C.record_error(result, f"no text extracted from {pdf_path.name} (may be encrypted or OCR-unavailable)", "parse")
+        already = any(str(e.get("where", "")) == "parse.encrypted" for e in result.get("errors", []))
+        if not already:
+            C.record_error(result, f"no text extracted from {pdf_path.name} (may be encrypted, scanned or OCR-unavailable)", "parse")
     if not meta["text_layer"] and not meta["ocr"]:
         C.record_degradation(result, f"{pdf_path.name} has no usable text layer and OCR was unavailable", "parse")
     parse_status = ("failed" if not blocks else
@@ -2129,6 +2198,8 @@ def cmd_selftest() -> dict:
             "two_column_numeric_table": two_col_numeric,
             "two_column_reading_order": two_col_blocks > 0,
             "result_fields_ok": len([k for k in C._RESULT_FIELDS if k in pos]) == len(C._RESULT_FIELDS),
+            "source_sha256_ok": bool(parsed.get("source", {}).get("sha256"))
+            and bool(pos.get("sources", [{}])[0].get("sha256")),
         }
         results["positive"] = {
             "status": pos.get("status"),

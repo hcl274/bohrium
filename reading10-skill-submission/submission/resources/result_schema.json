@@ -139,6 +139,29 @@
             }
           }
         },
+        "warnings": {
+          "type": "array",
+          "description": "C4 知识点去重 / C5 数值保真（含位数颠倒）/ C6 出处归属预警（advisory，不阻断 status）",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string"},
+              "level": {"type": "string", "enum": ["advisory", "critical_review"]},
+              "name": {"type": "string"},
+              "message": {"type": "string"}
+            }
+          }
+        },
+        "contract_check": {
+          "type": "object",
+          "description": "output_contract 合规门禁结果",
+          "required": ["checked", "passed", "missing"],
+          "properties": {
+            "checked": {"type": "integer"},
+            "passed": {"type": "boolean"},
+            "missing": {"type": "array", "items": {"type": "object"}}
+          }
+        },
         "fail_count": {"type": "integer"},
         "warn_count": {"type": "integer"}
       }

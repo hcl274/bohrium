@@ -15,7 +15,7 @@
 
 ## 方法
 
-实体/关系受控词表 + 规范化规则 + 冲突策略 + 证据规则 + 查询 playbook + 图谱 schema。单脚本多子命令（`extract / check / selftest / demo / finalize`）。`check` 对每条节点/边做**段落级**逐字校验：quote 必须在其自称的 `source_id + paragraph_id` 段落里出现，跨篇误归因判 `bad_quote_or_misattributed`。
+实体/关系受控词表 + 规范化规则 + 冲突策略 + 证据规则 + 查询 playbook + 图谱 schema。单脚本多子命令（`extract / check / selftest / demo / finalize`）。`check` 对每条节点/边做**段落级**逐字校验：quote 必须在其自称的 `source_id + paragraph_id` 段落里出现，跨篇误归因判 `bad_quote_or_misattributed`；同一段落锚对应冲突文本时该位置无法核实任何引文；边必须声明 `direction` 与 `evidence_strength`；对齐/查询证据只填部分字段同样判失败。
 
 ## 依赖
 
@@ -38,8 +38,8 @@ python3 scripts/graph.py extract     # 读材料建段落库（source_id 经 cor
 python3 scripts/graph.py check       # 校验字段/词表/段落级逐字/可解析/查询≥3/跨篇误归因
 # 只改 issues[] 对应条目
 python3 scripts/graph.py finalize    # 无条件组装 graph.json + annotations + result.json
-python3 scripts/graph.py selftest    # 跑负例夹具 + demo 图谱逐字回归 + 跨篇误归因反例
-python3 scripts/graph.py demo        # 用 resources/demo_corpus.json + demo_graph.json 端到端跑一遍
+python3 scripts/graph.py selftest    # 8 个负例夹具 + 正例全通过回归 + 跨篇误归因/段落锚冲突/部分证据反例
+python3 scripts/graph.py demo        # 用 resources/demo_corpus.json + demo_graph.json 端到端跑一遍（不碰 /app/output）
 ```
 
 ## 限制与失败处理
@@ -53,11 +53,15 @@ python3 scripts/graph.py demo        # 用 resources/demo_corpus.json + demo_gra
 
 见 `examples/example_result.json`（示意输出，仅说明接口，非正式案例结果）。
 
+## 变更记录
 
-## v1.1.0 校验改进
+见 `CHANGELOG.md`。v1.1.0 校验改进摘要：
 
-终稿会重新校验现有图谱。查询与结构化对齐证据必须回到可识别的论文与段落，边必须声明方向及证据强度。同一论文段落标识若对应冲突文本，该位置无法单独核实引文。运行时保留原始案例 ID，按实际契约补齐可核验的产物。
+- 边必填字段新增 `direction`、`evidence_strength`；对齐/查询证据只填部分字段判失败。
+- 同一 `(source_id, paragraph_id)` 锚对应冲突文本时，该位置无法核实任何引文，一律判 `bad_quote_or_misattributed`。
+- finalize 总是对最终图谱重跑结构校验，不复用旧的 verification.json；`fill_contract` 按案例 output_contract 补齐产物并记录缺口，`case_id` 保留原始值（含数字 id）。
+- 新增 `demo` 子命令与合成夹具（`resources/demo_corpus.json`、`resources/demo_graph.json`），零外部输入端到端验证。
+- 新增 warning 检查：节点 quote 应含实体表述、边 quote 应同时含两端点表述；短段落（<20 字符但有 JATS 段落 id）不再被丢弃；来源元数据按实际文件归属记录。
+- selftest 从 5 个负例扩展为 8 个负例（含段落锚冲突、部分证据、缺 direction/evidence_strength）+ 正例全通过回归，并断言触发的是**预期**问题类型。
 
-本地回归先校验有效图谱，再将一条查询证据指向不存在的段落。图谱节点数量不变时，v1.0.0 沿用旧的零失败记录，v1.1.0 报出该查询的证据错误。原 5 项自检通过。
-
-合成材料用于本地回归。正式案例表现待平台核验。
+合成材料用于本地回归；正式案例表现待平台核验。

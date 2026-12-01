@@ -1,5 +1,5 @@
 {
-  "_note": "接口示例，非正式案例结果；所有论文文本与数值均为虚构，仅说明字段形状。",
+  "_note": "接口示例，非正式案例结果；所有论文文本与数值均为虚构，仅说明字段形状（含 v1.9 新增的 sources.sha256 与 evidence.context）。",
   "case_id": "demo-case-01",
   "status": "ok",
   "parse": {
@@ -176,7 +176,18 @@
         "B2"
       ],
       "value": 0.97,
-      "answer_numbers_verified": true
+      "answer_numbers_verified": true,
+      "context": {
+        "page": 2,
+        "block": "B2",
+        "sentence": "Ours achieves 0.97.",
+        "bbox": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
     }
   ],
   "sources": [
@@ -188,7 +199,9 @@
       "readable": true,
       "text_layer": true,
       "ocr": false,
-      "text_backend": "pdftotext-bbox"
+      "text_backend": "pdftotext-bbox",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "bytes": 12345
     }
   ],
   "coverage": {
@@ -276,11 +289,11 @@
     "requests": 0,
     "elapsed_seconds": 0,
     "script_versions": {
-      "_common": "1.8",
-      "parse_pdf": "1.8",
+      "_common": "1.9",
+      "parse_pdf": "1.9",
       "build_deck": "1.1",
       "render_preview": "1.1",
-      "finalize": "1.8"
+      "finalize": "1.9"
     }
   },
   "output_contract": {

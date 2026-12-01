@@ -29,6 +29,8 @@ _ENV_INPUT = "WEEKLY_INPUT_DIR"
 _ENV_WORK = "WEEKLY_WORK_DIR"
 _ENV_OUTPUT = "WEEKLY_OUTPUT_DIR"
 
+VERSION = "1.3.0"
+
 _RESULT_FIELDS = [
     "case_id", "status", "summary", "artifacts", "primary_result",
     "evidence", "sources", "coverage", "verification", "uncertainty",
@@ -183,11 +185,14 @@ def add_missing(result: dict, field: str, reason: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def read_json(path: Path, default=None):
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except Exception:
-        return default
+    # 输入可能带 BOM（评测环境常见），依次尝试 utf-8 / utf-8-sig / latin-1。
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            with open(path, "r", encoding=enc) as fh:
+                return json.load(fh)
+        except Exception:
+            continue
+    return default
 
 
 def write_json(path: Path, obj) -> bool:
@@ -309,21 +314,21 @@ def find_output_contract(case: dict):
     return None
 
 
-def find_case_id(case: dict) -> str | int | float:
+def find_case_id(case: dict) -> str:
     """Best-effort case_id discovery from the input JSON."""
     if isinstance(case, dict):
         for key in ("case_id", "caseId", "id", "task_id", "taskId"):
             v = case.get(key)
-            if (isinstance(v, str) and v.strip()) or type(v) in (int, float):
-                return v
+            if isinstance(v, str) and v.strip():
+                return v.strip()
         for value in case.values():
             found = find_case_id(value)
-            if found != "unknown":
+            if found:
                 return found
     elif isinstance(case, list):
         for item in case:
             found = find_case_id(item)
-            if found != "unknown":
+            if found:
                 return found
     return "unknown"
 

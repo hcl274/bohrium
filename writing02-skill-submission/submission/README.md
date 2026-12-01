@@ -1,6 +1,6 @@
 # academic-language-polish
 
-对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。
+对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。当前版本 **1.3.0**。
 
 ## 解决什么问题
 
@@ -15,11 +15,11 @@
 
 ## 方法
 
-保护 span 检测 + 限定强度守恒（双向）+ 否定范围保持 + 术语表回扫 + 修改记录五要素 + 确定性回退（repair）+ 负路径测试。单脚本多子命令（`prepare / verify / repair / selftest / finalize`）。
+保护 span 检测 + 限定强度守恒（双向）+ 否定范围保持 + 术语表回扫 + 修改记录五要素 + 确定性回退（repair）+ 负路径测试。子命令 `prepare / verify / repair / selftest / finalize`，入口 `scripts/polish.py`，核验引擎 `scripts/_checks.py`。
 
 ## 依赖
 
-纯 Python 标准库，无第三方依赖。
+纯 Python 标准库（3.10+），无第三方依赖。
 
 ## 输入 / 输出
 
@@ -28,17 +28,18 @@
   - `polished.md` 改后全文（可继续编辑）
   - `changes.csv` 位置/原文/改文/类型/理由
   - `before_after.md` 原文—改文逐条对照
-  - `result.json` 17 字段结构化结果（含 edits/protected_spans/term_table/missing_information）
+  - `bilingual.md` 任务要求双语时：人工生成；缺失时脚本按段落自动生成原文/改文并列兜底对照稿
+  - `result.json` 17 字段结构化结果（含 edits/protected_spans/term_table/missing_information/selftest）
 
 ## 调用步骤
 
 ```bash
-python3 scripts/polish.py prepare     # 切段/切句 + 识别保护 span
-# 逐句润色，写 work/polished.json + work/changes.json
+python3 scripts/polish.py prepare     # 切段/切句 + 识别保护 span + 多文种混排检测
+# 逐句润色，写 work/polished.json + work/changes.json（任务要求双语时写 work/bilingual.json 或人工写好 bilingual.md）
 python3 scripts/polish.py verify      # 保护 span + 限定双向 + 否定 + 术语 + 五要素
 python3 scripts/polish.py repair      # 保护/限定/否定被改的句子级回退原文（无法逐句映射才整段回退）
-python3 scripts/polish.py finalize    # 组装 polished.md + changes.csv + before_after.md + result.json
-python3 scripts/polish.py selftest    # 负路径测试
+python3 scripts/polish.py finalize    # 组装 polished.md + changes.csv + before_after.md(+bilingual.md 兜底) + result.json
+python3 scripts/polish.py selftest    # 负路径测试（12 例），结果落盘 result.verification.selftest
 ```
 
 ## 限制与失败处理
@@ -47,12 +48,14 @@ python3 scripts/polish.py selftest    # 负路径测试
 - 限定强度守恒（加强/削弱都查），否定范围保持。
 - `status=locked` 术语缺失会判 fail；术语表冲突以第一条为准并写入 uncertainty。
 - 原稿缺失：写 degradation 且 `status=failed`；`task.md`/`README` 不会被当作原稿。
+- 目标文体未明确：默认中性学术语域并写入 uncertainty；中英日混排：日文原样保留并写 degradation。
+- `case.json` 无 case_id：回退输入目录名（`input:<目录名>`）。
 - 纯内容问答不触发改写。
 
 ## 示例
 
 见 `examples/example_result.json`（示意输出，仅说明接口，非正式案例结果）。
 
-## v1.3.0 回归
+## 变更历史
 
-自建案例覆盖负值改为正值、重复百分比丢失、新增无来源百分比、空段处理、过期校验和双语缺项。终稿重新检查，空润色段保留原文，数值型 case_id 原样保留；内置八项自检通过。正式案例得分待平台评测。
+见 `CHANGELOG.md`。

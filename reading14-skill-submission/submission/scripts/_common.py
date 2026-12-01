@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Shared utilities for the weekly-skill paper-to-slides pipeline.
+"""Shared utilities for the weekly-skill paper-to-nanopublication pipeline.
 
 Design rules (competition runtime):
   * Pure Python 3 standard library; optional third-party imports are guarded.
@@ -110,7 +110,9 @@ def load_result() -> dict:
             # Ensure all 16 keys exist, but preserve values already written by
             # earlier pipeline steps (artifacts, evidence, ...).
             skeleton = result_skeleton()
-            skeleton.update(data)
+            for key in _RESULT_FIELDS:
+                if key in data:
+                    skeleton[key] = data[key]
             return skeleton
     except Exception:
         pass
@@ -123,7 +125,9 @@ def write_result(result: dict) -> Path:
     path = output_dir() / "result.json"
     skeleton = result_skeleton()
     if isinstance(result, dict):
-        skeleton.update(result)
+        for key in _RESULT_FIELDS:
+            if key in result:
+                skeleton[key] = result[key]
     tmp = path.with_suffix(".json.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -271,7 +275,7 @@ def find_output_contract(case: dict):
     if isinstance(case, dict):
         for key, value in case.items():
             norm = re.sub(r"[^a-z0-9]", "", str(key).lower())
-            if norm in ("outputcontract", "outputschema", "contract") and isinstance(value, (dict, list)):
+            if norm in ("outputcontract", "outputschema", "contract") and isinstance(value, dict):
                 return value
         for value in case.values():
             found = find_output_contract(value)
@@ -285,61 +289,24 @@ def find_output_contract(case: dict):
     return None
 
 
-def find_case_id(case):
-    """Preserve scalar case identifiers, including numeric identifiers."""
-    def find(obj):
-        if isinstance(obj, dict):
-            for key in ("case_id", "caseId", "id", "task_id", "taskId"):
-                value = obj.get(key)
-                if isinstance(value, str) and value.strip():
-                    return value
-                if type(value) in (int, float):
-                    return value
-            children = obj.values()
-        elif isinstance(obj, list):
-            children = obj
-        else:
-            return None
-        for child in children:
-            found = find(child)
-            if found is not None:
+def find_case_id(case: dict) -> str:
+    """Best-effort case_id discovery from the input JSON."""
+    if isinstance(case, dict):
+        for key in ("case_id", "caseId", "id", "task_id", "taskId"):
+            v = case.get(key)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        for value in case.values():
+            found = find_case_id(value)
+            if found:
                 return found
-        return None
+    elif isinstance(case, list):
+        for item in case:
+            found = find_case_id(item)
+            if found:
+                return found
+    return "unknown"
 
-    value = find(case)
-    return value if value is not None else "unknown"
-
-
-def fill_contract(result, produced):
-    """Populate declared output keys with available artifacts and track gaps."""
-    contract = result.get("output_contract")
-    if isinstance(contract, dict):
-        properties = contract.get("properties")
-        fields = contract.get("fields")
-        if isinstance(properties, dict):
-            fields = properties
-            required = contract.get("required", list(properties))
-        elif isinstance(fields, (list, dict)):
-            required = fields
-        else:
-            fields = contract
-            required = fields
-    else:
-        fields = contract if isinstance(contract, list) else []
-        required = fields
-    names = [key for key in fields if isinstance(key, str)]
-    required = set(key for key in required if isinstance(key, str)) if isinstance(required, (list, dict)) else set(names)
-    unresolved = []
-    for key in names:
-        if key in ("case_id", "status", "output_contract", "missing_information"):
-            continue
-        if key not in _RESULT_FIELDS:
-            result[key] = produced.get(key, result.get(key))
-        if key in required and result.get(key) in (None, "", [], {}):
-            unresolved.append({"field": key, "reason": "指定契约字段未取得可核验的值。"})
-    result["missing_information"].extend(unresolved)
-    if unresolved and result.get("status") == "ok":
-        result["status"] = "partial"
 
 def normalize_quote(text: str) -> str:
     """NFKC-normalise, collapse whitespace, restore hyphenated line breaks,

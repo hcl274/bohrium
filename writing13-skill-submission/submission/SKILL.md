@@ -1,7 +1,7 @@
 ---
 name: latex-writing-compilation
-description: 把稿件（Markdown/纯文本/章节稿/PDF）与模板（.cls/.sty）整理成可编译、可维护的 LaTeX 源码，交付 .tex + .bib + BUILD.md + diff/change log + 可复核日志与构建收据；支持单命令 run、全工程 lint、真实编译、日志根因定位（file:line + 宏包映射 + 级联假设）、安全 repair、verify/rollback、fact guard、evidence/sources 映射和源码/PDF 新鲜度校验。无编译器时诚实声明 unverified；finalize 的 status 由「契约必填字段 + 编译/lint + 源码新鲜度」共同决定，自动播种的题目台账不单独否决交付。当任务涉及 LaTeX 写作、编译、公式、表格、交叉引用、模板适配、编译报错、缺宏包/字体/子文件时使用。触发词：LaTeX、tex、编译、公式、表格、交叉引用、pdflatex、xelatex、模板、compile。
-version: 1.8.0
+description: 把稿件（Markdown/纯文本/章节稿/PDF）与模板（.cls/.sty）整理成可编译、可维护的 LaTeX 源码，交付 .tex + .bib + BUILD.md + diff/change log + 可复核日志与构建收据；支持单命令 run、全工程 lint、真实编译、日志根因定位（file:line + 宏包映射 + 级联假设）、安全 repair、verify/rollback、fact guard、evidence/sources 映射、句级引用审计（cites）、PDF 页面渲染预览与目检记录（preview/visual_check）、模板文件改动告警、同源码树重复构建字节一致性弱证据、源码/PDF 新鲜度校验。无编译器时诚实声明 unverified；finalize 的 status 由「契约必填字段 + 编译/lint + 源码新鲜度」共同决定，自动播种的题目台账不单独否决交付。当任务涉及 LaTeX 写作、编译、公式、表格、交叉引用、模板适配、编译报错、缺宏包/字体/子文件时使用。触发词：LaTeX、tex、编译、公式、表格、交叉引用、pdflatex、xelatex、模板、compile。
+version: 1.7.0
 license: MIT
 ---
 
@@ -23,7 +23,7 @@ license: MIT
 ```bash
 # 官方 Harbor 固定安装路径；本地安装时把 /skills/weekly-skill 替换为包根目录。
 python3 /skills/weekly-skill/scripts/latex.py doctor    # 可选：探测引擎/文献工具/TeX 版本，写 work/doctor.json
-python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint→build→安全repair→check→finalize
+python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint→build→安全repair→cites→check(渲染预览)→finalize
 ```
 
 `run` 只自动修复两类可判定错误：日志明确映射到缺宏包，或 Unicode/字体要求与当前引擎错配且 `xelatex` 可用。它不会改公式、表格单元格、正文事实或引用键；其余错误按下面闭环处理。需要手工控制每一轮时，使用分步命令。
@@ -32,17 +32,15 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 
 ## Workflow
 
-先读实际的 `/input/task.md`、`case.json`、稿件和模板，列出每项明确要求及来源位置。若题目要求修改现有稿件，先用 `run` 取得初始交付与诊断，再编辑 `/app/work/src/`，把每项修改对应到文件和行、公式标签、表格或引用键。编辑后执行 `build → verify → check → finalize`，并核对实际的 `/app/output/result.json` 和 PDF。再次运行 `run` 会从输入重新初始化工作源码，所以精修后使用上述分步流程。
-
-
 1. `python3 /skills/weekly-skill/scripts/latex.py prep` — 发现稿件/模板/`.bib`/已有 `.tex`，整树复制到 `work/src`（可编辑）+ `work/orig`（输入快照，永不改），读稿件内容写 `project.json`。稿件支持 `.md/.txt/.docx`（docx 解包）与 `.pdf`（pdftotext 抽取）；`task.md`/`case.json` 是任务元数据、绝不混入稿件。同时从 `case.json`/`task.md` 抽取受众、文体、格式、模板等约束写入 `project.constraints`，并把题面动作要求播种到 `work/tasks.json`。
 2. **题目台账（可选审计）**：`prep` 会把题面动作播种到 `work/tasks.json`，状态为 `noted`。Agent 可在完成一项后填写 `target`、`action`、`evidence`、`status=done`；明确未完成用 `pending_human` 并写原因（此时 finalize 不会静默给 ok）。自动播种项不会因未手工回填而单独把已编译、契约完整的交付降级；它只作为审阅索引，不是编译成功的替代证据。
 3. `python3 /skills/weekly-skill/scripts/latex.py scaffold` — Markdown/文本/PDF 文本 → 可编译 `src/main.tex` 骨架（已有可编译根文件则跳过、不覆盖；只有章节片段时生成根文件并 `\input` 组装）；加载提供的 `.sty`/`.cls`、保留原生 `.bib` 和 `.bst` 样式，长表格用 `tabularx`，中文加载 `xeCJK`，不虚构 `Untitled`/`Author`；保留公式、cite/ref/资源命令（含带下划线键），并支持 Markdown 标题、列表、代码块、表格、链接/图片和 `[@key]` 引用。
 4. `python3 /skills/weekly-skill/scripts/latex.py lint` — 无编译器静态检查：递归 `\input/\include` 全工程；先剔除注释与 verbatim，再查花括号/数学定界符/环境配对、重复 label、未定义 ref/cite（支持 `\eqref/\pageref/\cref` 与常见 cite 变体、多键）。
-5. `python3 /skills/weekly-skill/scripts/latex.py build` — 隔离目录真实编译（`-file-line-error -recorder -no-shell-escape`），日志转根因 file:line + 宏包/引擎富解释 + 级联假设（`cascade_hypothesis`，待验证）。编译后从 `.log`/`.fls` 抽取**文档类/宏包版本、字体文件、TeX Live 版本**写入 `build.json.environment` 与 `BUILD.md`；记录完整源码树 SHA-256 清单，并检查最终 pass 的未解析引用、rerun、Overfull box。
-6. **修复闭环**：先尝试 `repair`（只做缺宏包/引擎错配的安全修复）；仍失败则针对一个根因做最小修改 → 重跑 `build` → `verify` 用前后错误变化（消失/保留/新增）检验上一轮级联假设；需要时 `ampersands` 区分 `&` 是文本/表格/数学对齐；破坏内容则 `rollback` 恢复上一快照。
-7. `python3 /skills/weekly-skill/scripts/latex.py check` — 模板必填项 + **重新 lint 当前源码** + 最终编译警告 + 题目台账提示，写 `verification.json`；只有实际构建/源码/契约问题进入 fail_count，自动台账项进入 `warnings`。
-8. `python3 /skills/weekly-skill/scripts/latex.py finalize` — 交付 `src/` + `BUILD.md` + `build.json` + `logs/` + `changes.diff` + `change_log.json` + `verification.json` + `requirements.json` + `result.json`：按契约回填字段、判定必填字段是否非空、fact guard、evidence/sources 映射、契约与产物路径校验。若编译后又改源码，撤销旧 PDF 并降级 partial，必须重新 build。
+5. `python3 /skills/weekly-skill/scripts/latex.py build` — 隔离目录真实编译（`-file-line-error -recorder -no-shell-escape`），日志转根因 file:line + 宏包/引擎富解释 + 级联假设（`cascade_hypothesis`，待验证）。编译后从 `.log`/`.fls` 抽取**文档类/宏包版本、字体文件、TeX Live 版本**写入 `build.json.environment` 与 `BUILD.md`；记录完整源码树 SHA-256 清单，并检查最终 pass 的未解析引用、rerun、Overfull box。biblatex 的文献后端按 `backend=` 选项选择（`backend=bibtex`→bibtex；未声明/biber→biber），不默认假设 Biber；同源码树连续构建的 PDF 哈希一致时记录 `byte_identical=true`（否则 false/未验证），作为字节可复现的弱证据而非证明。
+6. **修复闭环**：先尝试 `repair`（只做缺宏包/引擎错配的安全修复）；仍失败则针对一个根因做最小修改 → 重跑 `build` → `verify` 用前后错误变化（消失/保留/新增）检验上一轮级联假设；需要时 `ampersands` 区分 `&` 是文本/表格/数学对齐；破坏内容则 `rollback` 恢复上一快照。**同一个根因最多 3 轮手工修复**：3 轮无进展时停止修改，把诊断、已试策略与所需证据写入 `pending_human`/`uncertainty`，如实交付 partial。**顽固级联（2 轮后仍在）**：在一次性副本里做二分隔离（用 `\iffalse` 折叠一半正文定位区域 → 最小复现示例 MRE → 逐个剔除宏包测试交互），隔离性修改绝不进入交付源码；删除内容不是最终修复。
+7. `python3 /skills/weekly-skill/scripts/latex.py cites` — 句级引用审计：输出每个 `\cite` 键的所在句子上下文与 `.bib`/`.bibitem` 命中情况（work/citations.json）。**键存在 ≠ 引用支持该句**：逐条核对每句论断与该条目标题/摘要一致，不支持的移除引用或改写句子并记入 changes；无法判断标 `needs_human_check`。禁止新增材料外引用。
+8. `python3 /skills/weekly-skill/scripts/latex.py check` — 模板必填项 + **重新 lint 当前源码** + 最终编译警告 + 题目台账提示 + PDF 页面渲染预览（pdftoppm，≤8 页 PNG，写 `preview.json`），写 `verification.json`；只有实际构建/源码/契约问题进入 fail_count，自动台账项与「已渲染未目检」进入 `warnings`。
+9. `python3 /skills/weekly-skill/scripts/latex.py finalize` — 交付 `src/` + `preview/*.png` + `BUILD.md` + `build.json` + `logs/` + `changes.diff` + `change_log.json` + `verification.json` + `requirements.json` + `result.json`：按契约回填字段、判定必填字段是否非空、fact guard（含 `.cls/.sty/.bst` 模板改动告警，要求人工确认理由）、evidence/sources 映射、契约与产物路径校验、`visual_check`/`citation_audit` 落盘。若编译后又改源码，撤销旧 PDF 并降级 partial，必须重新 build。
 
 ## Validation
 
@@ -60,10 +58,14 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 10. **源码/PDF 新鲜度**：build 保存全源码树 SHA-256；每轮新 build 先撤销上一轮输出 PDF，失败/无引擎时也不留旧预览；finalize 重算，编译后任何源码变化都撤销旧 PDF 并降级。
 11. **契约必填字段非空**：`finalize` 对 `output_contract` 必填字段检查非空；支持常见别名（`pdf/pdf_path`、`compile_status/build_status`、`root_causes/compile_errors`、`source_files/changed_files`、`template_compliance`、`reproducibility` 等）；`compiled_pdf` 及其别名还要路径真实存在；空字段写入 `missing_information` 并降级 `partial`；保留 Agent 已填的非空自定义字段，支持 `run_status`；`bibliography_fixes` 只回填文献相关改动，不混入其他源码编辑。
 12. **contract_validation 与证据**：写盘后重读 `result.json`，逐字段校验并检查 fixed_source/artifacts 所有声明路径真实存在；`evidence[]` 指向真实 `changes.diff`、`src/*`、`build.json`、`verification.json`，`sources[]` 保留输入文件路径与 SHA-256；`status` 枚举保持 `ok`/`partial`/`failed`。
+13. **句级引用审计（cites）**：每个 `\cite` 键输出所在句子上下文并核对 `.bib`/`.bibitem` 命中；键解析 ≠ 引用支持该句，逐句人工核对后回填 `citations.json`，结果随 `result.citation_audit` 交付。
+14. **PDF 页面预览与目检（preview）**：编译成功后用 `pdftoppm` 渲染 ≤8 页 PNG 进 `work/preview` 并随输出交付；`visual_check.inspected` 未目检时保持 false（warn，不冒充核对），目检发现（公式/表格/引用/版式与模板要求不符）写入 findings 并修复后重 build。
+15. **模板文件改动告警**：`.cls/.sty/.bst` 被改动时记录到 `fact_guard.template_files_edited`，并写入 `pending_human` 要求人工确认理由；不允许为压编译错误而删改官方模板内容。
+16. **biblatex 后端与字节一致性**：文献链按 `backend=` 选项选择 bibtex/biber（缺 biber 时以 bibtex 尝试并记录说明）；同源码树连续构建 PDF 哈希一致 → `byte_identical=true`，不一致 → false，无对照 → null，绝不把 null 宣称为已证明可复现。
 
 **status 判定（由字段值算出，不由乐观决定）**：
 
-- `ok`：编译成功且已收敛 + 当前源码 lint/模板通过 + 无未确认事实变化 + 契约与产物路径全部有效；自动台账 `noted` 不阻止 ok。
+- `ok`：编译成功且已收敛 + 当前源码 lint/模板通过 + 无未确认事实变化 + 契约与产物路径全部有效；自动台账 `noted` 与「已渲染未目检」不阻止 ok（目检是复核增强，不是编译成功的替代）。
 - `partial`：编译 unverified、当前源码有校验 fail、Agent 明确 `pending_human`、事实变化待确认、编译后源码又变化，或契约必填字段为空（记入 `missing_information`）。
 - `failed`：任一实际编译步骤失败、未生成有效 PDF 或无源码；即使同时有 lint/字段缺失也保持 failed，不降成 partial。
 
@@ -78,7 +80,10 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 | `fontspec`/`xeCJK`/`ctex` 配 pdflatex | 判定 `engine_mismatch`，换 XeLaTeX/LuaLaTeX；与 `% !TEX program` 不一致时如实报告。 |
 | `&` 相关报错 | `ampersands` 逐字符分类 `literal_escaped`/`table_separator`/`math_alignment`/`literal_text`，禁止全局替换/删除所有 `&`。 |
 | 子目录主文件 / 相对 `\input`/`.bib` | 在主文件所在目录运行引擎，并设相对 `TEXINPUTS`/`BIBINPUTS`/`BSTINPUTS`。 |
-| `.bib` 引用未收敛 | 先运行 TeX，再按生成的 `.bcf` 使用 Biber，或按 `.aux` 的文献请求使用 BibTeX。根据引用与 rerun 警告最多运行五轮 TeX。缺指定后端时报告原名，最终仍有未解析引用或 rerun 请求时 check 失败。 |
+| `.bib` 引用未收敛 | 在主文件与所有子 `.tex` 中检测 bibliography/biblatex；文献后端按 `backend=` 选项选择（bibtex/biber），链 `engine→bib→engine→engine→engine`；最终 pass 仍 undefined 或 rerun 则 check 失败。 |
+| 顽固级联 / 2 轮后仍在 | 一次性副本二分隔离：`\iffalse` 折叠一半定位区域 → MRE → 逐个剔除宏包；隔离修改不进交付；同一根因 3 轮无进展即停止，写 `pending_human` + 已试策略与所需证据。 |
+| `.cls/.sty/.bst` 被改动 | 记录 `template_files_edited` + `pending_human` 要求人工确认理由；禁止为压编译错误删改模板。 |
+| 引用键存在但引用与句子不符 | `cites` 输出键+句子上下文逐条核对；不支持的移除/改写并记 changes，无法判断标 `needs_human_check`。 |
 | 旧 PDF 残留 / 编译后又改源码 | 每轮新 build 先撤销旧输出 PDF + 隔离目录 + 源码树 SHA-256；失败/无引擎不保留旧预览，当前源码哈希不一致时删除旧 PDF、降级 partial，重新 build 后才交付。 |
 | 编辑改了事实（数字/单位/上下标/引用键/公式编号） | fact guard 记录并置 pending_human，不静默放行； scaffold 的新文件与原稿/.bib 对照，避免把合法新增误判为事实突变。 |
 | 契约必填字段为空（无 PDF / 未知字段未回填） | 写 `missing_information`（字段+原因）+ `status=partial`，空字段不静默丢弃。 |
@@ -88,13 +93,13 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 
 - **900 秒** / **64 次模型请求** / **单次 16384 token**（含 reasoning）。
 - 资源上限：≤50 个 UTF-8 文件、单文件 ≤500KB、总 ≤2MB、无符号链接；脚本纯 Python 标准库，编译依赖运行时提供的 TeX 发行版。
-- 节省请求：优先 `run`；需要手工修复时 `prep→scaffold→lint→build→(repair/修正)→check→finalize`，每轮只修一个根因，避免空转。
+- 节省请求：优先 `run`；需要手工修复时 `prep→scaffold→lint→build→(repair/修正)→cites→check→finalize`，每轮只修一个根因，同一根因 3 轮无进展即停止并写所需证据，避免空转。
 
 ## 运行契约（Harbor）
 
 - 输入 `/input`：稿件（`.md/.txt/.docx/.pdf`）、模板（`.cls/.sty`）、文献库（`.bib`）或已存在的 `.tex` 工程（含子文件/图片）、`case.json`、`task.md`。`task.md`/`case.json` 仅作任务元数据读取，不混入稿件。
 - 工作 `/app/work`：`src/`（可编辑源码树，保留相对结构）、`orig/`（输入快照，永不改）、`build/`（每轮隔离构建目录）、`snapshots/`（可回滚快照）、`builds/`（每轮构建记录）、`project.json`、`tasks.json`、`lint.json`、`build.json`、`verification.json`。
-- 输出 `/app/output`：`src/`（可编辑源码树）、`BUILD.md`、`build.json`、`verification.json`、`requirements.json`、`logs/build.log`、`logs/main.log`、`changes.diff`、`change_log.json`、`result.json`（按 `case.json` 的 `output_contract` 回填实际值 + `case_id` 原类型 + `evidence`/`sources` + `missing_information` + `contract_validation`）；编译成功且源码未再变化时附真实 PDF。
+- 输出 `/app/output`：`src/`（可编辑源码树）、`BUILD.md`、`build.json`、`verification.json`、`requirements.json`、`logs/build.log`、`logs/main.log`、`changes.diff`、`change_log.json`、`preview/*.png`（渲染页预览）、`result.json`（按 `case.json` 的 `output_contract` 回填实际值 + `case_id` 原类型 + `evidence`/`sources` + `missing_information` + `contract_validation` + `visual_check` + `citation_audit`）；编译成功且源码未再变化时附真实 PDF。
 
 ## 构建成功与内容保持
 
@@ -104,7 +109,7 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 
 ## 文件清单
 
-- `scripts/latex.py` 单脚本多子命令（prep/scaffold/lint/build/ampersands/verify/rollback/check/selftest/finalize/run/repair/doctor）
+- `scripts/latex.py` 单脚本多子命令（prep/scaffold/lint/build/ampersands/cites/preview/verify/rollback/check/selftest/finalize/run/repair/doctor）
 - `scripts/_common.py` 路径、17 字段骨架、输入发现、quote 归一化、`find_tool` 仅按 PATH 探测
 - `resources/error_rules.json` 编译日志根因分类（class/pattern/hint）
 - `resources/packages.json` 命令/环境→宏包映射、宏包冲突与加载顺序

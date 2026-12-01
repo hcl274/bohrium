@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v2）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.7.0）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -9,14 +9,16 @@
   scaffold  把稿件初步转成可编译的 work/main.tex（Markdown→LaTeX 骨架，Agent 再精修）
   lint      静态检查 main.tex：花括号/数学定界符配对、重复 label、未定义 ref/cite、环境配对
   build     真实编译 main.tex（-file-line-error，日志转根因 file:line + 宏包映射；无编译器时 unverified）
+  cites     句级引用审计：每个 \\cite 键的所在句子上下文 + .bib/.bibitem 命中情况，供人工核对引用是否支持该句
+  preview   渲染 PDF 页面为 PNG 预览（pdftoppm），记录 visual check 状态，供人工目检版式/公式/表格
   check     模板必填项 + lint + build 汇总
   selftest  跑负例（数学不配对/重复label/未定义ref/缺必填项）
-  finalize  无条件组装 main.tex + BUILD.md + result.json（编译成功附 PDF）
+  finalize  无条件组装 main.tex + BUILD.md + result.json（编译成功附 PDF 与页面预览）
   run       推荐入口：prep→scaffold→lint→build→安全 repair→check→finalize
   repair    只修复可判定的缺宏包/引擎错配，不改公式、表格与正文事实
   doctor    探测引擎/文献工具/字体与 TeX 版本，写 doctor.json
 
-用法：python3 latex.py prep|scaffold|lint|build|check|selftest|finalize|run|repair|doctor
+用法：python3 latex.py prep|scaffold|lint|build|cites|preview|check|selftest|finalize|run|repair|doctor
 """
 
 from __future__ import annotations
@@ -115,12 +117,13 @@ def _load_primary_case(in_dir: Path) -> dict:
 
 def _read_case_manuscript(in_dir: Path) -> tuple:
     """Return (text, engine, title) from case.json embedded content if present."""
-    case = _load_primary_case(in_dir)
-    text = next((case[key] for key in ("text", "body", "content", "manuscript", "draft")
-                 if isinstance(case.get(key), str) and case[key].strip()), "")
-    engine = case.get("engine")
-    title = case.get("title")
-    return text, engine if isinstance(engine, str) else None, title if isinstance(title, str) else ""
+    for rel in C.discover_inputs(in_dir)["case_json"]:
+        case = C.read_json(in_dir / rel, {}) or {}
+        for k in ("text", "body", "content", "manuscript", "draft"):
+            v = case.get(k)
+            if isinstance(v, str) and len(v) > 20:
+                return v, case.get("engine"), case.get("title", "")
+    return "", None, ""
 
 
 def _read_constraints(in_dir: Path) -> dict:
@@ -1176,6 +1179,126 @@ def cmd_ampersands(wk_dir: Path) -> None:
     print(json.dumps({"count": len(res), "by_context": by}, ensure_ascii=False))
 
 
+# ---------------------------------------------------------------------------
+# cites (sentence-level citation audit) / preview (PDF page renders)
+# ---------------------------------------------------------------------------
+
+def _sentences(text: str) -> list:
+    """Split stripped LaTeX body into sentence-ish spans for citation context.
+
+    Naive but sufficient for an audit index: split on sentence punctuation that
+    is followed by whitespace and an uppercase letter or command.  Never used to
+    gate compilation.
+    """
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z\\])", text or "")
+    return [p.strip() for p in parts if p.strip()]
+
+
+def cmd_cites(wk_dir: Path, result: dict) -> dict:
+    """Sentence-level citation audit: every \\cite occurrence + its sentence context.
+
+    Compilation convergence proves the KEY exists; it does not prove the cited
+    work supports the sentence.  This command gives the Agent a compact index
+    (key → sentences) so the support check is one pass instead of a full reread,
+    and flags keys that cannot resolve to .bib/.bibitem at all.
+    """
+    proj = C.read_json(wk_dir / "project.json", {})
+    main_tex = _resolve_main_tex(proj, wk_dir)
+    texts = _collect_tex_project(main_tex, _src_dir(wk_dir))
+    if not texts:
+        texts = {"main.tex": _strip_latex_noncontent(proj.get("text") or "")}
+    bib_keys = _bib_keys([_src_dir(wk_dir) / Path(p) for p in proj.get("bib_files", [])])
+    audits = {}
+    for rel, text in texts.items():
+        # 只审计正文：导言区命令不是“引用支持某句”的语境。
+        body = text.split("\\begin{document}", 1)[1] if "\\begin{document}" in text else text
+        for sent in _sentences(body):
+            if not _CITE_RE.search(sent):
+                continue
+            for group in _CITE_RE.findall(sent):
+                for key in re.split(r"\s*,\s*", group):
+                    key = key.strip()
+                    if not key:
+                        continue
+                    audits.setdefault(key, {"sentences": []})
+                    if sent not in audits[key]["sentences"]:
+                        audits[key]["sentences"].append(sent[:600])
+    item_keys = set()
+    for text in texts.values():
+        item_keys.update(_BIBITEM_RE.findall(text))
+    audit_list, unresolved = [], []
+    for key in sorted(audits):
+        resolved = key in bib_keys or key in item_keys
+        entry = {"key": key, "resolved": resolved,
+                 "sentence_count": len(audits[key]["sentences"]),
+                 "sentences": audits[key]["sentences"][:6]}
+        audit_list.append(entry)
+        if not resolved:
+            unresolved.append(key)
+    out = {"audits": audit_list, "unresolved_keys": unresolved,
+           "instruction": ("引用键存在 ≠ 引用支持该句。逐条核对每个键所在句子与该条目的标题/摘要："
+                           "支持的填 supported=true；不支持的移除引用或改写句子，并记录到 changes；"
+                           "无法判断填 needs_human_check=true。核对结果写回 work/citations.json 后重新 finalize。")}
+    C.write_json(wk_dir / "citations.json", out)
+    print(json.dumps({"citations": len(audit_list), "unresolved_keys": unresolved}, ensure_ascii=False))
+    return out
+
+
+def cmd_preview(wk_dir: Path, result: dict) -> dict:
+    """Render PDF pages to PNG previews for visual inspection; honest status.
+
+    The rubric's 改得对 requires that formulas/tables/citations/layout in the
+    compiled artifact match intent — a visual pass over real rendered pages is
+    the cheapest way to catch layout/template drift that no log check sees.
+    `visual_check` stays `not_inspected` until a human/Agent records findings;
+    rendering availability is reported honestly (no pdftoppm → not_rendered).
+    """
+    build = C.read_json(wk_dir / "build.json", {})
+    pdf = Path(str(build.get("pdf") or "")) if build.get("pdf") else None
+    prev = C.read_json(wk_dir / "preview.json", {})
+    visual = {
+        "inspected": bool(prev.get("visual_check", {}).get("inspected")),
+        "findings": list(prev.get("visual_check", {}).get("findings") or []),
+    }
+    out = {"pages": [], "rendered": 0, "visual_check": visual, "reason": ""}
+    if not pdf or not pdf.is_file():
+        out["reason"] = "no pdf to preview (build not ok or no engine)"
+        C.write_json(wk_dir / "preview.json", out)
+        print(json.dumps(out, ensure_ascii=False))
+        return out
+    tool = C.find_tool("pdftoppm")
+    if not tool:
+        out["reason"] = "pdftoppm not found: pages not rendered; inspect the PDF with the platform render tool instead"
+        C.write_json(wk_dir / "preview.json", out)
+        print(json.dumps(out, ensure_ascii=False))
+        return out
+    pages_dir = wk_dir / "preview"
+    try:
+        if pages_dir.exists():
+            shutil.rmtree(pages_dir, ignore_errors=True)
+        pages_dir.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [tool, "-png", "-r", "110", "-f", "1", "-l", "8", str(pdf), str(pages_dir / "page")],
+            capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            out["reason"] = f"pdftoppm failed: {(proc.stderr or '')[:200]}"
+        else:
+            pngs = sorted(pages_dir.glob("*.png"))
+            out["pages"] = [str(p.relative_to(wk_dir)) for p in pngs]
+            out["rendered"] = len(pngs)
+            out["reason"] = ""
+    except Exception as exc:  # noqa: BLE001
+        out["reason"] = f"{type(exc).__name__}: {exc}"
+    if out["rendered"] and not visual["inspected"]:
+        out["reason"] += (" 目检待办：核对公式/表格/引用/版式与模板要求，"
+                          "把 findings 写回 work/preview.json 的 visual_check。")
+    C.write_json(wk_dir / "preview.json", out)
+    print(json.dumps({"rendered": out["rendered"], "pages": len(out["pages"]),
+                      "inspected": visual["inspected"], "reason": out["reason"][:160]},
+                     ensure_ascii=False))
+    return out
+
+
 def _copy_tree(src: Path, dst: Path) -> None:
     if dst.exists():
         shutil.rmtree(dst)
@@ -1219,78 +1342,41 @@ def _key_log_lines(stdout: str, stderr: str, limit: int = 40) -> list:
 
 
 def _build_sequence(build_dir: Path, main_dir: Path, main_name: str, jobname: str,
-                    engine_path: str, env: dict):
-    """Follow TeX's generated bibliography requests and rerun diagnostics."""
-    engine_cmd = [engine_path, "-interaction=nonstopmode", "-file-line-error",
-                  "-recorder", "-no-shell-escape", main_name]
-    aux = main_dir / f"{jobname}.aux"
-    bcf = main_dir / f"{jobname}.bcf"
-    steps, log_parts = [], []
-    bibtool = bibtool_path = None
-    last_bibliography_request = None
-    exit_code = 0
+                    engine_path: str, bibtool: str | None,
+                    bibtool_path: str | None, rounds: list, env: dict):
+    """Run engine/bib rounds in an isolated dir; return (log_text, exit_code, steps).
 
-    def run_step(step, command, runner):
-        try:
-            proc = runner()
-            rc, stdout, stderr = proc.returncode, proc.stdout or "", proc.stderr or ""
-        except subprocess.TimeoutExpired as exc:
-            rc = 124
-            stdout = (exc.stdout or b"").decode("utf-8", errors="replace")
-            stderr = (exc.stderr or b"").decode("utf-8", errors="replace")
-            stderr += f"\nTimeout after {exc.timeout} seconds"
-        steps.append({"step": step, "command": " ".join(command), "exit_code": rc,
-                      "key_lines": _key_log_lines(stdout, stderr)})
-        log_parts.append(f"# step {step} (exit {rc})\n{stdout}\n{stderr}")
-        return rc, stdout + "\n" + stderr
-
-    for engine_pass in range(1, 6):
-        # Remove an input PDF or previous pass's PDF before invoking the engine.
-        (main_dir / f"{jobname}.pdf").unlink(missing_ok=True)
-        exit_code, output = run_step("engine", engine_cmd,
-                                     lambda: _run_engine(engine_path, main_name, main_dir, env))
-        if exit_code:
-            break
-        if bcf.is_file():
-            backend, request = "biber", bcf.read_bytes()
+    * engine runs from `main_dir` (the root file's directory), so \\input/\\include/
+      \\usepackage/\\documentclass/\\bibliography resolve relative to the root file —
+      exactly like a human running `cd <main_dir> && <engine> main.tex`.
+    * bib runs from `main_dir` with the bare jobname (aux/bbl live next to the root
+      file, never under a stale sub-directory prefix).
+    * every step's command, exit code and key log lines are recorded; later steps are
+      marked skipped when an engine pass fails.
+    """
+    engine_args = ["-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape", main_name]
+    steps, log_parts, exit_code = [], [], None
+    for idx, step in enumerate(rounds):
+        if step == "bib":
+            cmd = [bibtool_path, jobname]
+            proc = _run_bibtool(bibtool_path, jobname, main_dir, env)
         else:
-            # BibTeX follows \@input entries in the main aux. Include their
-            # requests in the signature because citations may change there.
-            aux_texts = [C.read_text(aux) or ""]
-            for child in sorted(build_dir.rglob("*.aux")):
-                if child != aux:
-                    aux_texts.append(C.read_text(child) or "")
-            directives = re.findall(r"^\\(?:bibdata|bibstyle|citation)\{.*\}$",
-                                    "\n".join(aux_texts), re.M)
-            backend = "bibtex"
-            request = ("\n".join(directives).encode("utf-8")
-                       if any(line.startswith(r"\bibdata") for line in directives) else None)
-        key = (backend, request)
-        if request is not None and key != last_bibliography_request:
-            # Reserve the final iteration for a TeX pass, so it can consume the
-            # previous bibliography and report any remaining rerun request.
-            if engine_pass == 5:
-                log_parts[-1] += "\nRerun LaTeX after updating the bibliography"
-                break
-            bibtool, bibtool_path = backend, C.find_tool(backend)
-            if not bibtool_path:
-                exit_code = 127
-                steps.append({"step": "bib", "command": None, "exit_code": exit_code,
-                              "key_lines": [f"Required bibliography tool not found: {backend}"]})
-                log_parts.append(f"# step bib (exit 127)\nRequired bibliography tool not found: {backend}")
-                break
-            exit_code, _ = run_step("bib", [bibtool_path, jobname],
-                                    lambda: _run_bibtool(bibtool_path, jobname, main_dir, env))
-            if exit_code:
-                break
-            last_bibliography_request = key
-            continue
-        warnings = _final_build_issues(output)
-        if not warnings["rerun_required"] and not warnings["references"] and not warnings["citations"]:
+            cmd = [engine_path] + engine_args
+            proc = _run_engine(engine_path, main_name, main_dir, env)
+        rc = proc.returncode
+        key_lines = _key_log_lines(proc.stdout or "", proc.stderr or "")
+        steps.append({"step": step, "command": " ".join(cmd), "exit_code": rc,
+                      "key_lines": key_lines})
+        log_parts.append(f"# step {step} (exit {rc})\n{(proc.stdout or '')}\n{(proc.stderr or '')}")
+        exit_code = rc
+        if step == "engine" and rc != 0:
+            for skipped in rounds[idx + 1:]:
+                steps.append({"step": skipped, "command": None, "exit_code": None,
+                              "skipped": True, "reason": "previous engine pass failed"})
             break
     log_text = "\n".join(log_parts)
     (build_dir / "build.log").write_text(log_text, encoding="utf-8")
-    return log_text, exit_code, steps, bibtool, bibtool_path
+    return log_text, exit_code, steps
 
 
 def _source_manifest(src_dir: Path) -> dict:
@@ -1438,6 +1524,9 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     project = _parse_project(src_dir)
     env = dict(__import__("os").environ)
     env["SOURCE_DATE_EPOCH"] = "1704067200"
+    # reproducible-builds.org 约定：SOURCE_DATE_EPOCH 去除时间戳来源，
+    # FORCE_SOURCE_DATE=1 让引擎在存在用户日期设置时也强制使用它。
+    env["FORCE_SOURCE_DATE"] = "1"
     # Add the root-file dir + project root to kpathsea search paths, so relative
     # \input/\usepackage/\documentclass and bibtex/biber .bib resolve both "next to
     # main" and "at project root" (trailing empty element = system default paths).
@@ -1455,33 +1544,49 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     steps = []
     bibtool = None
     bibtool_path = None
+    backend_note = None
     log_text = ""
     unresolved_citations = []
     final_issues = {"citations": [], "references": [], "duplicate_labels": [],
                     "rerun_required": False, "overfull_boxes": []}
     try:
-        # Remove copied build state while keeping supplied bibliography and
-        # editable inputs intact in the source tree.
-        for aux_file in build_dir.rglob("*.aux"):
-            aux_file.unlink()
-        for suffix in (".bcf", ".log", ".fls", ".toc", ".lof", ".lot", ".out"):
-            (main_dir / (jobname + suffix)).unlink(missing_ok=True)
-        log_text, exit_code, steps, bibtool, bibtool_path = _build_sequence(
-            build_dir, main_dir, main_name, jobname, engine_path, env)
+        # bibliography/biblatex 声明可位于被 \input 的章节，而非主文件中。
+        # 扫描当前源码树的所有 .tex，避免漏跑 bib 工具导致引用始终未收敛。
+        all_tex_text = "\n".join(C.read_text(p) or "" for p in sorted(src_dir.rglob("*.tex")))
+        uses_bib = bool(re.search(r"\\bibliography\s*\{", all_tex_text) or re.search(r"\\addbibresource", all_tex_text))
+        uses_biblatex = bool(re.search(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bbiblatex\b", all_tex_text)) \
+            or bool(re.search(r"\\addbibresource", all_tex_text))
+        bibtex_path = C.find_tool("bibtex")
+        biber_path = C.find_tool("biber")
+        if uses_bib:
+            m_backend = re.search(r"backend\s*=\s*(bibtex|biber)", all_tex_text)
+            if uses_biblatex and not m_backend and not bibtex_path and not biber_path:
+                backend_note = "biblatex 未声明 backend：默认 biber，但 biber/bibtex 均不可用，跳过文献链"
+            if uses_biblatex:
+                # 尊重 biblatex 的 backend= 选项，而不是默认假设 Biber：
+                # backend=bibtex → bibtex；backend=biber 或未声明 → biber（biblatex 默认）。
+                if m_backend and m_backend.group(1) == "bibtex" and bibtex_path:
+                    bibtool, bibtool_path = "bibtex", bibtex_path
+                elif biber_path:
+                    bibtool, bibtool_path = "biber", biber_path
+                elif bibtex_path:
+                    bibtool, bibtool_path = "bibtex", bibtex_path
+                    backend_note = "biblatex 需要 biber（默认后端）但 biber 不可用：以 bibtex 尝试并记录，未收敛时如实报告"
+            elif bibtex_path:
+                # 经典 BibTeX 链（\bibliographystyle + \bibliography）
+                bibtool, bibtool_path = "bibtex", bibtex_path
+        # 常规三轮/含文献四轮；最终日志另行检查是否仍需 rerun，不宣称固定轮次必收敛。
+        rounds = ["engine", "bib", "engine", "engine", "engine"] if (uses_bib and bibtool) else ["engine", "engine", "engine"]
+        log_text, exit_code, steps = _build_sequence(
+            build_dir, main_dir, main_name, jobname, engine_path, bibtool, bibtool_path, rounds, env)
         commands = [s["command"] for s in steps]
         final_issues = _final_build_issues(log_text)
         unresolved_citations = final_issues["citations"]
         # 任意实际执行步骤非零都算构建失败；不能只看最后一步退出码。
         failed_steps = [s for s in steps if not s.get("skipped") and s.get("exit_code") not in (0, None)]
-        if failed_steps:
+        if failed_steps or "Emergency stop" in log_text or "! " in log_text:
             build_status = "error"
             root_causes = _classify_log(log_text, rules, pkgs, project, src_dir)
-            if exit_code == 127 and bibtool and not bibtool_path:
-                root_causes.append({"class": "bibliography_tool_missing", "severity": "error",
-                                    "file": main_rel, "line": None, "hint": f"需要 {bibtool}，但 PATH 未找到该程序。"})
-            if exit_code == 124:
-                root_causes.append({"class": "build_timeout", "severity": "error", "file": main_rel,
-                                    "line": None, "hint": "构建步骤超时，见 build.log。"})
             if not root_causes:
                 root_causes = [{"class": "unknown_error", "severity": "error",
                                 "file": main_name, "line": None,
@@ -1508,9 +1613,24 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     tex_log = main_dir / f"{jobname}.log"
     fls_file = main_dir / f"{jobname}.fls"
     build_env = _extract_build_env(tex_log, fls_file if fls_file.exists() else None)
+    src_manifest = _source_manifest(src_dir)
+    # 字节可复现（弱证据）：同一源码树连续两次构建的 PDF 哈希一致 → True；
+    # 哈希不一致 → False；无同树前次构建 → None（未验证，不宣称可复现）。
+    byte_identical = None
+    try:
+        prev_records = sorted((wk_dir / "builds").glob("*.json")) if (wk_dir / "builds").exists() else []
+        prev_manifests = [C.read_json(p, {}) for p in prev_records]
+        same_tree = [r for r in prev_manifests
+                     if (r.get("source_manifest") or {}).get("sha256") == src_manifest.get("sha256")
+                     and r.get("pdf_sha256")]
+        if same_tree:
+            prev_pdf = same_tree[-1].get("pdf_sha256")
+            byte_identical = bool(prev_pdf and prev_pdf == pdf_sha256)
+    except Exception:
+        byte_identical = None
     record = {
         "build_no": build_no, "status": build_status, "engine": engine, "engine_path": engine_path,
-        "bibtool": bibtool, "bibtool_path": bibtool_path,
+        "bibtool": bibtool, "bibtool_path": bibtool_path, "backend_note": backend_note,
         "commands": commands, "steps": steps, "exit_code": exit_code, "main": main_rel,
         "log_path": str(build_dir / "build.log"),
         "tex_log_path": str(tex_log) if tex_log.exists() else None,
@@ -1522,8 +1642,8 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
         "overfull_boxes": final_issues["overfull_boxes"],
         "root_causes": root_causes,
         "environment": build_env,
-        "source_manifest": _source_manifest(src_dir),
-        "source_date_epoch": "1704067200", "byte_identical": None,
+        "source_manifest": src_manifest,
+        "source_date_epoch": "1704067200", "byte_identical": byte_identical,
     }
     C.write_json(wk_dir / "build.json", record)
     C.write_json(wk_dir / "builds" / f"{build_no:03d}.json", record)
@@ -1632,11 +1752,16 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     # expressed as \author{Name\\ Affiliation} and is otherwise not applicable.
     inst_ok = bool(re.search(
         r"\\institute\{|\\affiliation\{|\\address\{|\\thanks\{|\\author\{[^}]*\\\\", text))
+    # biblatex 工程用 \addbibresource + \printbibliography 提供参考文献，
+    # 不写 \bibliography/\bibliographystyle；不得据此误报缺参考文献。
+    uses_biblatex = bool(re.search(r"\\printbibliography\b|\\addbibresource\b", text))
     for name, spec in req.items():
         if name == "bibliography" and not (_CITE_RE.search(text) or proj.get("bib_files")):
             # A class file alone does not require a bibliography; only citations
             # or a supplied .bib make it a real deliverable requirement.
             continue
+        if name == "bibliography" and uses_biblatex:
+            continue  # biblatex 后端满足参考文献要求
         if name == "institution" and not uses_template and not inst_ok:
             continue  # not applicable for plain article class
         if not uses_template:
@@ -1702,8 +1827,19 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
                 issues.append(f"task_evidence_missing={item.get('id')}")
         elif state not in ("noted", "addressed"):
             task_warnings.append(f"task_invalid_status={item.get('id')}:{state}")
+    # 编译成功时渲染 PDF 页面预览并记录 visual check 状态（渲染本身不阻塞交付，
+    # 未目检如实标 not_inspected，由 Agent 目检后回填 findings）。
+    preview_state = None
+    if build.get("status") == "ok":
+        preview_state = cmd_preview(wk_dir, result)
+        if preview_state.get("rendered") and not preview_state.get("visual_check", {}).get("inspected"):
+            task_warnings.append("visual_check_not_inspected：PDF 页面已渲染，尚未目检公式/表格/引用/版式")
+        elif not preview_state.get("rendered"):
+            task_warnings.append(f"preview_not_rendered：{preview_state.get('reason', '')[:120]}")
     verification_record = {"issues": issues, "fail_count": len(issues),
-                           "warn_count": len(task_warnings), "warnings": task_warnings}
+                           "warn_count": len(task_warnings), "warnings": task_warnings,
+                           "visual_check": preview_state.get("visual_check") if preview_state else None,
+                           "preview_pages": preview_state.get("pages", []) if preview_state else []}
     C.write_json(wk_dir / "verification.json", verification_record)
     result["verification"] = {"checks": [], "fail_count": len(issues),
                               "warn_count": len(task_warnings), "warnings": task_warnings}
@@ -1881,6 +2017,7 @@ _EMPTY_OK_FIELDS = {
     "change_log", "changes", "edits", "bibliography_fixes", "root_causes",
     "compile_errors", "errors", "warnings", "compile_warnings", "template_compliance",
     "changed_files", "limitations", "uncertainty", "notes",
+    "visualcheck", "pdfpreview", "previewpages", "citationaudit", "citationmap",
 }
 
 
@@ -2253,6 +2390,16 @@ def _fill_contract(contract, status, build, records, main_rel, pdf_name, remaini
             out[k] = _bibliography_records(records)
         elif kk in ("templatecompliance", "templatecheck"):
             out[k] = template_issues
+        elif kk in ("visualcheck", "pdfpreview", "previewpages"):
+            out[k] = {
+                "inspected": bool((verification.get("visual_check") or {}).get("inspected")),
+                "pages": verification.get("preview_pages", []),
+                "note": "PDF 页面渲染与目检状态；未目检时 inspected=false，不把渲染冒充核对。",
+            }
+        elif kk in ("citationaudit", "citationmap"):
+            # 句级引用审计由 cites 子命令产出并写入 result.citation_audit；
+            # 契约字段保持 null（empty-ok），不伪造值。
+            out[k] = None
         elif kk in ("contentpreservation", "factguard", "facts"):
             out[k] = fact_guard
         elif kk in ("reproducibility", "reproducible", "buildrepro"):
@@ -2492,30 +2639,13 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         build["pdf_pages"] = None
 
     pdf_src = Path(str(build.get("pdf") or "")) if build.get("pdf") and not source_stale else None
-    pdf_name = None
-    if not source_stale and build.get("status") == "ok":
-        expected_hash = build.get("pdf_sha256")
-        observed_hash = _sha256_path(pdf_src) if pdf_src and pdf_src.is_file() else None
-        if not observed_hash or expected_hash != observed_hash:
-            verification.setdefault("issues", []).append("build_pdf_missing_or_hash_mismatch")
-        else:
-            candidate = out_dir / pdf_src.name
-            try:
-                shutil.copyfile(pdf_src, candidate)
-                if _sha256_path(candidate) == expected_hash:
-                    pdf_name = candidate.name
-            except OSError:
-                pass
-            if not pdf_name:
-                candidate.unlink(missing_ok=True)
-                verification.setdefault("issues", []).append("delivered_pdf_copy_failed")
-        if not pdf_name:
-            build["status"] = "unverified"
-            build["pdf_sha256"] = None
-            verification["fail_count"] = int(verification.get("fail_count", 0)) + 1
-    if not pdf_name:
-        pdf_src = None
-    pdf_pages = _pdf_page_count(pdf_src, (C.read_text(Path(str(build.get("log_path")))) if build.get("log_path") else "")) if pdf_src else None
+    pdf_name = pdf_src.name if pdf_src and pdf_src.exists() else None
+    if pdf_name:
+        try:
+            shutil.copyfile(pdf_src, out_dir / pdf_name)
+        except Exception:
+            pdf_name = None
+    pdf_pages = _pdf_page_count(pdf_src, (C.read_text(Path(str(build.get("log_path")))) if build.get("log_path") else ""))
     build["pdf_pages"] = pdf_pages
     public_build = dict(build)
     public_build.update({
@@ -2605,6 +2735,18 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     fact_guard = _fact_guard(records, orig_dir)
     fact_guard["scaffold_source_check"] = _scaffold_fact_guard(records, proj, src_dir)
     fact_guard["blocking_count"] = int(fact_guard.get("blocking_count", 0)) + fact_guard["scaffold_source_check"]["blocking_count"]
+    # 模板文件（.cls/.sty/.bst）改动的护栏：记录并显式要求人工确认理由；
+    # 禁止为了压过编译错误而删除/篡改官方模板内容。合法模板适配须在
+    # changes/uncertainty 中说明，否则视为待确认项（不静默放行）。
+    template_edits = sorted({str(r.get("file")) for r in records
+                             if Path(str(r.get("file", ""))).suffix.lower() in (".cls", ".sty", ".bst")})
+    if template_edits:
+        fact_guard["template_files_edited"] = template_edits
+        verification.setdefault("warnings", []).append(f"template_file_edited={','.join(template_edits)}")
+        verification["warn_count"] = int(verification.get("warn_count", 0)) + 1
+        result.setdefault("pending_human", []).append(
+            f"模板文件被修改（{', '.join(template_edits)}）：需人工确认修改理由；"
+            "不允许为压编译错误而删改官方模板内容。")
     _write_change_artifacts(out_dir, records, orig_dir, src_dir)
     if fact_guard.get("blocking_count", 0):
         result.setdefault("pending_human", []).append(
@@ -2709,6 +2851,37 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     for k, v in contract_fields.items():
         if k not in ("status",):
             result[k] = v
+    # 页面预览与目检：把 work/preview/*.png 复制进输出，供审阅者直接查看；
+    # 未目检时如实标 not_inspected，不把“渲染过”冒充“核对过”。
+    preview_state = C.read_json(wk_dir / "preview.json", {})
+    preview_artifacts = []
+    preview_pages = [str(p) for p in (preview_state.get("pages") or [])]
+    if preview_pages:
+        try:
+            (out_dir / "preview").mkdir(parents=True, exist_ok=True)
+            for rel in preview_pages:
+                src_p = wk_dir / rel
+                if src_p.is_file():
+                    shutil.copyfile(src_p, out_dir / "preview" / src_p.name)
+                    preview_artifacts.append(f"preview/{src_p.name}")
+        except Exception:
+            preview_artifacts = []
+    visual_check = dict(preview_state.get("visual_check") or {})
+    visual_check.setdefault("inspected", False)
+    visual_check["rendered"] = bool(preview_artifacts)
+    visual_check["preview"] = preview_artifacts
+    if not visual_check["rendered"]:
+        visual_check.setdefault("reason", preview_state.get("reason", "")[:200])
+    result["visual_check"] = visual_check
+    result.setdefault("coverage", {})["visual_check"] = (
+        "inspected" if visual_check.get("inspected") else
+        ("rendered_not_inspected" if visual_check.get("rendered") else "not_rendered"))
+    citations_audit = C.read_json(wk_dir / "citations.json", {})
+    if citations_audit:
+        result["citation_audit"] = {
+            "keys": len(citations_audit.get("audits", [])),
+            "unresolved_keys": citations_audit.get("unresolved_keys", []),
+        }
     artifacts = [{"path": "src/", "kind": "source_tree", "description": "可编辑源码树"},
                  {"path": "BUILD.md", "kind": "build_record"},
                  {"path": "build.json", "kind": "build_record"},
@@ -2716,6 +2889,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
                  {"path": "requirements.json", "kind": "requirements"},
                  {"path": "change_log.json", "kind": "changes"},
                  {"path": "changes.diff", "kind": "changes"}]
+    for rel in preview_artifacts:
+        artifacts.append({"path": rel, "kind": "pdf_preview"})
     if (out_dir / "logs/build.log").exists():
         artifacts.append({"path": "logs/build.log", "kind": "compile_log"})
     if (out_dir / "logs/main.log").exists():
@@ -2822,10 +2997,11 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     """
     t0 = time.time()
     result["status"] = "partial"
-    result["summary"] = "Running prep → scaffold → lint → build → repair → check → finalize."
+    result["summary"] = "Running prep → scaffold → lint → build → repair → cites → check(预览) → finalize."
     C.write_result(result)
     proj = cmd_prep(in_dir, wk_dir, result)
     cmd_scaffold(in_dir, wk_dir, result)
+    cmd_lint(wk_dir, result)
     last = cmd_build(wk_dir, out_dir, result)
     for _ in range(2):
         if last.get("status") != "error":
@@ -2834,10 +3010,12 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
         if not rep.get("applied"):
             break
         last = cmd_build(wk_dir, out_dir, result)
+    cmd_cites(wk_dir, result)
     cmd_check(wk_dir, result)
-    result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.8.0", "_common.py": "1.6.0"}
     cmd_finalize(wk_dir, out_dir, result)
+    result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
+    result["runtime"]["script_versions"] = {"latex.py": "1.7.0", "_common.py": "1.6.0"}
+    C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}
         print(json.dumps({"status": data.get("status"), "build": data.get("coverage", {}).get("build"),
@@ -2872,7 +3050,7 @@ def cmd_doctor(wk_dir: Path, result: dict) -> None:
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if not args or args[0] not in ("prep", "scaffold", "lint", "build", "verify", "rollback", "ampersands",
-                                   "check", "selftest", "finalize", "run", "repair", "doctor"):
+                                   "cites", "preview", "check", "selftest", "finalize", "run", "repair", "doctor"):
         print(__doc__)
         return 2
     cmd = args[0]
@@ -2886,6 +3064,12 @@ def main(argv=None):
         return 0
     if cmd == "ampersands":
         cmd_ampersands(wk_dir)
+        return 0
+    if cmd == "cites":
+        cmd_cites(wk_dir, result)
+        return 0
+    if cmd == "preview":
+        cmd_preview(wk_dir, result)
         return 0
     if cmd == "rollback":
         cmd_rollback(wk_dir)

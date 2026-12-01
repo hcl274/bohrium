@@ -107,12 +107,12 @@ def load_result() -> dict:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         if isinstance(data, dict):
-            # Ensure all 16 keys exist, but preserve values already written by
-            # earlier pipeline steps (artifacts, evidence, ...).
+            # Ensure the 17 contract keys exist, but preserve values already
+            # written by earlier pipeline steps (artifacts, evidence, ...) and
+            # any extra keys the case output_contract declares.
             skeleton = result_skeleton()
-            for key in _RESULT_FIELDS:
-                if key in data:
-                    skeleton[key] = data[key]
+            for key in data:
+                skeleton[key] = data[key]
             return skeleton
     except Exception:
         pass
@@ -125,8 +125,10 @@ def write_result(result: dict) -> Path:
     path = output_dir() / "result.json"
     skeleton = result_skeleton()
     if isinstance(result, dict):
-        for key in _RESULT_FIELDS:
-            if key in result:
+        # 17 contract keys + every extra key (e.g. output_contract-declared
+        # fields) the pipeline has set; never silently drop declared fields.
+        for key in result:
+            if key in _RESULT_FIELDS or not key.startswith("_"):
                 skeleton[key] = result[key]
     tmp = path.with_suffix(".json.tmp")
     try:
@@ -309,21 +311,21 @@ def find_output_contract(case: dict):
     return None
 
 
-def find_case_id(case: dict) -> str | int | float:
+def find_case_id(case: dict) -> str:
     """Best-effort case_id discovery from the input JSON."""
     if isinstance(case, dict):
         for key in ("case_id", "caseId", "id", "task_id", "taskId"):
             v = case.get(key)
-            if (isinstance(v, str) and v.strip()) or type(v) in (int, float):
-                return v
+            if isinstance(v, str) and v.strip():
+                return v.strip()
         for value in case.values():
             found = find_case_id(value)
-            if found != "unknown":
+            if found:
                 return found
     elif isinstance(case, list):
         for item in case:
             found = find_case_id(item)
-            if found != "unknown":
+            if found:
                 return found
     return "unknown"
 

@@ -40,7 +40,10 @@
           "quote": {"type": "string"},
           "source_numbers": {"type": "array", "items": {"type": "integer"}},
           "locator": {"type": "object"},
-          "verified": {"type": "boolean"}
+          "verified": {"type": "boolean", "description": "true 仅表示论断挂到带引用正文句且引句落在被引文献文本中；语义支撑需人工对照确认"},
+          "citation_linked": {"type": "boolean"},
+          "quote_status": {"type": "string", "enum": ["not_provided", "corpus_unavailable", "found_in_corpus", "found_in_cited_source", "wrong_source", "not_found", "source_text_unavailable"]},
+          "quote_locators": {"type": "array"}
         }
       }
     },

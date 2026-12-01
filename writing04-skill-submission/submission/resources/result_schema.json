@@ -3,73 +3,170 @@
   "title": "citation-management result.json contract (17 top-level fields)",
   "type": "object",
   "required": [
-    "case_id", "status", "summary", "artifacts", "primary_result",
-    "evidence", "sources", "coverage", "verification", "uncertainty",
-    "pending_human", "errors", "degradations", "changes", "runtime",
-    "output_contract", "missing_information"
+    "case_id",
+    "status",
+    "summary",
+    "artifacts",
+    "primary_result",
+    "evidence",
+    "sources",
+    "coverage",
+    "verification",
+    "uncertainty",
+    "pending_human",
+    "errors",
+    "degradations",
+    "changes",
+    "runtime",
+    "output_contract",
+    "missing_information"
   ],
   "properties": {
-    "case_id": {"type": "string"},
-    "status": {"type": "string", "enum": ["ok", "partial", "failed"]},
-    "summary": {"type": "string"},
+    "case_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "partial",
+        "failed"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
     "artifacts": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["path", "kind"],
+        "required": [
+          "path",
+          "kind"
+        ],
         "properties": {
-          "path": {"type": "string"},
-          "kind": {"type": "string"},
-          "description": {"type": "string"}
+          "path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
         }
       }
     },
     "primary_result": {
       "type": "object",
       "properties": {
-        "document": {"type": "object"},
+        "document": {
+          "type": "object"
+        },
         "citations": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["marker", "ref_id", "title", "position", "quote"]
+            "required": [
+              "marker",
+              "ref_id",
+              "title",
+              "position",
+              "quote"
+            ]
           }
         },
         "bibliography": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["number", "key", "title", "doi", "formatted"]
+            "required": [
+              "number",
+              "key",
+              "title",
+              "doi",
+              "formatted"
+            ]
           }
         },
-        "dedup_decisions": {"type": "array"},
-        "ledger": {"type": "array"},
+        "dedup_decisions": {
+          "type": "array"
+        },
+        "ledger": {
+          "type": "array"
+        },
         "citation_placement": {
           "type": "object",
           "properties": {
-            "format": {"type": "string"},
-            "placements": {"type": "array"},
-            "relocations": {"type": "array"},
-            "needs_review": {"type": "array"},
-            "summary": {"type": "object"}
+            "format": {
+              "type": "string"
+            },
+            "placements": {
+              "type": "array"
+            },
+            "relocations": {
+              "type": "array"
+            },
+            "needs_review": {
+              "type": "array"
+            },
+            "summary": {
+              "type": "object"
+            }
           }
         },
-        "coverage": {"type": "object"}
+        "coverage": {
+          "type": "object"
+        },
+        "author_year": {
+          "type": "array",
+          "description": "正文著者—出版年引用（prepare 提取）"
+        },
+        "claim_verification": {
+          "type": "object",
+          "description": "verify 子命令的论断—条目匹配与 DOI 核验结果"
+        }
       }
     },
     "evidence": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "claim", "quote", "source", "locator", "kind", "verified"],
+        "required": [
+          "id",
+          "claim",
+          "quote",
+          "source",
+          "locator",
+          "kind",
+          "verified"
+        ],
         "properties": {
-          "id": {"type": "string"},
-          "claim": {"type": "string"},
-          "quote": {"type": "string"},
-          "source": {"type": "string"},
-          "locator": {"type": "object"},
-          "kind": {"type": "string", "enum": ["direct", "derived"]},
-          "verified": {"type": "boolean"}
+          "id": {
+            "type": "string"
+          },
+          "claim": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "locator": {
+            "type": "object"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "derived"
+            ]
+          },
+          "verified": {
+            "type": "boolean"
+          }
         }
       }
     },
@@ -77,52 +174,121 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "file", "kind", "citations", "bibliography_entries"]
+        "required": [
+          "id",
+          "file",
+          "kind",
+          "citations",
+          "bibliography_entries"
+        ]
       }
     },
     "coverage": {
       "type": "object",
       "properties": {
-        "citations": {"type": "integer"},
-        "entries": {"type": "integer"},
-        "uncited": {"type": "integer"},
-        "duplicates": {"type": "integer"},
-        "fail_count": {"type": "integer"},
-        "warnings": {"type": "integer"}
+        "citations": {
+          "type": "integer"
+        },
+        "entries": {
+          "type": "integer"
+        },
+        "uncited": {
+          "type": "integer"
+        },
+        "duplicates": {
+          "type": "integer"
+        },
+        "fail_count": {
+          "type": "integer"
+        },
+        "warnings": {
+          "type": "integer"
+        }
       }
     },
     "verification": {
       "type": "object",
-      "required": ["checks", "fail_count", "warn_count"],
+      "required": [
+        "checks",
+        "fail_count",
+        "warn_count"
+      ],
       "properties": {
-        "checks": {"type": "array"},
-        "fail_count": {"type": "integer"},
-        "warn_count": {"type": "integer"}
+        "checks": {
+          "type": "array"
+        },
+        "fail_count": {
+          "type": "integer"
+        },
+        "warn_count": {
+          "type": "integer"
+        },
+        "author_year": {
+          "type": "object",
+          "description": "著者—出版年一致性统计 {found, matched, unmatched}"
+        },
+        "footnote_markers": {
+          "type": "integer",
+          "description": "脚注引用标记数"
+        },
+        "claim_verification": {
+          "type": "object",
+          "description": "论断—文献匹配核验统计"
+        }
       }
     },
-    "uncertainty": {"type": "array"},
-    "pending_human": {"type": "array"},
-    "errors": {"type": "array"},
-    "degradations": {"type": "array"},
-    "changes": {"type": "array"},
+    "uncertainty": {
+      "type": "array"
+    },
+    "pending_human": {
+      "type": "array"
+    },
+    "errors": {
+      "type": "array"
+    },
+    "degradations": {
+      "type": "array"
+    },
+    "changes": {
+      "type": "array"
+    },
     "runtime": {
       "type": "object",
-      "required": ["requests", "elapsed_seconds", "script_versions"],
+      "required": [
+        "requests",
+        "elapsed_seconds",
+        "script_versions"
+      ],
       "properties": {
-        "requests": {"type": "integer"},
-        "elapsed_seconds": {"type": "number"},
-        "script_versions": {"type": "object"}
+        "requests": {
+          "type": "integer"
+        },
+        "elapsed_seconds": {
+          "type": "number"
+        },
+        "script_versions": {
+          "type": "object"
+        }
       }
     },
-    "output_contract": {"type": "object"},
+    "output_contract": {
+      "type": "object"
+    },
     "missing_information": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["field", "reason"],
+        "required": [
+          "field",
+          "reason"
+        ],
         "properties": {
-          "field": {"type": "string"},
-          "reason": {"type": "string"}
+          "field": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
         }
       }
     }

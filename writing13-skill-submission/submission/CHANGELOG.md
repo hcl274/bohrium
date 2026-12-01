@@ -1,11 +1,15 @@
 # Changelog
 
-## 1.7.0
+## 1.7.0 — 2026-12-01
 
-- 依据 TeX 实际生成的 `.bcf`/`.aux` 选择文献后端，避免未加载草稿触发 BibTeX，或缺 Biber 时尝试错误后端。
-- 普通文档首次稳定即可结束。按日志重跑交叉引用和文献，最多五轮 TeX，保留每轮命令、退出码和诊断。
-- 每轮编译前移除隔离目录中的旧 PDF，以本轮实际生成的产物判断构建结果。
-- 单独读取案例中的引擎及标题元数据，并在最终结果写入脚本版本与耗时。
+- 新增 `cites`：句级引用审计。每个 `\cite` 键输出所在句子上下文与 `.bib`/`.bibitem` 命中情况（work/citations.json），结果随 `result.citation_audit` 交付；明确「键存在 ≠ 引用支持该句」，不支持时移除/改写并记录，无法判断标 `needs_human_check`。
+- 新增 `preview`：编译成功后用 `pdftoppm` 渲染 ≤8 页 PNG（work/preview/，随输出交付 `preview/*.png`）；`visual_check` 未目检时如实保持 `not_inspected`，目检发现写回 findings；`check`/`run` 自动调用。
+- biblatex 文献后端按 `backend=` 选项选择（`backend=bibtex`→bibtex；未声明/biber→biber），不再默认假设 Biber；缺 biber 时以 bibtex 尝试并在 `build.json.backend_note` 如实说明。
+- 字节可复现弱证据：同源码树连续构建的 PDF 哈希一致 → `byte_identical=true`，不一致 → false，无对照 → null；不把 null 宣称为已证明可复现。
+- 模板文件护栏：`.cls/.sty/.bst` 改动记录到 `fact_guard.template_files_edited` 并写入 `pending_human`，要求人工确认理由；禁止为压编译错误删改官方模板。
+- 顽固级联调试法写入 SKILL.md：一次性副本二分隔离（`\iffalse`→MRE→逐个剔除宏包），隔离修改不进交付；同一根因最多 3 轮手工修复，3 轮无进展停止并写 `pending_human` + 所需证据。
+- `run` 链改为 `prep→scaffold→lint→build→repair→cites→check(渲染预览)→finalize`；`runtime.script_versions.latex.py` 同步 1.7.0。
+- `_fill_contract` 新增 `visual_check`/`preview`/`citation_audit` 别名回填（empty-ok，不伪造值）。
 
 ## 1.6.0 — 2026-11-30
 
@@ -32,7 +36,3 @@
 ## 1.5.1 — 2026-11-29
 
 - 增加题目台账、全工程 lint、构建环境抽取、源码/PDF 新鲜度与模板必填项检查。
-
-## 1.8.0
-
-- 终稿交付前比对构建 PDF 与构建记录中的 SHA-256，并再次校验输出副本。PDF 丢失、替换或复制失败时降为未验证，保留可编辑源码和诊断。

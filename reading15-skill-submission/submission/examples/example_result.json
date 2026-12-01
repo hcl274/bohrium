@@ -1,8 +1,8 @@
 {
-  "_note": "示意输出（最小示例，仅说明接口与字段，非任何正式案例结果）",
+  "_note": "示意输出（最小截断示例，仅说明接口与字段，非任何正式案例结果；节点/边/查询数量为截断值，不满足 status=ok 的完整条件）。",
   "case_id": "demo",
   "status": "partial",
-  "summary": "知识图谱：3 节点，2 边，3 查询，结构校验 fail 0，覆盖率 6/6，缺必填字段 0 项。",
+  "summary": "知识图谱（截断示例）：1 节点，1 边，1 查询，结构校验 fail 0，覆盖率 6/6，缺必填字段 0 项。",
   "artifacts": [
     {"path": "outputs/graph.json", "kind": "output", "description": "节点/边/对齐/查询"},
     {"path": "outputs/annotations.jsonl", "kind": "output", "description": "一行一条节点/边/对齐证据"},
@@ -21,7 +21,7 @@
     "queries": [
       {"id": "q1", "question": "哪些方法使用了 projection-profile method", "results": ["n-0001"], "evidence": [{"quote": "uses the projection-profile method", "source_id": "paper-1", "paragraph_id": "para-0002"}]}
     ],
-    "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "3 节点 / 2 边 / 1 对齐 / 3 查询；结构校验 fail 0。"}
+    "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "1 节点 / 1 边 / 1 对齐 / 1 查询；结构校验 fail 0。（截断示例）"}
   },
   "evidence": [
     {"id": "n-0001", "claim": "节点 n-0001 (method)", "quote": "projection-profile method",
@@ -31,7 +31,7 @@
     {"id": "S1", "file": "primary-material.json", "kind": "jats_text", "doi": "paper-1",
      "title": null, "authors": [], "license": null, "paragraph_count": 10, "readable": true}
   ],
-  "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "3 节点 / 2 边 / 1 对齐 / 3 查询；结构校验 fail 0。"},
+  "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "1 节点 / 1 边 / 1 对齐 / 1 查询；结构校验 fail 0。（截断示例）"},
   "verification": {"checks": [
     {"id": "n-0001", "name": "node", "checked": 1, "passed": 1, "failed": 0, "problems": []},
     {"id": "e-0001", "name": "edge", "checked": 1, "passed": 1, "failed": 0, "problems": []}

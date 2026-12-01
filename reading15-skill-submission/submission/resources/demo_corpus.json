@@ -1,0 +1,39 @@
+{
+  "_note": "合成示例语料（仅用于 demo/selftest 自检，非任何正式案例材料）。demo 子命令将其拆为 corpus-manifest.json / primary-material.json / secondary-material.json / material.json / case.json。",
+  "corpus-manifest": {
+    "papers": [
+      {"doi": "10.0000/demo1", "title": "Demo paper one", "authors": ["A. Author"], "license": "CC-BY-4.0"},
+      {"doi": "10.0000/demo2", "title": "Demo paper two", "authors": ["B. Author"], "license": "CC-BY-4.0"}
+    ]
+  },
+  "primary-material": {
+    "source_id": "10.0000/demo1",
+    "title": "Demo paper one",
+    "paragraphs": [
+      {"paragraph_id": "d1-p1", "text": "Alpha uses the projection-profile method for task A."},
+      {"paragraph_id": "d1-p2", "text": "The projection-profile method outperforms the baseline method on metric F1."}
+    ]
+  },
+  "secondary-material": {
+    "source_id": "10.0000/demo2",
+    "title": "Demo paper two",
+    "paragraphs": [
+      {"paragraph_id": "d2-p1", "text": "Beta applies the projection-profile method to task B."},
+      {"paragraph_id": "d2-p2", "text": "The projection-profile method contradicts the baseline method on metric F1."}
+    ]
+  },
+  "material": {
+    "paragraphs": [
+      {"source_id": "10.0000/demo1", "paragraph_id": "d1-p1", "text": "Alpha uses the projection-profile method for task A."},
+      {"source_id": "10.0000/demo2", "paragraph_id": "d2-p1", "text": "Beta applies the projection-profile method to task B."}
+    ]
+  },
+  "case": {
+    "case_id": "demo-case",
+    "task": "demo",
+    "output_contract": {
+      "properties": {"graph": {"type": "object"}, "knowledge_graph": {"type": "object"}},
+      "required": ["graph", "knowledge_graph"]
+    }
+  }
+}

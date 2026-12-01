@@ -25,8 +25,16 @@
     {"path": "change_log.json", "kind": "changes"},
     {"path": "logs/build.log", "kind": "compile_log"},
     {"path": "logs/main.log", "kind": "tex_log"},
+    {"path": "preview/page-01.png", "kind": "pdf_preview"},
     {"path": "main.pdf", "kind": "pdf"}
   ],
+  "visual_check": {
+    "inspected": true,
+    "rendered": true,
+    "preview": ["preview/page-01.png"],
+    "findings": ["示例：公式编号与正文一致，三线表无溢出（示意，非正式案例结果）"]
+  },
+  "citation_audit": {"keys": 1, "unresolved_keys": []},
   "primary_result": {
     "document": {"main_tex": "main.tex", "bib_files": ["refs.bib"], "template": [], "constraints": {}},
     "build": {
@@ -59,7 +67,7 @@
     {"id": "S1", "kind": "latex_project", "tex": 1, "bib": 1, "template": 0, "manuscript": 0},
     {"id": "F01", "kind": "input_file", "role": "tex", "path": "main.tex", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
   ],
-  "coverage": {"build": "ok", "source": "delivered", "verification": "pass", "contract": "ok", "requirements": "noted"},
+  "coverage": {"build": "ok", "source": "delivered", "verification": "pass", "contract": "ok", "requirements": "noted", "visual_check": "inspected"},
   "verification": {"checks": [], "fail_count": 0, "warn_count": 0, "warnings": [], "issues": []},
   "uncertainty": [],
   "pending_human": [],

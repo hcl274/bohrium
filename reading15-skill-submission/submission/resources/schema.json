@@ -13,7 +13,7 @@
     }
   },
   "edge": {
-    "required_fields": ["id", "source", "target", "relation", "source_id", "paragraph_id", "quote"],
+    "required_fields": ["id", "source", "target", "relation", "direction", "source_id", "paragraph_id", "quote", "evidence_strength"],
     "fields": {
       "id": "string 唯一（e-0001 起）",
       "source": "node id（关系起点）",

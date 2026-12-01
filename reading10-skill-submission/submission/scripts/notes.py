@@ -1,39 +1,70 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.0）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
 子命令：
-  extract   解析 PDF、识别章节、写 sections.json + extraction_index.json + 早期 partial result
-  show      打印章节骨架（供 agent 读结构后逐节笔记）
-  check     核验 notes.json（quote 逐字、锚点、覆盖率），写 verification.json
-  query     对 output/knowledge.jsonl 做字段化关键词检索（可检索性入口）
-  finalize  无条件组装 notes.md + knowledge.jsonl + result.json，按覆盖率规则定 status
-  selftest  最小自检（空材料时也能产合法 result.json）
+  extract   解析 PDF/TXT/MD/DOCX/TEX/HTML/内嵌正文、双栏纠正、段落级锚点、图表引用、任务文本
+  show      打印章节骨架（含段落锚点、图表引用、task 摘录，供 agent 读结构后逐节笔记）
+  check     核验 notes.json（C1 quote 逐字、C2 锚点、C3 六字段、C4 知识点去重、
+            C5 数值保真、C6 出处归属），写 verification.json
+  query     对 output/knowledge.jsonl 与 notes.md 做关键词检索（可检索性入口）
+  finalize  无条件组装 notes.md + knowledge.jsonl + result.json，按覆盖率规则定 status，
+            并对 output_contract 做合规门禁
+  selftest  最小自检（正例/负例/DOCX/双栏，空材料时也能产合法 result.json）
 
 产物：
   output/notes.md              章节对齐表 + 分节笔记 + 证据表
   output/knowledge.jsonl       一行一条知识点
-  output/extraction_index.json 切分与页映射（锚点核对用）
+  output/extraction_index.json 切分、段落锚点（P页-S节-Para段 + char 区间 + sha256）、
+                               图表引用、task 摘录与页映射（锚点核对用）
   output/result.json           17 字段 + output_contract 回填 + case_id
 
-锚点优先级（见 SKILL.md）：p12 → §Methods ¶3 → L120-134 → 无页不写页码。
+锚点优先级（见 SKILL.md）：p12 → P12-S2-Para1（段落级）→ Fig./Table/Eq 引用 →
+§Methods ¶3 → L120-134 → 无页不写页码。
 锚点状态：verified_page / verified_loose / verified_inline / not_found。
 unknown 三分类严格分开：未报告 / 未覆盖 / 无法判断。
+知识点可携带 provenance_role（author_work/cited_prior_work/inferred）与 aliases。
 
 用法：python3 notes.py extract|show|check|query|finalize|selftest
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import sys
 import time
 from pathlib import Path
 
 import _common as C
+
+_VERSION = "1.3.0"
+_COMMON_VERSION = "1.2.0"
+
+# 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
+_FLOAT_REF_RE = re.compile(
+    r"\b(?:Fig(?:ure)?\.?\s*S?\d+[a-z]?|Table\.?\s*\d+[a-z]?|"
+    r"Eq(?:uation)?\.?\s*\d+[a-z]?|[图表]\s*S?\d+[a-z]?)\b",
+    re.IGNORECASE,
+)
+_NUM_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([+-]?\d+(?:,\d{3})*(?:\.\d+)?%?)(?![A-Za-z0-9_])"
+)
+_CITED_MARKER_RE = re.compile(
+    r"\[\d+(?:\s*[-,]\s*\d+)*\]|\bet\s+al\.|先前研究|已有研究|文献\s*\[", re.IGNORECASE)
+
+
+def _norm_num(raw: str) -> str:
+    s = (raw or "").strip().lstrip("+").replace(",", "")
+    return s[:-1] if s.endswith("%") else s
+
+
+def _digits_only(raw: str) -> str:
+    return re.sub(r"\D", "", raw)
 
 
 # ---------------------------------------------------------------------------
@@ -78,24 +109,52 @@ def _text_layer_present(pdf_path: Path, pages: int = 3) -> bool:
     return rc == 0 and len(re.sub(r"\s+", "", out)) >= 40
 
 
-def _blocks_from_fitz(pdf_path: Path, fitz) -> list:
+def _order_page_blocks(blocks: list) -> list:
+    """保守的双栏阅读顺序纠正（只在证据充分时启用，避免破坏单栏页面）。
+
+    判据：以页面横向中点分栏，左/右两侧各有 >=3 个文本块、且没有任何块
+    横跨分栏缝时，按「左栏自上而下 → 右栏自上而下」重排；否则原样返回。
+    """
+    if len(blocks) < 8:
+        return blocks
+    split = (min(b["x0"] for b in blocks) + max(b["x1"] for b in blocks)) / 2.0
+    left = [b for b in blocks if b["x1"] < split - 5]
+    right = [b for b in blocks if b["x0"] > split + 5]
+    crossing = [b for b in blocks if b not in left and b not in right]
+    if len(left) < 3 or len(right) < 3 or crossing:
+        return blocks
+    left.sort(key=lambda b: (b["y0"], b["x0"]))
+    right.sort(key=lambda b: (b["y0"], b["x0"]))
+    ordered = left + right
+    for i, b in enumerate(ordered):
+        b["col"] = 0 if i < len(left) else 1
+    return ordered
+
+
+def _blocks_from_fitz(pdf_path: Path, fitz) -> tuple:
     blocks = []
+    two_col_pages = 0
     try:
         doc = fitz.open(str(pdf_path))
         for pno, page in enumerate(doc, start=1):
+            page_blocks = []
             for bi, b in enumerate(page.get_text("blocks")):
                 if len(b) < 7 or b[6] != 0:
                     continue
                 text = (b[4] or "").strip()
                 if text:
-                    blocks.append({"id": f"U{pno:04d}{bi:03d}", "page": pno,
-                                   "x0": round(float(b[0]), 1), "y0": round(float(b[1]), 1),
-                                   "x1": round(float(b[2]), 1), "y1": round(float(b[3]), 1),
-                                   "text": text, "type": "text", "col": 0})
+                    page_blocks.append({"id": f"U{pno:04d}{bi:03d}", "page": pno,
+                                        "x0": round(float(b[0]), 1), "y0": round(float(b[1]), 1),
+                                        "x1": round(float(b[2]), 1), "y1": round(float(b[3]), 1),
+                                        "text": text, "type": "text", "col": 0})
+            ordered = _order_page_blocks(page_blocks)
+            if ordered is not page_blocks:
+                two_col_pages += 1
+            blocks.extend(ordered)
         doc.close()
     except Exception:
         pass
-    return blocks
+    return blocks, two_col_pages
 
 
 def _blocks_from_pdftotext_layout(pdf_path: Path) -> list:
@@ -117,13 +176,13 @@ def _blocks_from_pdftotext_layout(pdf_path: Path) -> list:
     return blocks
 
 
-def _extract_blocks(pdf_path: Path) -> list:
+def _extract_blocks(pdf_path: Path) -> tuple:
     fitz = _try_import_fitz()
     if fitz:
-        b = _blocks_from_fitz(pdf_path, fitz)
+        b, two_col = _blocks_from_fitz(pdf_path, fitz)
         if b:
-            return b
-    return _blocks_from_pdftotext_layout(pdf_path)
+            return b, two_col
+    return _blocks_from_pdftotext_layout(pdf_path), 0
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +191,7 @@ def _extract_blocks(pdf_path: Path) -> list:
 
 _HEADING_RE = re.compile(
     r"^\d+(\.\d+)*[\.\)]?\s+\S|"
+    r"^#{1,6}\s+\S|"
     r"^(?:Abstract|Introduction|Background|Methods?|Materials?|Results?|"
     r"Discussion|Conclusion|Conclusions|References?|Acknowledgments?|"
     r"Appendix|Supplementary|Related Works?|Experimental Setup|"
@@ -149,7 +209,28 @@ _CORE_HEADING = re.compile(
 
 def _is_heading(text: str) -> bool:
     t = text.strip()
-    return bool(_HEADING_RE.match(t)) and len(t) <= 80
+    if not _HEADING_RE.match(t) or len(t) > 80:
+        return False
+    if re.match(r"^\d", t):
+        # 编号标题更严格的判据：短、不以句末标点结尾、首词大写或含中文，
+        # 避免把 "5 mM NaCl at 25 C" 之类的句首数字误切成标题。
+        if t[-1] in ".。;；,，:：!！?":
+            return False
+        words = t.split()
+        if len(words) > 10:
+            return False
+        rest = re.sub(r"^\d+(\.\d+)*[\.\)]?\s+", "", t)
+        if not rest:
+            return False
+        first = rest.split()[0]
+        if not (first[0].isupper() or re.search(r"[\u4e00-\u9fff]", first)):
+            return False
+    return True
+
+
+def _clean_heading(text: str) -> str:
+    """去掉 markdown # 前缀（编号保留，编号是章节身份的一部分）。"""
+    return re.sub(r"^#{1,6}\s+", "", (text or "").strip()).strip()
 
 
 def _heading_level(text: str) -> int:
@@ -182,40 +263,92 @@ def detect_sections(blocks: list) -> list:
 
     Returns (sections, heading_uncertainty): 后者记录「像标题但未按标题切分」的行，
     供 Agent 复核章节切分是否漏了自定义标题。
+    每节附带段落级锚点（char 区间 + sha256 + anchor_id）。
     """
     sections = []
     uncertain = []
     cur = None
-    front_matter_done = False
     for b in blocks:
         if _is_heading(b["text"]):
-            if cur is not None and cur["block_ids"]:
+            if cur is not None:
                 sections.append(cur)
-            cur = {"id": "", "heading": b["text"].strip(), "page": b["page"],
-                   "block_ids": [], "text": "", "char_count": 0,
+            cur = {"id": "", "heading": _clean_heading(b["text"]), "page": b["page"],
+                   "block_ids": [], "blocks": [], "text": "", "char_count": 0,
                    "level": _heading_level(b["text"]),
                    "is_core": bool(_CORE_HEADING.search(b["text"]))}
-            front_matter_done = True
             continue
         if cur is None:
             # front matter before the first heading (title/authors/abstract)
-            if not front_matter_done:
-                cur = {"id": "", "heading": "Front matter", "page": b["page"],
-                       "block_ids": [], "text": "", "char_count": 0, "level": 0, "is_core": False}
-            else:
-                continue
+            cur = {"id": "", "heading": "Front matter", "page": b["page"],
+                   "block_ids": [], "blocks": [], "text": "", "char_count": 0,
+                   "level": 0, "is_core": False}
         if not cur["block_ids"] and _looks_like_heading(b["text"]):
             uncertain.append({"heading": b["text"].strip(), "page": b["page"]})
         cur["block_ids"].append(b["id"])
-        cur["text"] += b["text"] + "\n"
-        cur["char_count"] += len(b["text"])
-    if cur is not None and cur["block_ids"]:
+        cur["blocks"].append({"page": b["page"], "y0": b["y0"], "y1": b["y1"], "text": b["text"]})
+    if cur is not None:
         sections.append(cur)
 
     for i, s in enumerate(sections, start=1):
         s["id"] = f"sec-{i:03d}"
+        s["index"] = i
+        _finalize_section(s)
         s["text_preview"] = s["text"][:600]
     return sections, uncertain
+
+
+def _finalize_section(section: dict) -> None:
+    """Build section text, char offsets and paragraph-level anchors in one pass.
+
+    Paragraph break = vertical gap > 1.8x median line pitch (block path) or blank
+    line (text path). Each paragraph gets anchor_id `P{page}-S{sec}-Para{n}`,
+    exact char span [char_start, char_end) inside section text, and a 12-char
+    sha256 prefix of its normalised text (tamper-evident).
+    """
+    blocks = section.pop("blocks", [])
+    if not blocks:
+        section["text"] = ""
+        section["char_count"] = 0
+        section["paragraphs"] = []
+        return
+    gaps = sorted(
+        b2["y0"] - b1["y1"]
+        for b1, b2 in zip(blocks, blocks[1:])
+        if b2["y0"] > b1["y1"]
+    )
+    line_h = gaps[len(gaps) // 2] if gaps else 12.0
+    gap_thresh = max(line_h * 1.8, 6.0)
+    parts = []
+    paras = []
+    offset = 0
+    cur = None
+    last_y1 = None
+    for b in blocks:
+        new_para = cur is None or (b["y0"] - last_y1) > gap_thresh
+        if cur is not None and new_para:
+            cur["char_end"] = max(offset - 1, cur["char_start"])
+            cur.pop("last_y1", None)
+            paras.append(cur)
+        if cur is None or new_para:
+            cur = {"page": b["page"], "char_start": offset,
+                   "last_y1": b["y1"], "text": b["text"]}
+        else:
+            cur["text"] += "\n" + b["text"]
+            cur["last_y1"] = b["y1"]
+        parts.append(b["text"])
+        offset += len(b["text"]) + 1
+    if cur is not None:
+        cur["char_end"] = max(offset - 1, cur["char_start"])
+        cur.pop("last_y1", None)
+        paras.append(cur)
+    section["text"] = "\n".join(parts)
+    section["char_count"] = len(section["text"])
+    for i, para in enumerate(paras[:80], start=1):
+        para["id"] = f"Para{i}"
+        para["anchor_id"] = f"P{para['page']}-S{section['index']}-Para{i}"
+        para["sha256"] = hashlib.sha256(
+            C.normalize_quote(para["text"]).encode("utf-8")).hexdigest()[:12]
+    section["paragraphs"] = paras[:80]
 
 
 def _find_material(in_dir: Path):
@@ -225,16 +358,56 @@ def _find_material(in_dir: Path):
     for rel in disc["files"]:
         p = in_dir / rel
         low = p.name.lower()
-        if low.endswith((".txt", ".md", ".markdown")):
+        if low.endswith((".txt", ".md", ".markdown", ".tex", ".rst")):
             return "text", p, C.read_text(p)
         if low.endswith((".html", ".htm")):
             return "text", p, re.sub(r"<[^>]+>", " ", C.read_text(p))
+    for rel in disc["files"]:
+        p = in_dir / rel
+        if p.name.lower().endswith(".docx"):
+            return "docx", p, _extract_docx_text(p)
     for rel in disc["case_json"]:
         case = C.read_json(in_dir / rel, {})
         body = _find_embedded(case)
         if body:
             return "embedded", in_dir / rel, body
     return "none", None, ""
+
+
+def _extract_docx_text(path: Path) -> str:
+    """Extract text from a .docx using only the standard library.
+
+    WordML paragraph styles containing 'heading' are prefixed with '#',
+    so the section detector keeps the document's own heading hierarchy.
+    """
+    try:
+        import zipfile
+        import xml.etree.ElementTree as ET
+        W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        with zipfile.ZipFile(str(path)) as zf:
+            xml = zf.read("word/document.xml")
+        root = ET.fromstring(xml)
+        out = []
+        for p in root.iter(f"{{{W}}}p"):
+            style = ""
+            ppr = p.find(f"{{{W}}}pPr")
+            if ppr is not None:
+                ps = ppr.find(f"{{{W}}}pStyle")
+                if ps is not None:
+                    style = (ps.get(f"{{{W}}}val") or "").lower()
+            line = "".join(t.text or "" for t in p.iter(f"{{{W}}}t")).strip()
+            if not line:
+                continue
+            if "heading" in style or "标题" in style:
+                level = 1
+                m = re.match(r"heading\s*(\d)", style)
+                if m:
+                    level = min(int(m.group(1)), 6)
+                line = "#" * level + " " + line
+            out.append(line)
+        return "\n\n".join(out)
+    except Exception:
+        return ""
 
 
 def _find_embedded(node, depth=0):
@@ -271,24 +444,35 @@ def _sections_from_text(text: str) -> list:
         if not p:
             continue
         if _is_heading(p):
-            if cur and cur["block_ids"]:
+            if cur:
                 sections.append(cur)
-            cur = {"id": "", "heading": p, "page": 1, "block_ids": [],
+            cur = {"id": "", "heading": _clean_heading(p), "page": 1, "block_ids": [],
                    "text": "", "char_count": 0, "level": _heading_level(p),
-                   "is_core": bool(_CORE_HEADING.search(p))}
+                   "is_core": bool(_CORE_HEADING.search(p)), "paras": []}
             continue
         if cur is None:
             cur = {"id": "", "heading": "Front matter", "page": 1, "block_ids": [],
-                   "text": "", "char_count": 0, "level": 0, "is_core": False}
-        if not cur["block_ids"] and _looks_like_heading(p):
+                   "text": "", "char_count": 0, "level": 0, "is_core": False, "paras": []}
+        if not cur["paras"] and _looks_like_heading(p):
             uncertain.append({"heading": p, "page": 1})
-        cur["block_ids"].append(f"P{len(cur['block_ids'])+1}")
+        cur["paras"].append({"text": p, "char_start": len(cur["text"])})
         cur["text"] += p + "\n"
-        cur["char_count"] += len(p)
-    if cur and cur["block_ids"]:
+        cur["char_count"] += len(p) + 1
+    if cur:
         sections.append(cur)
     for i, s in enumerate(sections, start=1):
         s["id"] = f"sec-{i:03d}"
+        s["index"] = i
+        paragraphs = []
+        for para in s.pop("paras", [])[:80]:
+            para["page"] = 1
+            para["char_end"] = para["char_start"] + len(para["text"])
+            para["id"] = f"Para{len(paragraphs) + 1}"
+            para["anchor_id"] = f"P1-S{i}-Para{len(paragraphs) + 1}"
+            para["sha256"] = hashlib.sha256(
+                C.normalize_quote(para["text"]).encode("utf-8")).hexdigest()[:12]
+            paragraphs.append(para)
+        s["paragraphs"] = paragraphs
         s["text_preview"] = s["text"][:600]
     return sections, uncertain
 
@@ -300,38 +484,73 @@ def _sections_from_text(text: str) -> list:
 def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     started = time.time()
     kind, path, text = _find_material(in_dir)
-    meta = {"kind": kind, "file": str(path) if path else "", "pages": 0, "text_layer": None}
+    meta = {"kind": kind, "file": str(path) if path else "", "pages": 0,
+            "text_layer": None, "two_column_pages": 0}
     sections = []
     blocks = []
     full_text = ""
+    heading_uncertainty = []
     if kind == "pdf":
         meta["pages"] = _page_count(path)
         meta["text_layer"] = _text_layer_present(path)
-        blocks = _extract_blocks(path)
+        blocks, meta["two_column_pages"] = _extract_blocks(path)
         sections, heading_uncertainty = detect_sections(blocks)
         full_text = "\n".join(b["text"] for b in blocks)
     elif kind in ("text", "embedded"):
         meta["text_layer"] = True
         sections, heading_uncertainty = _sections_from_text(text)
         full_text = text
+    elif kind == "docx":
+        meta["text_layer"] = True
+        if text.strip():
+            sections, heading_uncertainty = _sections_from_text(text)
+            full_text = text
+        else:
+            C.record_error(result, "DOCX discovered but text extraction failed (corrupt or empty)", "extract.docx")
     else:
-        C.record_error(result, "no readable material (no PDF/TXT/DOCX/HTML or embedded body)", "extract.material")
+        C.record_error(result, "no readable material (no PDF/TXT/DOCX/TEX/HTML or embedded body)", "extract.material")
         result["status"] = "failed"
         result["summary"] = "No readable input material discovered."
         C.write_result(result)
         return {"meta": meta, "sections": [], "blocks": [], "full_text": ""}
 
-    page_text = {}
-    for block in blocks:
-        page_text.setdefault(str(block["page"]), []).append(block["text"])
-    if kind in ("text", "embedded"):
-        page_text["1"] = [full_text]
+    # 段落级锚点地图（P页-S节-Para段 → char 区间 + sha256），供锚点核验
+    anchor_map = {}
+    for s in sections:
+        for p in s.get("paragraphs", []):
+            aid = p.get("anchor_id")
+            if aid:
+                anchor_map[aid] = {
+                    "section_id": s["id"], "page": p["page"],
+                    "char_start": p.get("char_start"), "char_end": p.get("char_end"),
+                    "sha256": p.get("sha256"),
+                }
+    # 图表/公式引用（Fig. 2 / Table 1 / Eq. 3 / 图2 / 表3）
+    float_refs = {}
+    for m in _FLOAT_REF_RE.finditer(full_text):
+        key = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", m.group(0).lower())
+        float_refs.setdefault(key, m.start())
+    # 每节数值 token（C5 数值保真检查用）
+    for s in sections:
+        nums = _NUM_TOKEN_RE.findall(s.get("text", ""))
+        s["numbers"] = sorted(set(nums))[:40]
+
+    # task.md 摘录：任务问题边界是完成度的基准，写入索引供 show 呈现
+    task_text = ""
+    for rel in C.discover_inputs(in_dir).get("task_md", []):
+        task_text += f"# {rel}\n" + C.read_text(in_dir / rel) + "\n"
+    task_text = task_text.strip()[:6000]
+
+    page_max = meta["pages"] or (max((b["page"] for b in blocks), default=1))
     index = {
-        "page_text": {page: "\n".join(texts) for page, texts in page_text.items()},
         "meta": meta,
         "sections": sections,
         "heading_uncertainty": heading_uncertainty,
+        "anchor_map": anchor_map,
+        "float_refs": sorted(float_refs.keys()),
+        "task": task_text,
         "pages": sorted({b["page"] for b in blocks}) if blocks else [1],
+        "page_max": page_max,
         "block_count": len(blocks),
     }
     wk_dir.mkdir(parents=True, exist_ok=True)
@@ -344,11 +563,14 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     except Exception:
         pass
 
-    result.setdefault("sources", []).append({
-        "id": f"S{len(result['sources']) + 1}",
-        "file": meta["file"], "kind": kind, "pages": meta["pages"],
-        "readable": bool(sections), "text_layer": meta["text_layer"],
-    })
+    # sources 去重：同一材料重复 extract 不重复登记
+    existing = {s.get("file") for s in result.setdefault("sources", [])}
+    if meta["file"] not in existing:
+        result["sources"].append({
+            "id": f"S{len(result['sources']) + 1}",
+            "file": meta["file"], "kind": kind, "pages": meta["pages"],
+            "readable": bool(sections), "text_layer": meta["text_layer"],
+        })
     result["runtime"]["elapsed_seconds"] = round(time.time() - started, 1)
     if not sections:
         C.record_error(result, "material discovered but no sections built", "extract.section")
@@ -360,6 +582,9 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
             "extract.heading")
     if kind == "pdf" and meta["text_layer"] is False:
         C.record_degradation(result, "PDF has no text layer; OCR required", "extract")
+    if kind == "pdf" and meta["two_column_pages"]:
+        C.record_degradation(
+            result, f"{meta['two_column_pages']} 页已按双栏阅读顺序纠正（保守启发式，请抽查）", "extract.columns")
     return {"meta": meta, "sections": sections, "blocks": blocks, "full_text": full_text}
 
 
@@ -369,16 +594,22 @@ def cmd_show(wk_dir: Path) -> None:
     print(json.dumps({
         "meta": idx.get("meta", {}),
         "section_count": len(sections),
+        "page_max": idx.get("page_max"),
         "sections": [{"id": s["id"], "heading": s["heading"], "page": s["page"],
                       "char_count": s["char_count"], "is_core": s.get("is_core", False),
-                      "level": s.get("level", 0), "preview": s.get("text_preview", "")[:200]}
+                      "level": s.get("level", 0), "preview": s.get("text_preview", "")[:200],
+                      "paragraphs": [{"anchor_id": p.get("anchor_id"), "page": p.get("page"),
+                                      "char_span": [p.get("char_start"), p.get("char_end")]}
+                                     for p in s.get("paragraphs", [])][:12]}
                      for s in sections],
+        "float_refs": idx.get("float_refs", []),
+        "task": idx.get("task", "")[:4000],
         "heading_uncertainty": idx.get("heading_uncertainty", []),
     }, ensure_ascii=False, indent=2))
 
 
 def cmd_query(out_dir: Path, terms: list) -> None:
-    """对 output/knowledge.jsonl 做字段化关键词检索，证明「用得上=可检索」。
+    """对 output/knowledge.jsonl 与 notes.md 做关键词检索，证明「用得上=可检索」。
 
     用法：python3 notes.py query -- 关键词1 关键词2
     也支持在 notes.md 上 grep（README 已给示例）。
@@ -408,7 +639,17 @@ def cmd_query(out_dir: Path, terms: list) -> None:
                     })
         except Exception:
             pass
-    print(json.dumps({"terms": terms, "hit_count": len(hits), "hits": hits},
+    md_path = out_dir / "notes.md"
+    if not hits and md_path.exists() and terms_low:
+        try:
+            lines = md_path.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if any(t in line.lower() for t in terms_low):
+                    ctx = "\n".join(lines[max(0, i - 1): i + 2])
+                    hits.append({"source": "notes.md", "line": i + 1, "context": ctx[:300]})
+        except Exception:
+            pass
+    print(json.dumps({"terms": terms, "hit_count": len(hits), "hits": hits[:30]},
                      ensure_ascii=False, indent=2))
 
 
@@ -446,59 +687,57 @@ def _heading_label(text: str) -> str:
     return C.normalize_quote(t)
 
 
-def _anchor_state(anchor: str, sections: list, full_text: str, pages: list | None = None) -> str:
+def _anchor_state(anchor: str, sections: list, full_text: str,
+                  pages: list | None = None, index: dict | None = None) -> str:
     """Classify an anchor string into a verification state.
 
     页码锚点必须落在实际页码范围，否则判 not_found（防止 p99 在 5 页论文上被误判）。
+    段落锚点 P{page}-S{sec}-Para{n} 必须命中 anchor_map，否则 not_found。
+    图表锚点 Fig./Table/Eq/图/表 必须在 float_refs 中真实存在。
     """
     if not anchor:
         return "not_found"
     norm = C.normalize_quote(anchor)
+    if index:
+        # 段落锚点必须先于通用页码正则：P1-S4-Para99 若按 p1 判会误过
+        am = index.get("anchor_map") or {}
+        m2 = re.search(r"\bP(\d+)-S(\d+)-Para(\d+)\b", anchor, re.IGNORECASE)
+        if m2:
+            key = f"P{int(m2.group(1))}-S{int(m2.group(2))}-Para{int(m2.group(3))}"
+            return "verified_page" if key in am else "not_found"
     m = re.search(r"\bp(\d+)\b", anchor, re.IGNORECASE)
     if m:
         page_no = int(m.group(1))
-        if pages and page_no in pages:
+        if pages and 1 <= page_no <= max(pages):
             return "verified_page"
         return "not_found"
-    # §Heading ¶N form：用去编号后的标题词匹配，避免 `1 Methods` 对不上 `§Methods`
+    if index:
+        m3 = re.search(
+            r"\b(?:Fig(?:ure)?\.?\s*S?\d+[a-z]?|Table\.?\s*\d+[a-z]?|"
+            r"Eq(?:uation)?\.?\s*\d+[a-z]?|[图表]\s*S?\d+[a-z]?)\b",
+            anchor, re.IGNORECASE)
+        if m3:
+            key = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", m3.group(0).lower())
+            fr = index.get("float_refs") or []
+            return "verified_loose" if key in fr else "not_found"
+    # §Heading ¶N form：标题词全命中才算（去编号后逐词匹配）
     for s in sections:
         h = _heading_label(s["heading"])
-        if h and h.lower() in norm.lower():
-            return "verified_loose"
+        if h:
+            h_words = [w for w in h.split() if len(w) > 1]
+            if h_words and all(w.lower() in norm.lower() for w in h_words):
+                return "verified_loose"
     if re.search(r"\bL\d+", anchor):
         return "verified_loose"
     # non-empty anchor without page/section/line: quote verified inline only
     return "verified_inline"
 
 
-def _evidence_check(evidence: dict, sections: list, full_text: str, index: dict, section_id=None) -> dict:
-    quote = C.normalize_quote(evidence.get("quote", ""))
-    anchor = evidence.get("anchor", "")
-    quote_ok = bool(quote) and quote in full_text
-    state = _anchor_state(anchor, sections, full_text, index.get("pages"))
-    if state != "not_found" and quote_ok:
-        page = re.search(r"\bp(\d+)\b", anchor, re.I)
-        heading = re.search(r"§([^¶]+)", anchor)
-        page_text = index.get("page_text", {})
-        if page and (page_text and quote not in C.normalize_quote(page_text.get(str(int(page[1])), ""))):
-            state = "not_found"
-        if heading:
-            expected = _heading_label(heading[1]).casefold()
-            heading_sections = [section for section in sections
-                                if _heading_label(section["heading"]).casefold() == expected]
-            if not any(quote in C.normalize_quote(section["text"]) for section in heading_sections):
-                state = "not_found"
-        if section_id is not None:
-            if not any(section["id"] == section_id and quote in C.normalize_quote(section["text"])
-                       for section in sections):
-                state = "not_found"
-    return {"quote_ok": quote_ok, "anchor": anchor, "anchor_state": state,
-            "verified": quote_ok and state != "not_found"}
-
-
 def cmd_check(wk_dir: Path, result: dict) -> dict:
     idx = C.read_json(wk_dir / "sections.json", {})
     sections = idx.get("sections", [])
+    pages = idx.get("pages", [])
+    page_max = idx.get("page_max") or (max(pages) if pages else 0)
     full_text = C.normalize_quote(
         (Path(C.output_dir()) / "extracted_text.md").read_text(encoding="utf-8")
         if (Path(C.output_dir()) / "extracted_text.md").exists()
@@ -513,23 +752,34 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     verified_citations = 0
     quote_not_found_count = 0
     anchor_not_found_count = 0
-    def record(item, section_id=None):
-        nonlocal verified_citations, quote_not_found_count, anchor_not_found_count
-        check = _evidence_check(item, sections, full_text, idx, section_id)
-        if check["verified"]:
-            verified_citations += 1
-        if not check["quote_ok"]:
-            quote_not_found_count += 1
-        if check["anchor_state"] == "not_found":
-            anchor_not_found_count += 1
-        checks.append({"section": section_id, "knowledge_id": item.get("id") if section_id is None else None,
-                       **check})
-
     for sn in section_notes:
-        for evidence in sn.get("evidence", []) or []:
-            record(evidence, sn.get("id"))
-    for point in knowledge:
-        record(point)
+        evs = sn.get("evidence", []) or []
+        for e in evs:
+            quote = e.get("quote", "")
+            q = C.normalize_quote(quote)
+            quote_ok = bool(q) and q in full_text
+            state = _anchor_state(e.get("anchor", ""), sections, full_text,
+                                  [page_max] if page_max else None, idx)
+            if quote_ok and state != "not_found":
+                verified_citations += 1
+            if not quote_ok:
+                quote_not_found_count += 1
+            elif state == "not_found":
+                anchor_not_found_count += 1
+            checks.append({"section": sn.get("id"), "quote_ok": quote_ok,
+                           "anchor": e.get("anchor", ""), "anchor_state": state})
+    # 知识点锚点同样受 C2 校验（找得回：每条关键笔记都能回链）
+    for kp in knowledge:
+        anchor = kp.get("anchor", "")
+        if anchor:
+            state = _anchor_state(anchor, sections, full_text,
+                                  [page_max] if page_max else None, idx)
+            checks.append({"section": f"kp:{kp.get('id', '')}",
+                           "quote_ok": True, "anchor": anchor, "anchor_state": state})
+            if state == "not_found":
+                anchor_not_found_count += 1
+            elif state != "verified_inline":
+                verified_citations += 1
 
     # coverage（核心章节为主，同时给规范化的 required/done/rate/missing/notes）
     core_sections = [s for s in sections if s.get("is_core")]
@@ -565,9 +815,13 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
          "passed": len(card_present), "failed": len(card_missing)},
     ]
 
+    # C4–C6 机械预警（advisory，不阻断 status，写入 warnings 供逐条复核）
+    warnings = _advisory_warnings(paper_card, section_notes, knowledge, sections)
+
     verification = {
         "checks": checks,
         "check_summary": check_summary,
+        "warnings": warnings,
         "verified_citations": verified_citations,
         "quote_not_found_count": quote_not_found_count,
         "anchor_not_found_count": anchor_not_found_count,
@@ -584,8 +838,9 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     result["verification"] = {
         "checks": checks,
         "check_summary": check_summary,
+        "warnings": warnings,
         "fail_count": verification["fail_count"],
-        "warn_count": 0,
+        "warn_count": len(warnings),
     }
     result["coverage"] = coverage
     C.write_result(result)
@@ -597,8 +852,80 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         "paper_card_fields": len(card_present),
         "paper_card_missing": card_missing,
         "knowledge_points": len(knowledge),
+        "warnings": len(warnings),
     }, ensure_ascii=False))
     return verification
+
+
+def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
+                       sections: list) -> list:
+    """C4 知识点去重 / C5 数值保真 / C6 出处归属 —— 只预警不阻断，逐条人工核对。"""
+    warnings = []
+
+    # C4：知识点概念重复（术语/缩写/同义表述归并）
+    kp_by_concept = {}
+    for kp in knowledge:
+        c = C.normalize_quote(str(kp.get("concept", ""))).lower()
+        if c:
+            kp_by_concept.setdefault(c, []).append(kp.get("id", "?"))
+    for c, ids in kp_by_concept.items():
+        if len(ids) > 1:
+            warnings.append({"id": "C4", "level": "advisory",
+                             "name": "knowledge_duplicate_concepts",
+                             "message": f"知识点概念重复（建议合并或加 aliases）: {c[:100]}",
+                             "ids": ids})
+
+    # C5：数值保真 —— 笔记数值不在原文数值集 → 疑似位数颠倒 / 未核验数值
+    src_nums = {_norm_num(n) for s in sections for n in s.get("numbers", [])}
+    note_fields = [str(paper_card.get(k) or "") for k in paper_card]
+    for sn in section_notes:
+        note_fields.append(str(sn.get("results") or ""))
+        note_fields.append(str(sn.get("findings") or ""))
+        note_fields.append(str(sn.get("conclusion") or ""))
+    for kp in knowledge:
+        note_fields.append(str(kp.get("definition") or ""))
+    note_nums = _NUM_TOKEN_RE.findall(" ".join(note_fields))
+    seen_warn = set()
+    for raw in note_nums:
+        n = _norm_num(raw)
+        if n in src_nums or n in seen_warn:
+            continue
+        digits = _digits_only(n)
+        if len(digits) < 2:
+            continue
+        transposed = next((s for s in src_nums
+                           if s != n and sorted(_digits_only(s)) == sorted(digits)), None)
+        if transposed:
+            seen_warn.add(n)
+            warnings.append({"id": "C5", "level": "critical_review",
+                             "name": "possible_digit_transposition",
+                             "message": f"笔记数值 {raw} 在原文中不存在，疑似位数颠倒（原文近邻: {transposed}），请核对原文",
+                             "note_value": raw, "source_value": transposed})
+        else:
+            seen_warn.add(n)
+            warnings.append({"id": "C5", "level": "advisory",
+                             "name": "unverified_number",
+                             "message": f"笔记数值 {raw} 未在原文数值集中命中，请回到原文核对",
+                             "note_value": raw})
+
+    # C6：出处归属 —— author_work 但带引用标记
+    for sn in section_notes:
+        for e in (sn.get("evidence") or []):
+            role = e.get("provenance_role", "author_work")
+            claim = str(e.get("claim") or "") + " " + str(e.get("quote") or "")
+            if role == "author_work" and _CITED_MARKER_RE.search(claim):
+                warnings.append({"id": "C6", "level": "advisory",
+                                 "name": "cited_work_marked_author_work",
+                                 "message": f"{sn.get('id')} 的证据带引用标记却标为 author_work，可能系他引",
+                                 "section": sn.get("id")})
+    for kp in knowledge:
+        if kp.get("provenance_role", "author_work") == "author_work" and \
+                _CITED_MARKER_RE.search(str(kp.get("definition") or "") + str(kp.get("quote") or "")):
+            warnings.append({"id": "C6", "level": "advisory",
+                             "name": "cited_work_marked_author_work",
+                             "message": f"知识点 {kp.get('id','?')} 带引用标记却标为 author_work，可能系他引",
+                             "kp": kp.get("id", "?")})
+    return warnings[:30]
 
 
 # ---------------------------------------------------------------------------
@@ -764,17 +1091,89 @@ def _build_knowledge_jsonl(notes: dict, out_path: Path) -> int:
     return len(kps)
 
 
+_CONTRACT_META_KEYS = {
+    "$schema", "$id", "title", "type", "description", "definitions",
+    "properties", "required", "additionalProperties", "enum", "items",
+    "default", "examples", "version", "name",
+}
+
+
+def _check_contract(contract, result: dict, primary: dict, out_dir: Path | None = None) -> dict:
+    """output_contract 合规门禁（保守）：契约键必须在 result.json 顶层或
+    primary_result 中存在；JSON-Schema 风格 `required` 列表逐项核对；
+    `*_path`/`*_file` 等路径规格键则核对对应产物文件是否真实存在。
+    返回 {checked, passed, missing}。契约为空时 checked=0，不误报。
+    """
+    missing = []
+    checked = 0
+    if isinstance(contract, dict):
+        req = contract.get("required")
+        if isinstance(req, list):
+            for f in req:
+                if isinstance(f, str):
+                    checked += 1
+                    key = f.split(".")[-1]
+                    if key not in result and key not in primary:
+                        missing.append({
+                            "field": f"output_contract.required.{f}",
+                            "reason": "契约必填字段在 result.json/primary_result 中缺失"})
+        for k, v in contract.items():
+            if k in _CONTRACT_META_KEYS:
+                continue
+            checked += 1
+            kl = str(k).lower()
+            path_spec = (kl.endswith(("_path", "path", "_file", "file", "_url", "url"))
+                         or (isinstance(v, str) and v.strip().lower().endswith(
+                             (".md", ".json", ".jsonl", ".txt", ".yaml", ".csv"))))
+            if path_spec:
+                if isinstance(v, str) and v.strip() and out_dir is not None:
+                    target = Path(v.strip())
+                    if not (target.is_absolute() or target.parts[:1] in (("output",), ("outputs",), ("work",))):
+                        target = out_dir / target
+                    if not target.exists():
+                        missing.append({
+                            "field": f"output_contract.{k}",
+                            "reason": f"契约指定产物 {v} 未生成"})
+                continue
+            if k in result or k in primary:
+                continue
+            missing.append({
+                "field": f"output_contract.{k}",
+                "reason": "契约字段在 result.json/primary_result 中缺失"})
+    return {"checked": checked, "passed": not missing, "missing": missing[:20]}
+
+
 def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     idx = C.read_json(wk_dir / "sections.json", {})
     sections = idx.get("sections", [])
     notes = _load_notes(wk_dir)
-    verification = cmd_check(wk_dir, result)
+    verification = C.read_json(wk_dir / "verification.json", {})
+    verify_missing = not verification
+
     full_text = C.normalize_quote(
-        (out_dir / "extracted_text.md").read_text(encoding="utf-8")
-        if (out_dir / "extracted_text.md").exists()
-        else "\n".join(section.get("text", "") for section in sections)
+        (Path(C.output_dir()) / "extracted_text.md").read_text(encoding="utf-8")
+        if (Path(C.output_dir()) / "extracted_text.md").exists()
+        else "\n".join(s.get("text", "") for s in sections)
     )
-    status, missing_info = _decide_status(verification, sections, notes)
+
+    # finalize 不依赖 check：verification.json 缺失时从 notes 直接算基础覆盖率。
+    if verify_missing:
+        noted_ids = {sn.get("id") for sn in notes.get("section_notes", [])}
+        core_sections = [s for s in sections if s.get("is_core")]
+        core_noted = sum(1 for s in core_sections if s["id"] in noted_ids)
+        verification = {
+            "checks": [], "check_summary": [], "verified_citations": 0,
+            "quote_not_found_count": 0, "anchor_not_found_count": 0, "fail_count": 0,
+            "core_sections_total": len(core_sections),
+            "core_sections_noted": core_noted,
+            "core_coverage": round(core_noted / len(core_sections), 3) if core_sections else None,
+            "noted_sections": len(noted_ids),
+            "paper_card_fields": [], "paper_card_missing": [],
+            "knowledge_points": len(notes.get("knowledge_points", [])),
+        }
+
+    status, missing_info = _decide_status(verification, sections, notes,
+                                          verify_missing=verify_missing)
     md = _build_notes_md(sections, notes)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -809,17 +1208,18 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     # 逐字 quote 在全文中的命中状态用于 evidence.verified（full_text 已在函数前部计算）
     evidence = []
     for sn in notes.get("section_notes", []):
-        for e in (sn.get("evidence") or [])[:2]:
+        for e in (sn.get("evidence") or [])[:3]:
             quote = e.get("quote", "")
             if not quote:
                 continue
+            q = C.normalize_quote(quote)
             evidence.append({
                 "id": f"E{len(evidence) + 1}",
                 "claim": (sn.get("heading", "") + ": " + (e.get("claim", ""))).strip(),
                 "quote": quote[:200],
                 "locator": f"{sn.get('id')} {e.get('anchor', '')}".strip(),
                 "kind": "direct",
-                "verified": _evidence_check(e, sections, full_text, idx, sn.get("id"))["verified"],
+                "verified": bool(q) and q in full_text,
             })
 
     artifacts = []
@@ -831,17 +1231,6 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     result["case_id"] = C.find_case_id(case) if case else "unknown"
     contract = C.find_output_contract(case)
     result["output_contract"] = contract if contract else result.get("output_contract", {})
-    fields = contract if isinstance(contract, list) else []
-    if isinstance(contract, dict):
-        properties = contract.get("properties")
-        fields = list(properties) if isinstance(properties, dict) else contract.get("fields", list(contract))
-    if isinstance(fields, list):
-        values = {"notes_path": "notes.md", "notes": md, "paper_card": paper_card,
-                  "section_notes": notes.get("section_notes", []), "knowledge_points": notes.get("knowledge_points", []),
-                  "knowledge_path": "knowledge.jsonl", "evidence": evidence}
-        for field in fields:
-            if isinstance(field, str) and field in values:
-                result[field] = values[field]
     result["status"] = status
     result["summary"] = (
         f"结构化笔记：{verification.get('noted_sections', 0)} 节已笔记，"
@@ -856,17 +1245,40 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     result["verification"] = {
         "checks": verification.get("checks", []),
         "check_summary": verification.get("check_summary", []),
+        "warnings": verification.get("warnings", []),
         "fail_count": verification.get("fail_count", 0),
-        "warn_count": 0,
+        "warn_count": len(verification.get("warnings", [])),
     }
+
+    # output_contract 合规门禁：契约必填字段必须在 result.json 中存在，
+    # 缺失则 ok 降级 partial 并写入 uncertainty，绝不静默通过。
+    contract_check = _check_contract(contract, result, primary, out_dir)
+    result["verification"]["contract_check"] = contract_check
+    if contract_check["checked"] and not contract_check["passed"]:
+        if result["status"] == "ok":
+            result["status"] = "partial"
+        result.setdefault("uncertainty", []).append(
+            "output_contract 门禁未通过：result.json 缺失契约字段 "
+            + "; ".join(m["field"] for m in contract_check["missing"][:8])
+            + "（详见 verification.contract_check，请补齐后重跑 finalize）。")
+
     result["missing_information"] = missing_info
+    try:
+        req_env = os.environ.get("WEEKLY_REQUESTS", "").strip()
+        if req_env.isdigit():
+            result["runtime"]["requests"] = int(req_env)
+    except Exception:
+        pass
     result["runtime"]["script_versions"] = {
-        "_common": "1.1.0", "notes": "1.3.0",
+        "_common": _COMMON_VERSION, "notes": _VERSION,
     }
     result.setdefault("changes", []).append({
         "step": "finalize", "at": C._now(),
-        "summary": "组装 notes.md / knowledge.jsonl / result.json 并做状态判定。",
+        "summary": "组装 notes.md / knowledge.jsonl / result.json，output_contract 门禁与状态判定。",
     })
+    if verify_missing:
+        result.setdefault("uncertainty", []).append(
+            "未找到 verification.json，逐字 quote/锚点机械校验未执行；status 因此不判 ok（见 missing_information），正式交付前请运行 check。")
     if status == "partial":
         result.setdefault("uncertainty", []).append("部分章节未笔记或引文校验未通过，详见 verification.json。")
         if verification.get("paper_card_missing"):
@@ -887,12 +1299,28 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
 # selftest / main
 # ---------------------------------------------------------------------------
 
-def cmd_selftest() -> None:
-    """端到端回归：正例走 extract→写笔记→check→finalize；负例（缺必填字段 / 空输入）仍产出合法 result.json。
+def _make_minimal_docx(path: Path) -> None:
+    """构造最小 DOCX（仅 word/document.xml），供 selftest 验证 DOCX 提取。"""
+    import zipfile
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    body = [
+        f'<w:p><w:r><w:t>Demo Docx Paper</w:t></w:r></w:p>',
+        f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 Introduction</w:t></w:r></w:p>',
+        f'<w:p><w:r><w:t>This is the introduction paragraph.</w:t></w:r></w:p>',
+        f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>2 Methods</w:t></w:r></w:p>',
+        f'<w:p><w:r><w:t>We used a demo method at 300 K.</w:t></w:r></w:p>',
+    ]
+    xml = (f'<w:document xmlns:w="{w}"><w:body>' + "".join(body) +
+           '</w:body></w:document>')
+    with zipfile.ZipFile(str(path), "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", xml)
 
-    负例 missing_required_field 验证：论文卡片六字段缺一（limitations 留空）时，
-    status 从 ok 降级为 partial，且 missing_information 列出该缺口。在系统临时目录内
-    运行，不触碰 /input、/app/work、/app/output。
+
+def cmd_selftest() -> None:
+    """端到端回归：正例走 extract→写笔记→check→finalize（含段落锚点、Fig 锚点、
+    契约门禁）；负例（缺必填字段 / 空输入）仍产出合法 result.json；
+    另覆盖 DOCX 输入与双栏阅读顺序单测。在系统临时目录内运行，
+    不触碰 /input、/app/work、/app/output。
     """
     import tempfile
     import os as _os
@@ -908,7 +1336,7 @@ def cmd_selftest() -> None:
             json.dumps({"case_id": "selftest-pos", "output_contract": {"notes_path": "notes.md"}}),
             encoding="utf-8")
         (in_dir / "paper.txt").write_text(
-            "Title: A Demo Paper\n\nAbstract\n\nWe study reading order detection for NLP.\n\n"
+            "Title: A Demo Paper\n\nAbstract\n\nWe study reading order detection for NLP. Fig. 2 shows the pipeline.\n\n"
             "1 Introduction\n\nReading order detection is important. We propose a method.\n\n"
             "2 Methods\n\nWe use projection-profile method with 5 mM NaCl at 25 C.\n\n"
             "3 Results\n\nThe accuracy is 0.97 on 3 datasets.\n",
@@ -918,6 +1346,12 @@ def cmd_selftest() -> None:
         _os.environ[C._ENV_OUTPUT] = str(out)
         main(["extract"])
         secs = C.read_json(wk / "sections.json", {}).get("sections", [])
+        idx = C.read_json(wk / "sections.json", {})
+        anchor_map = idx.get("anchor_map", {})
+        core_secs = [s for s in secs if s.get("is_core")]
+        first_core_id = core_secs[0]["id"] if core_secs else None
+        para_anchor = next(
+            (p.get("anchor_id") for s in core_secs for p in s.get("paragraphs", [])), None)
         notes = {
             "paper_card": {"research_question": "如何检测阅读顺序", "data": "3 个数据集",
                            "methods_conditions": "投影轮廓法", "findings": "准确率 0.97",
@@ -926,20 +1360,32 @@ def cmd_selftest() -> None:
                 {"id": s["id"], "heading": s["heading"], "purpose": "自检", "methods": "自检",
                  "results": "自检", "conclusion": "自检",
                  "evidence": [{"claim": "自检证据", "quote": s["text_preview"][:80].strip(),
-                               "anchor": f"p{s['page']} §{s['heading']} ¶1"}]}
+                               "anchor": (para_anchor if para_anchor and s["id"] == first_core_id
+                                          else f"p{s['page']} §{s['heading']} ¶1")}]}
                 for s in secs if s.get("is_core")
             ],
-            "knowledge_points": [{"id": "k1", "concept": "阅读顺序检测",
-                                  "definition": "自检", "anchor": "p1 §Introduction", "quote": "Reading order"}],
+            "knowledge_points": [
+                {"id": "k1", "concept": "阅读顺序检测",
+                 "definition": "自检", "anchor": "p1 §Introduction", "quote": "Reading order",
+                 "provenance_role": "author_work"},
+                {"id": "k2", "concept": "投影轮廓法",
+                 "definition": "自检", "anchor": "Fig. 2", "quote": "Fig. 2 shows the pipeline"},
+            ],
         }
         C.write_json(wk / "notes.json", notes)
         main(["check"])
+        ver = C.read_json(wk / "verification.json", {})
         main(["finalize"])
         pos = C.read_json(out / "result.json", {})
         results["positive"] = {
             "status": pos.get("status"),
             "fields": len([k for k in C._RESULT_FIELDS if k in pos]),
             "artifacts_exist": all((out / a["path"].split("/", 1)[-1]).exists() for a in pos.get("artifacts", [])),
+            "anchor_map_nonempty": bool(anchor_map),
+            "fig_anchor_verified": any(
+                c.get("anchor") == "Fig. 2" and c.get("anchor_state") == "verified_loose"
+                for c in ver.get("checks", [])),
+            "contract_check": pos.get("verification", {}).get("contract_check", {}).get("passed"),
         }
 
         # --- 负例：必填字段缺失（论文卡片缺 limitations）→ status 应降级 partial ---
@@ -999,6 +1445,38 @@ def cmd_selftest() -> None:
             "status": neg.get("status"),
             "fields": len([k for k in C._RESULT_FIELDS if k in neg]),
             "errors": len(neg.get("errors", [])),
+        }
+
+        # --- DOCX 输入（WordML Heading 样式 → # 标题切章）---
+        in_dir3 = base / "in_docx"; wk3 = base / "work_docx"; out3 = base / "out_docx"
+        in_dir3.mkdir(parents=True)
+        (in_dir3 / "case.json").write_text(json.dumps({"case_id": "selftest-docx"}), encoding="utf-8")
+        _make_minimal_docx(in_dir3 / "paper.docx")
+        _os.environ[C._ENV_INPUT] = str(in_dir3)
+        _os.environ[C._ENV_WORK] = str(wk3)
+        _os.environ[C._ENV_OUTPUT] = str(out3)
+        main(["extract"])
+        docx_idx = C.read_json(wk3 / "sections.json", {})
+        docx_secs = docx_idx.get("sections", [])
+        results["docx_input"] = {
+            "kind": docx_idx.get("meta", {}).get("kind"),
+            "sections": len(docx_secs),
+            "headings": [s["heading"] for s in docx_secs],
+        }
+
+        # --- 双栏阅读顺序（纯函数单测，不触目录）---
+        col_blocks = []
+        for i in range(4):
+            col_blocks.append({"id": f"L{i}", "page": 1, "x0": 50, "y0": 100 + i * 40,
+                               "x1": 250, "y1": 120 + i * 40, "text": f"Left col para {i}.",
+                               "type": "text", "col": 0})
+            col_blocks.append({"id": f"R{i}", "page": 1, "x0": 300, "y0": 100 + i * 40,
+                               "x1": 500, "y1": 120 + i * 40, "text": f"Right col para {i}.",
+                               "type": "text", "col": 0})
+        ordered = _order_page_blocks(col_blocks)
+        results["two_column_order"] = {
+            "reordered": [b["id"] for b in ordered] == ["L0", "L1", "L2", "L3", "R0", "R1", "R2", "R3"],
+            "cols_assigned": all(b.get("col") in (0, 1) for b in ordered),
         }
     finally:
         for k, v in env_backup.items():

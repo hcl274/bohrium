@@ -26,6 +26,9 @@
 - [ ] 表格使用三线表/可换行列宽；宽表没有靠整体缩放掩盖溢出。
 - [ ] 图表有标题/位置约束；公式编号与正文叙述一致。
 - [ ] 引用键与 `.bib` 条目对应；参考文献样式符合提供的 `.bst`/模板。
+- [ ] `cites` 已跑：每个 `\cite` 键所在句子与该条目标题/摘要逐条核对；不支持的已移除/改写，无法判断已标 `needs_human_check`。
+- [ ] `.cls/.sty/.bst` 如被修改，理由已写入 changes/uncertainty（禁止为压编译错误删改模板）。
+- [ ] `preview` 已渲染页面并完成目检：公式/表格/引用/版式与模板要求一致；目检发现已修复并重 build；未目检时 `visual_check.inspected=false` 如实保留。
 - [ ] 交付源码是可继续编辑的 `src/` 树，不是只有 PDF、截图或一段片段。
 
 ## 4. 结果与证据
@@ -34,7 +37,8 @@
 - [ ] `output_contract` 的每个字段已按实际值回填；未知字段写入 `missing_information`，没有硬编码猜测。
 - [ ] `compiled_pdf`（或契约别名）指向真实文件；`fixed_source` 的 `main_tex/source_dir/diff/change_log` 均可解析。
 - [ ] `evidence[]` 指向真实 `changes.diff`、`src/*`、`build.json`、`verification.json`；`sources[]` 有输入路径和 SHA-256。
-- [ ] `BUILD.md`、`build.json`、`logs/build.log`、`logs/main.log` 已随输出打包，审阅者不依赖 `/app/work`。
+- [ ] `BUILD.md`、`build.json`、`logs/build.log`、`logs/main.log`、`preview/*.png` 已随输出打包，审阅者不依赖 `/app/work`。
+- [ ] `result.json` 含 `visual_check`（渲染/目检如实）与 `citation_audit`（键 + 未解析键）。
 - [ ] `status` 与证据一致：编译失败不得写 ok；未验证不得写成功；明确 `pending_human` 不静默通过。
 
 ## 5. 资源与可复现性
@@ -61,6 +65,9 @@ SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
 python3 "$SKILL_DIR/scripts/latex.py" repair
 python3 "$SKILL_DIR/scripts/latex.py" build
 python3 "$SKILL_DIR/scripts/latex.py" verify
+python3 "$SKILL_DIR/scripts/latex.py" cites
 python3 "$SKILL_DIR/scripts/latex.py" check
 python3 "$SKILL_DIR/scripts/latex.py" finalize
 ```
+
+同一根因 3 轮手工修复无进展时：停止修改，把诊断、已试策略与所需证据写入 `pending_human`/`uncertainty`；顽固级联在一次性副本二分隔离（`\iffalse`→MRE→宏包剔除），隔离修改不进交付。

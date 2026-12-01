@@ -104,7 +104,16 @@
           }
         },
         "fail_count": {"type": "integer"},
-        "warn_count": {"type": "integer"}
+        "warn_count": {"type": "integer"},
+        "selftest": {
+          "type": "object",
+          "properties": {
+            "cases": {"type": "integer"},
+            "caught": {"type": "array", "items": {"type": "string"}},
+            "missed": {"type": "array", "items": {"type": "string"}},
+            "caught_count": {"type": "integer"}
+          }
+        }
       }
     },
     "uncertainty": {"type": "array"},
