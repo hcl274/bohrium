@@ -1,1 +1,2 @@
 https://github.com/hcl274/bohrium/tree/main/writing02-skill-submission/submission
+SKILL.md
