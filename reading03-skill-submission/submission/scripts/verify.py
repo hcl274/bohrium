@@ -14,7 +14,7 @@
   output/result.json      更新 verification / coverage
 
 核验只做"机械可判"的项，不评价译文是否通顺：
-  S4  数字      — 原文每个数字 token 都出现在译文（防漏译/改数字）；千分位等写法归一化后比对，避免 1,234 与 1234 误报
+  S4  数字      — 原文每个数字 token 都出现在译文（防漏译/改数字）；千分位等写法归一化后按整词 token 比对（10,000↔10000 不误报，水印 "2106" 中的 "10" 不掩盖 10,000→9,000，175B→176B 可捕获）
   S4b 组间调换  — 同段出现 ≥2 个"标签+数值"对（Group A/B、Model 1/2 等）时，标签在译文中的后继数值不得与原文互换（跨组调换检测）
   S5  单位      — 原文"数字+单位"组合的单位后缀仍出现在译文（缺单位记 warning）
   S5b 单位等价  — 缺单位后缀时用精确换算（fractions/Decimal 标度、°C↔K 偏移）验证是否为等价换算；等价则记 unit_converted_equivalent 提示而非误报
@@ -46,6 +46,20 @@ _PLACEHOLDER_NOT_DONE = re.compile(r"〔待补:|〔未译:")
 _PLACEHOLDER_UNSURE = re.compile(r"〔存疑:")
 
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
+# S4 整词数字 token：千分位分组整体捕获（10,000 是一个 token 而非 "10"；
+# 逗号后可带空格："56, 355" 也是同一组；纯空格序列不按分组合并，
+# 避免表格单元格 "20 20 100 128" 被误并），紧贴字母的紧凑数字
+# （175B 的 175）也按 token 提取，避免 \b 边界漏报。
+_NUM_TOKEN_RE = re.compile(
+    r"\d{1,3}(?:,\s*\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+    r"|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+)
+# 量级词：175 billion -> 1750 亿 这类合法改写，数值按 ×10^k 缩放后视为保留
+_MAG_AFTER_RE = re.compile(
+    r"^\s*(?:billions?|trillions?|millions?|thousands?|hundreds?|"
+    r"亿|万|兆|千|百|十)\b",
+    re.IGNORECASE,
+)
 # 复合单位放前面，避免被单字符单位（如 m、s）提前截断；补裸 C（摄氏）与常见复合单位。
 _UNIT_PATTERN = (
     r"\b\d+(?:\.\d+)?\s*(?:"
@@ -111,12 +125,45 @@ _UNIT_BASE = {
 
 
 def _num_tokens(text: str) -> list:
-    return _NUM_RE.findall(text or "")
+    return [m.group(0) for m in _NUM_TOKEN_RE.finditer(text or "")]
+
+
+def _num_tokens_with_pos(text: str) -> list:
+    return [(m.group(0), m.end()) for m in _NUM_TOKEN_RE.finditer(text or "")]
 
 
 def _norm_num_text(text: str) -> str:
-    """Remove thousands separators so 1,234 == 1234 in membership tests."""
-    return re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", text or "")
+    """Remove thousands separators so 1,234 / 56, 355 == 1234 / 56355.
+
+    只处理「逗号（可带空格）」分组；纯空格序列（表格单元格 "20 20 100"、
+    小数后跟整数 "0.8 338"）不合并，避免把相邻独立数值并成一个 token。
+    """
+    return re.sub(r"(?<=\d),\s*(?=\d{3}(?:\D|$))", "", text or "")
+
+
+def _num_token_set(text: str) -> set:
+    """Whole numeric tokens of `text` (thousands separators normalized).
+
+    整词集合而非任意子串：水印 "2106" 中的 "10" 不再是 token，
+    10,000→9,000 这种改数不会被 "2106" 里恰好出现的 "10" 掩盖。
+    """
+    norm = _norm_num_text(text or "")
+    return {_norm_num_text(m.group(0)) for m in _NUM_TOKEN_RE.finditer(norm)}
+
+
+def _scaled_in(value: str, zh_num_set: set) -> bool:
+    """value ×10^k（k=±1..3）是否出现在译文数字集合（量级词改写容忍）。"""
+    try:
+        v = Decimal(value)
+    except InvalidOperation:
+        return False
+    for k in (1, 2, 3, -1, -2, -3):
+        try:
+            if any(_num_equal(str(v.scaleb(k)), w) for w in zh_num_set):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
 
 
 def _unit_tokens(text: str) -> list:
@@ -273,19 +320,10 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
     """Mechanical checks for one segment. Returns {pass, failures, warnings}."""
     failures, warnings = [], []
     src, zh = src or "", zh or ""
-    zh_norm = _norm_num_text(zh)
 
-    # S4 数字（千分位归一化后比对）
-    missing_nums = [n for n in _num_tokens(src) if n not in zh_norm]
-    if missing_nums:
-        failures.append(f"numbers_missing={missing_nums[:5]}")
-
-    # S4b 组间数值调换
-    swaps = _swap_problems(src, zh)
-    if swaps:
-        failures.append(f"number_label_swap={swaps[:4]}")
-
-    # S5/S5b 单位（等价换算不误报）
+    # S5/S5b 单位（等价换算不误报）——先算，S4 排除等价换算的数值，
+    # 保证 "5 mg ↔ 0.005 g"、"25 °C ↔ 298.15 K" 这类合法换算不被 S4 误报。
+    unit_equiv_values = set()
     for u in _unit_tokens(src):
         suffix = u.split()[-1]
         if suffix.lower() in zh.lower():
@@ -293,9 +331,35 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
         src_value = re.match(r"\d+(?:\.\d+)?", u)
         value = src_value.group(0) if src_value else ""
         if value and _unit_equivalent(value, suffix, zh):
+            unit_equiv_values.add(_norm_num_text(value))
             warnings.append(f"unit_converted_equivalent={u}")
         else:
             warnings.append(f"unit_unverified={u}")
+
+    # S4 数字（千分位归一化后按整词 token 比对：Decimal 数值相等才算保留；
+    # 不再做任意子串包含，水印 "2106" 含 "10" 不会掩盖 10,000→9,000 的改数，
+    # 175B→176B 这类紧凑数字也能被捕获，28.5↔28.4 照常捕获；
+    # 单位等价换算的数值差由 S5b 记录，量级词改写（175 billion→1750 亿）不误报）
+    zh_num_set = _num_token_set(zh)
+    missing_nums = []
+    for tok, end in _num_tokens_with_pos(src):
+        tn = _norm_num_text(tok)
+        if tn in unit_equiv_values:
+            continue
+        if any(_num_equal(tn, w) for w in zh_num_set):
+            continue
+        mag_after = bool(_MAG_AFTER_RE.match(src[end:]))
+        mag_attached = end < len(src) and src[end] in "BKMG"
+        if (mag_after or mag_attached) and _scaled_in(tn, zh_num_set):
+            continue
+        missing_nums.append(tok)
+    if missing_nums:
+        failures.append(f"numbers_missing={missing_nums[:5]}")
+
+    # S4b 组间数值调换
+    swaps = _swap_problems(src, zh)
+    if swaps:
+        failures.append(f"number_label_swap={swaps[:4]}")
 
     # S6 引用/公式编号（空格差异不误报，如 [1,2] 与 [1, 2] 等价）
     zh_cite_norm = re.sub(r"\s+", "", zh)

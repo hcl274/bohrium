@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.2",
-    "prepare": "1.3.2",
-    "verify": "1.3.2",
-    "finalize": "1.3.2",
+    "_common": "1.3.3",
+    "prepare": "1.3.3",
+    "verify": "1.3.3",
+    "finalize": "1.3.3",
 }
 
 
@@ -65,6 +65,49 @@ _TITLE_FUNC_RE = re.compile(
     r"via|per|vs|over|under)$",
     re.IGNORECASE,
 )
+# 人名形状（首字母大写 + 其余小写，允许连字符），用于标题块中裁剪作者簇。
+_NAME_WORD_RE = re.compile(r"^[A-Z][a-z]+(?:-[A-Z][a-z]+)*$")
+# 作者标记（上标符号）：∗†‡§ 分隔作者，其后跟机构/邮箱。
+_AUTHOR_MARKER_RE = re.compile(r"[∗†‡§]")
+
+
+def _title_run_span(text: str):
+    """Same token rules as before, plus span info.
+
+    Returns (run_text, run_tokens, start_idx, end_idx): the first
+    heading-sized Title-Case run of `text` and the token indexes it covers
+    (end_idx = index of the first token after the run).
+    """
+    run = []
+    uc_count = 0
+    started = False
+    start_idx = None
+    toks = (text or "").split()
+    end_idx = len(toks)
+    for i, tok in enumerate(toks):
+        tok = tok.strip(".,;:()[]\"'“”„«»")
+        if not tok:
+            continue
+        if tok[0] in "∗*†‡@&©" or tok.startswith("http"):
+            if started:
+                end_idx = i
+                break
+            continue
+        if _TITLE_WORD_RE.match(tok):
+            if start_idx is None:
+                start_idx = i
+            run.append(tok)
+            uc_count += 1
+            started = True
+        elif started and _TITLE_FUNC_RE.match(tok) and uc_count >= 1:
+            run.append(tok)
+        else:
+            if started:
+                end_idx = i
+                break
+    run = run[:15]
+    text_out = " ".join(run) if len(run) >= 2 and uc_count >= 2 else ""
+    return text_out, run, (start_idx if start_idx is not None else 0), end_idx
 
 
 def _title_run(text: str) -> str:
@@ -79,31 +122,10 @@ def _title_run(text: str) -> str:
     "Attention Is All You Need 2023 Ashish Vaswani ∗ …" into the real title
     "Attention Is All You Need".
     """
-    run = []
-    uc_count = 0
-    started = False
-    for tok in (text or "").split():
-        tok = tok.strip(".,;:()[]\"'“”„«»")
-        if not tok:
-            continue
-        if tok[0] in "∗*†‡@&©" or tok.startswith("http"):
-            if started:
-                break
-            continue
-        if _TITLE_WORD_RE.match(tok):
-            run.append(tok)
-            uc_count += 1
-            started = True
-        elif started and _TITLE_FUNC_RE.match(tok) and uc_count >= 1:
-            run.append(tok)
-        else:
-            if started:
-                break
-    run = run[:15]
-    return " ".join(run) if len(run) >= 2 and uc_count >= 2 else ""
+    return _title_run_span(text)[0]
 
 
-def _title_run_accepted(text: str, run: str) -> bool:
+def _title_run_accepted(text: str, run: str, start_idx: int | None = None) -> bool:
     """Is a Title-Case run a plausible title for its line?
 
     Accept when the run covers the whole line, or when it is followed by a
@@ -113,10 +135,13 @@ def _title_run_accepted(text: str, run: str) -> bool:
     """
     tokens = (text or "").split()
     run_tokens = run.split()
-    try:
-        idx = tokens.index(run_tokens[0])
-    except ValueError:
-        return False
+    if start_idx is None:
+        try:
+            idx = tokens.index(run_tokens[0])
+        except ValueError:
+            return False
+    else:
+        idx = start_idx
     if idx + len(run_tokens) >= len(tokens):
         return True
     nxt = tokens[idx + len(run_tokens)].strip(".,;:()[]\"'“”„«»")
@@ -129,9 +154,71 @@ def _title_run_accepted(text: str, run: str) -> bool:
     return False
 
 
-def _title_from(segments: list) -> str:
-    # 优先取首个「不像章节编号/章节词、非样板行」的 heading/text 段里的
-    # 标题样式词串（heading-sized）；否则回退首个非样板、非章节候选段。
+def _trim_trailing_authors(run: str, tail: str) -> str:
+    """Trim the trailing personal-name cluster from a title run.
+
+    当 run 之后跟着作者标记（∗†‡§）或邮箱（标题块与作者/机构合并在一行）时，
+    把 run 尾部的人名簇（首字母大写词）裁掉：要求剩余部分仍有 ≥3 个词、
+    不以功能词结尾、且含有非人名形状的锚点词（全大写词/功能词等），
+    否则宁可保留原 run（宁缺毋滥，不误裁正常标题）。
+    """
+    if not _AUTHOR_MARKER_RE.search(tail or "") and "@" not in (tail or ""):
+        return run
+    tokens = run.split()
+    k = len(tokens)
+    while k > 0 and _NAME_WORD_RE.match(tokens[k - 1]):
+        k -= 1
+    if k == len(tokens) or k < 3:
+        return run
+    rest = tokens[:k]
+    if _TITLE_FUNC_RE.match(rest[-1]):
+        return run
+    if not any(not _NAME_WORD_RE.match(t) for t in rest):
+        return run
+    return " ".join(rest)
+
+
+def _extract_authors_from_tail(tail_tokens: list) -> str:
+    """Marker-delimited personal-name clusters from a title-block tail.
+
+    只取「由 ∗†‡§ 分隔、每个簇 ≤3 个人名形状词」的簇；遇到机构名/邮箱/花括号
+    等无法区分的内容即停止。提取不到的簇不猜测，诚实返回已确定部分。
+    """
+    authors = []
+    cur = []
+
+    def _flush():
+        nonlocal cur
+        if cur and len(cur) <= 3:
+            authors.append(" ".join(cur))
+        cur = []
+
+    for tok in tail_tokens:
+        t2 = tok.strip(".,;:()[]\"'")
+        if not t2:
+            continue
+        if t2 in ("∗", "*", "†", "‡", "§"):
+            _flush()
+            continue
+        if "{" in t2 or "@" in t2 or t2.startswith("http") or t2.startswith("("):
+            break
+        if _NAME_WORD_RE.match(t2):
+            cur.append(t2)
+        else:
+            break
+    _flush()
+    return ", ".join(authors)
+
+
+def _title_meta(segments: list) -> dict:
+    """Extract title/authors metadata from the leading segments.
+
+    Returns {"title", "authors", "abstract", "note"}. 先对候选行做字母间隔
+    归一化（"L O RA: L OW -R ANK ..." → "LORA: LOW-RANK ..."）再检测标题；
+    标题块与作者/机构/邮箱合并在一行时，title 只取标题样式的开头部分，
+    authors 诚实列出可确定的作者簇（分离失败时置空并在 note 说明），
+    绝不把整条合并行当作 title。
+    """
     candidates = [s for s in segments[:12]
                   if s.get("type") in ("heading", "text") and len(s["text"].strip()) > 8]
 
@@ -140,16 +227,41 @@ def _title_from(segments: list) -> str:
 
     for s in candidates:
         t = s["text"].strip()
-        if _looks_like_boilerplate_or_section(t):
+        collapsed = C.collapse_letterspacing(t)
+        if _looks_like_boilerplate_or_section(collapsed):
             continue
-        run = _title_run(t)
-        if run and 4 <= len(run) <= 120 and _title_run_accepted(t, run):
-            return run
+        run, rtoks, start, end = _title_run_span(collapsed)
+        if run and 4 <= len(run) <= 120 and _title_run_accepted(collapsed, run, start):
+            tail_toks = collapsed.split()[end:]
+            trimmed = _trim_trailing_authors(run, " ".join(tail_toks))
+            if trimmed != run:
+                dropped = rtoks[len(trimmed.split()):]
+                head_authors = " ".join(dropped)
+                tail_authors = _extract_authors_from_tail(tail_toks)
+                authors = ", ".join(x for x in (head_authors, tail_authors) if x)
+                note = ("标题块与作者/机构/邮箱合并在一行：title 取标题样式的开头部分；"
+                        "authors 仅列出可确定的作者簇（完整名单请人工核对）。")
+                return {"title": trimmed, "authors": authors,
+                        "abstract": "", "note": note}
+            tail_authors = _extract_authors_from_tail(tail_toks)
+            if tail_authors:
+                return {"title": run, "authors": tail_authors,
+                        "abstract": "",
+                        "note": "标题块与作者合并在一行：authors 为标记分隔的可确定作者簇，完整名单请人工核对。"}
+            return {"title": run, "authors": "", "abstract": "", "note": ""}
     for s in candidates:
         t = s["text"].strip()
-        if not _looks_like_boilerplate_or_section(t):
-            return t[:200]
-    return segments[0]["text"][:200] if segments else ""
+        collapsed = C.collapse_letterspacing(t)
+        if not _looks_like_boilerplate_or_section(collapsed):
+            return {"title": collapsed[:200], "authors": "", "abstract": "",
+                    "note": "标题块未识别出标题样式词串：title 取行首 200 字符（可能含作者/机构，请人工核对）。"}
+    return {"title": segments[0]["text"][:200] if segments else "",
+            "authors": "", "abstract": "", "note": ""}
+
+
+def _title_from(segments: list) -> str:
+    """First plausible title from the leading segments (letter-spacing aware)."""
+    return _title_meta(segments)["title"]
 
 
 def build_translation_md(segments: list, tid_map: dict, direction: str = "en2zh") -> str:
@@ -298,12 +410,17 @@ def build_primary_result(segments: list, tid_map: dict, glossary: list, meta: di
         {"src": g.get("source", ""), "tgt": g.get("target", ""), "status": g.get("status", "")}
         for g in glossary
     ]
+    title_meta = _title_meta(segments)
     document = {
-        "title": _title_from(segments),
+        "title": title_meta.get("title", ""),
+        "authors": title_meta.get("authors", ""),
+        "abstract": title_meta.get("abstract", ""),
         "pages": meta.get("pages", 0) or len({s["page"] for s in segments}),
         "src_lang": meta.get("src_lang", "unknown"),
         "direction": meta.get("direction", "unknown"),
     }
+    if title_meta.get("note"):
+        document["notes"] = title_meta["note"]
     return {
         "document": document,
         "unit_index": unit_index,

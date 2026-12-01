@@ -344,7 +344,18 @@ def normalize_quote_corpus(text: str) -> str:
     return normalize_quote(text)
 
 
-def quote_match(quote: str, corpus: str):
+def _match_forms_in_corpus(q_removed: str, q_kept: str, corpus: str) -> list:
+    forms = []
+    c_removed = normalize_quote(corpus)
+    if q_removed and q_removed in c_removed:
+        forms.append("hyphen_removed")
+    c_kept = normalize_quote_hyphen_kept(corpus)
+    if q_kept and q_kept in c_kept:
+        forms.append("hyphen_kept")
+    return forms
+
+
+def quote_match(quote: str, corpus: str, alt_corpus: str | None = None):
     """Verbatim membership check tolerant of soft line-break hyphenation in BOTH
     directions, recording which normalization form matched.
 
@@ -356,7 +367,16 @@ def quote_match(quote: str, corpus: str):
         ("English-\nto-German" -> "English-to-German"). A caller-normalised quote
         ("English-to-German") matches here.
 
-    The quote must occur verbatim in the corpus under at least one mode. Both
+    alt_corpus (optional): a second faithful rendering of the same source in a
+    different line order (e.g. content/column-major plain-text extraction).
+    Layout-ordered extraction of two-column PDFs can interleave the other
+    column inside a multi-line quote that spans a column break; the alternate
+    order keeps each column contiguous, so the verbatim quote matches there.
+    The primary corpus is authoritative: alt_corpus is consulted only when the
+    quote did not match the primary corpus, and the same verbatim/hyphen rules
+    apply to it. When alt_corpus is None the behaviour is identical to before.
+
+    The quote must occur verbatim in a corpus under at least one mode. Both
     modes keep every other character and word boundary intact and are applied
     identically to quote and corpus, so the "quote really exists in the source"
     guarantee is unchanged: nothing may be added, removed, rewritten or
@@ -366,16 +386,13 @@ def quote_match(quote: str, corpus: str):
     {"hyphen_removed", "hyphen_kept"} under which the quote matched (empty when
     it did not match).
     """
-    forms = []
-    matched = False
     q_removed = normalize_quote(quote)
-    c_removed = normalize_quote(corpus)
-    if q_removed and q_removed in c_removed:
-        matched = True
-        forms.append("hyphen_removed")
     q_kept = normalize_quote_hyphen_kept(quote)
-    c_kept = normalize_quote_hyphen_kept(corpus)
-    if q_kept and q_kept in c_kept:
-        matched = True
-        forms.append("hyphen_kept")
-    return matched, forms
+    forms = _match_forms_in_corpus(q_removed, q_kept, corpus)
+    if forms:
+        return True, forms
+    if alt_corpus and alt_corpus != corpus:
+        forms = _match_forms_in_corpus(q_removed, q_kept, alt_corpus)
+        if forms:
+            return True, forms
+    return False, []

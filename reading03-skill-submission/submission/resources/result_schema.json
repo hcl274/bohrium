@@ -31,6 +31,9 @@
           "type": "object",
           "properties": {
             "title": {"type": "string"},
+            "authors": {"type": "string", "description": "可确定的作者簇；标题块无法分离时置空并在 notes 说明"},
+            "abstract": {"type": "string", "description": "暂不自动抽取，置空为诚实值"},
+            "notes": {"type": "string", "description": "标题/作者提取说明（仅在有说明时出现）"},
             "pages": {"type": "integer"}
           }
         },

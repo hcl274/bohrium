@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.3 (2026-12-01)
+
+修复（gpt3.pdf 72 页单栏端到端发现，回归均通过 selftest 与 gpt3.pdf extract 复跑）：
+
+- **document.title 误取作者行**：标题打分新增作者行过滤——†‡✝ 脚注标记、邮箱、机构词（University/Institute/…）、≥6 个人名 token（占字母词 ≥90%）或多逗号人名列表一律不作标题候选；`_TITLE_BAD_RE` 增补 `[†‡✝]` 与 equal contribution。无字号回退路径按「页内最大 x1 估计页面右缘」打分：满宽正文行不再因大左缩进误得高分，居中标题行得分显著更高；首页顶部（y 小）额外加分（论文标题通常是首页最大字号的最上方一行）。gpt3.pdf 标题由作者行修正为 "Language Models are Few-Shot Learners"。
+- **字母附录标题切章**：识别 "A Details of Common Crawl Filtering"（A–H）形式的单字母标题（字母 + 空格 + Title Case 标题，`A possession of…` 等句子开头不通过），并一律标记为非核心（`B Details of Model Training` 含 Model/Training 也不再计核心）。同时加入满宽行守卫：页面有正文宽度时，占页宽 ≥85% 的行（正文/目录补齐行）不作标题，避免目录里 A–H 条目在页 1–2 被误切成章。gpt3.pdf 的 8 Conclusion 不再吞并 43–52 页。
+- **"1633. He learned…" 误切章**：3 位以上数字 + 句点开头的行（年份/日期式句首）不再判为编号标题；编号后首词小写的续行照旧拒绝。
+- **heading_uncertainty 降噪**：含箭头（→）/冒号/特殊符号的行、作者/单位行、数字列 token（≥2 位数字且字母占比 <30%）、全大写行（诗题/横幅）、与相邻行同为标题形态的行（表格行/诗句成片）不再进清单；关键词残片仅当 ≤7 词（"background information and …" 长句剔除）。gpt3.pdf 从 59 条降至 2 条（results. / Appendix C.），真实可疑标题（如 Problem Formulation）仍会进入。
+- **C5 词形数量级等价**：`175 billion` ≡ `175,000,000,000`（trillion/billion/million/thousand 展开为数值后按 float 比较，原文与笔记两侧都展开），笔记写数字式而原文写词形式（或反之）不再产生 advisory 误报；数量级写错（billion vs million）仍会预警。
+- 其他：selftest 新增 5 组回归单测（字母附录标题与核心标记/年份句首/不确定性收窄/作者行标题排除/C5 词形等价），全部通过；`result.json.runtime.script_versions.notes` 同步 1.3.3。
+
 ## 1.3.2 (2026-12-01)
 
 修复（真实论文 attention.pdf 端到端测试发现，回归均通过 selftest 与真实论文全流程）：

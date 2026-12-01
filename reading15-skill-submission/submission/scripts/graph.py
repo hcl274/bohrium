@@ -33,7 +33,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -415,14 +415,17 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
                 problems.append("bad_quote_or_misattributed")
         check_item(e, "edge", ("id", "source", "target", "relation", "direction", "source_id", "paragraph_id", "quote", "evidence_strength"),
                    problems, edge_extras)
-        # non-fatal quality signal: the edge quote should mention both endpoint names
+        # non-fatal quality signal: the edge quote should mention at least one
+        # endpoint name. A single sentence often cannot contain both endpoint
+        # names, so a warning is raised ONLY when NEITHER endpoint name appears
+        # anywhere in the quote (rule documented in resources/conflict_strategy.md).
         if isinstance(e, dict) and e.get("quote"):
             qe = C.normalize_quote(str(e.get("quote", "")))
             sn = node_names.get(e.get("source"), "")
             tn = node_names.get(e.get("target"), "")
-            if qe and sn and tn and (sn not in qe or tn not in qe):
+            if qe and sn and tn and (sn not in qe and tn not in qe):
                 warnings.append({"id": e.get("id"), "problem": "edge_quote_missing_endpoint_name",
-                                 "hint": "边 quote 应同时包含起点与终点实体在原文的表述"})
+                                 "hint": "边 quote 未包含任一端点名称；单句无法同时包含两端时，至少包含一端即可"})
 
     for a in alignments:
         if not isinstance(a, dict):
@@ -781,10 +784,28 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     checks_pos, warn_pos = _validate(valid_graph, corpus1, vocab)
     positive_ok = all(c["pass"] for c in checks_pos)
 
+    # v1.1.2 警告规则回归：
+    # 1) 正例里 e-0003 的 quote 只含一端名称（method X），不得触发
+    #    edge_quote_missing_endpoint_name（单句常常无法同时包含两端）；
+    # 2) 两端名称均未出现在 quote 时，必须触发该警告。
+    warn_relaxed_ok = not any(w.get("problem") == "edge_quote_missing_endpoint_name"
+                              for w in warn_pos)
+    neither_graph = {
+        "nodes": [valid_graph["nodes"][0], valid_graph["nodes"][1]],
+        "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses",
+                   "direction": "n-0001 -> n-0002", "source_id": "10.1000/p1",
+                   "paragraph_id": "S1-P1", "quote": "for task A", "evidence_strength": "direct"}],
+    }
+    _cn, warn_n = _validate(neither_graph, corpus1, vocab)
+    neither_warned = any(w.get("problem") == "edge_quote_missing_endpoint_name"
+                         for w in warn_n)
+    warning_rule_ok = warn_relaxed_ok and neither_warned
+
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "positive_case_pass": positive_ok,
-        "passed": len(missed) == 0 and positive_ok,
+        "edge_quote_warning_rule_ok": warning_rule_ok,
+        "passed": len(missed) == 0 and positive_ok and warning_rule_ok,
     }, ensure_ascii=False))
 
 
@@ -1042,7 +1063,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         "where": "sources", "message": "每节点/边独立绑定 source_id + paragraph_id（JATS 段落 ID，非 PDF 页码）",
     })
     result.setdefault("changes", []).append({
-        "where": "alignments", "message": "跨篇 same_as 合并必须携带 merge_rationale + 可核实 quote 证据（v1.1.1）",
+        "where": "alignments", "message": "跨篇 same_as 合并必须携带 merge_rationale + 可核实 quote 证据（v1.1.2）",
     })
     if status == "partial":
         result.setdefault("uncertainty", []).append("存在结构校验失败项或覆盖率缺口，详见 verification/coverage。")

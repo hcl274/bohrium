@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.2
+版本：1.1.3
 """
 
 from __future__ import annotations
@@ -180,17 +180,255 @@ def build_segments(blocks: list) -> list:
     return segments
 
 
-def _extract_meta(blocks: list, case: dict) -> dict:
-    """Best-effort publication metadata; unknown -> null, never fabricate."""
-    meta = {"title": None, "authors": [], "year": None, "venue": None, "doi": None, "url": None}
-    page1 = [b for b in blocks if b["page"] == 1 and b["text"].strip()]
-    page1.sort(key=lambda b: (b["y0"], b["x0"]))
-    # title: first block with >= 3 words
-    for b in page1:
-        t = b["text"].strip()
-        if len(t.split()) >= 3 and len(t) < 300:
-            meta["title"] = t
+# ---------------------------------------------------------------------------
+# publication metadata (title / authors), honest degradation
+# ---------------------------------------------------------------------------
+
+_AUTHOR_STOP_RE = re.compile(
+    r"@|arxiv|doi\.org|https?://|\b(19|20)\d{2}\b|"
+    r"university|institute|college|school|department|dept\.?|laborator|"
+    r"research\s+center|inc\.|ltd\.?|corp\.?|"
+    r"google|microsoft|amazon|deepmind|openai|facebook|meta\s+ai|tencent|alibaba|"
+    r"abstract|introduction|contents",
+    re.IGNORECASE,
+)
+
+
+def _pdf_meta_title_author(pdf_path, fitz=None):
+    """(title, author) from PDF metadata (fitz doc metadata → pdfinfo). '' when absent."""
+    title, author = "", ""
+    if fitz is not None and pdf_path is not None:
+        try:
+            doc = fitz.open(str(pdf_path))
+            md = doc.metadata or {}
+            title = (md.get("title") or "").strip()
+            author = (md.get("author") or "").strip()
+            doc.close()
+        except Exception:
+            pass
+    if pdf_path is not None:
+        rc, out, _ = C.run_cmd(["pdfinfo", str(pdf_path)], timeout=60)
+        if rc == 0:
+            # [^\s] start guard: an empty "Title:"/"Author:" line must NOT
+            # capture the following metadata line (e.g. "Creator: ...").
+            m = re.search(r"^Title:\s*(\S.*)$", out, re.M)
+            if m and m.group(1).strip() and not title:
+                title = m.group(1).strip()
+            m = re.search(r"^Author:\s*(\S.*)$", out, re.M)
+            if m and m.group(1).strip() and not author:
+                author = m.group(1).strip()
+    return title, author
+
+
+def _page1_font_lines(pdf_path, fitz=None):
+    """Page-1 lines with (y, height, text) from the largest reliable source.
+
+    Prefers PyMuPDF span boxes, else parses `pdftotext -bbox`. Returns [] when
+    neither is usable (caller falls back to block-order heuristics).
+    """
+    lines = []
+    page_h = 0.0
+    if fitz is not None and pdf_path is not None:
+        try:
+            doc = fitz.open(str(pdf_path))
+            page = doc[0]
+            page_h = float(page.rect.height)
+            groups = {}
+            order = []
+            for block in page.get_text("dict").get("blocks", []):
+                for line in block.get("lines", []):
+                    bbox = line.get("bbox") or (0, 0, 0, 0)
+                    spans = [s for s in line.get("spans", []) if (s.get("text") or "").strip()]
+                    if not spans:
+                        continue
+                    y0 = float(bbox[1])
+                    h = float(bbox[3] - bbox[1])
+                    key = None
+                    for k in order:
+                        if abs(k - y0) <= 2.5:
+                            key = k
+                            break
+                    if key is None:
+                        key = y0
+                        order.append(key)
+                    text = " ".join((s.get("text") or "").strip() for s in spans)
+                    groups.setdefault(key, []).append((float(bbox[0]), text, h))
+            doc.close()
+            for k in sorted(order):
+                items = sorted(groups[k])
+                text = " ".join(t for _, t, _ in items)
+                hs = sorted(h for _, _, h in items)
+                lines.append({"y": k, "h": hs[len(hs) // 2], "text": text})
+            if lines:
+                return lines, page_h
+        except Exception:
+            pass
+    if pdf_path is not None:
+        rc, out, _ = C.run_cmd(["pdftotext", "-f", "1", "-l", "1", "-bbox", str(pdf_path), "-"], timeout=120)
+        if rc == 0:
+            m = re.search(r'<page width="([\d.]+)" height="([\d.]+)">', out)
+            if m:
+                page_h = float(m.group(2))
+            words = re.findall(
+                r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>',
+                out, re.S)
+            import html as _html
+            groups = {}
+            order = []
+            for xs, ys, xe, ye, w in words:
+                w = _html.unescape(w or "").strip()
+                if not w:
+                    continue
+                x0, y0, x1, y1 = float(xs), float(ys), float(xe), float(ye)
+                h, wd = y1 - y0, x1 - x0
+                # skip rotated/vertical sidebar words (e.g. arXiv stamp): tall and narrow
+                if h > 1.8 * wd and wd < 25:
+                    continue
+                key = None
+                for k in order:
+                    if abs(k - y0) <= 2.5:
+                        key = k
+                        break
+                if key is None:
+                    key = y0
+                    order.append(key)
+                groups.setdefault(key, []).append((x0, w, h))
+            for k in sorted(order):
+                items = sorted(groups[k])
+                text = " ".join(t for _, t, _ in items)
+                hs = [h for _, _, h in items]
+                hs.sort()
+                lines.append({"y": k, "h": hs[len(hs) // 2], "text": text})
+            if lines:
+                return lines, page_h
+    return [], page_h
+
+
+def _title_from_font_lines(lines, page_h):
+    """Title = the first contiguous run of largest-font lines in the top region of page 1.
+
+    Two-column papers set the title larger than authors/body, so the full
+    multi-line title is recovered even when line 1 alone is truncated (e.g.
+    "BERT: Pre-training of Deep Bidirectional Transformers for" + "Language
+    Understanding"). Returns "" when the geometry is unusable or the run does
+    not look like a title (too short / too long).
+    """
+    if not lines:
+        return ""
+    top = [ln for ln in lines if ln["text"].strip() and (not page_h or ln["y"] < page_h * 0.6)]
+    if not top:
+        top = list(lines)
+    max_h = max(ln["h"] for ln in top)
+    if max_h <= 0:
+        return ""
+    cand = sorted((ln for ln in top if ln["h"] >= max_h * 0.95), key=lambda ln: (ln["y"], ))
+    if not cand:
+        return ""
+    gaps = [cand[i + 1]["y"] - cand[i]["y"] for i in range(len(cand) - 1)]
+    gap_min = min(gaps) if gaps else 10.0
+    threshold = max(2.5 * gap_min, 10.0)
+    run = [cand[0]]
+    for ln in cand[1:]:
+        if ln["y"] - run[-1]["y"] <= threshold:
+            run.append(ln)
+        else:
             break
+    joined = " ".join(ln["text"].strip() for ln in run)
+    words = len(joined.split())
+    if words < 3 or words > 60 or len(joined) > 400:
+        return ""
+    return joined
+
+
+def _title_from_first_blocks(blocks):
+    """Fallback: join leading page-1 blocks until an obvious non-title line.
+
+    Used only when font geometry is unavailable; stop rules keep the run out of
+    emails/affiliations/arXiv lines/headings/body sentences, capped at 300 chars.
+    """
+    page1 = [b for b in blocks if b.get("page") == 1 and (b.get("text") or "").strip()]
+    page1.sort(key=lambda b: (b.get("y0", 0), b.get("x0", 0)))
+    if not page1:
+        return ""
+    first = page1[0]["text"].strip()
+    if len(first.split()) < 3:
+        return ""
+    parts = [first]
+    for b in page1[1:]:
+        t = b["text"].strip()
+        if not t:
+            continue
+        joined = " ".join(parts)
+        if len(joined) + len(t) + 1 > 300 or len(parts) >= 12:
+            break
+        if _AUTHOR_STOP_RE.search(t):
+            break
+        if _is_heading(t):
+            break
+        if re.search(r"[.;!?]\s*$", joined) and len(t.split()) > 4:
+            break
+        parts.append(t)
+    return " ".join(parts).strip()
+
+
+def _choose_title(text_title, meta_title):
+    """Prefer the first-page full title over truncated PDF metadata, and vice versa.
+
+    When one candidate contains the other, keep the fuller one; page-1 text wins
+    ties (it is what the reader actually sees)."""
+    t, m = (text_title or "").strip(), (meta_title or "").strip()
+    tn, mn = C.normalize_quote(t), C.normalize_quote(m)
+    if not tn:
+        return m or None
+    if not mn:
+        return t
+    if mn in tn and len(tn) > len(mn):
+        return t  # metadata is a truncated prefix of the on-page title
+    if tn in mn:
+        return m  # metadata is fuller
+    return t
+
+
+def _split_authors(raw):
+    """Conservative author-list split; [] when the string cannot be trusted."""
+    if not raw or not raw.strip():
+        return []
+    raw = raw.strip()
+    if "@" in raw and "," not in raw:
+        return []
+    names = []
+    for p in re.split(r"[,;]|\n", raw):
+        p = p.strip().strip(".")
+        if not p or "@" in p or len(p) > 60:
+            continue
+        if re.search(r"\d", p) or re.match(r"^[A-Za-z]+\s*:", p):
+            continue
+        if 1 <= len(p.split()) <= 5:
+            names.append(p)
+    return names
+
+
+def _extract_meta(blocks: list, case: dict, pdf_path=None, fitz=None) -> dict:
+    """Best-effort publication metadata; unknown -> null, never fabricate.
+
+    Title: page-1 largest-font line run (full title) first, then metadata
+    title; the fuller candidate wins, so a truncated first line or a truncated
+    metadata title can never leak out as the final title.
+    Authors: PDF metadata (fitz/pdfinfo) or case.json when trustworthy; when
+    they cannot be separated from affiliation/email lines the list stays empty
+    and `authors_note` explains the degradation (no fabrication).
+    """
+    meta = {"title": None, "authors": [], "year": None, "venue": None, "doi": None, "url": None}
+    meta_title, meta_author = _pdf_meta_title_author(pdf_path, fitz)
+    if blocks:
+        text_title = _title_from_font_lines(*_page1_font_lines(pdf_path, fitz)) or \
+            _title_from_first_blocks(blocks)
+        meta["title"] = _choose_title(text_title, meta_title)
+    elif meta_title:
+        meta["title"] = meta_title
+    if meta_author:
+        meta["authors"] = _split_authors(meta_author)
+    page1 = [b for b in blocks if b.get("page") == 1 and (b.get("text") or "").strip()]
     # year: first 4-digit year on page 1
     for b in page1:
         m = re.search(r"\b(19|20)\d{2}\b", b["text"])
@@ -204,6 +442,12 @@ def _extract_meta(blocks: list, case: dict) -> dict:
                 meta[v] = case.get(k)
         if isinstance(case.get("authors"), list):
             meta["authors"] = case["authors"]
+    if not meta["authors"]:
+        meta["authors_note"] = (
+            "作者未能可靠拆分（作者行/机构行/邮箱行混排，或 PDF 无作者元数据），"
+            "保持 authors=[] 而不编造；如 case.json 提供 authors 字段则优先采用，"
+            "或人工核对提取正文第 1 页后补录。"
+        )
     return meta
 
 
@@ -340,6 +584,7 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     kind, path, text = _find_material(in_dir)
     meta = {"kind": kind, "file": str(path) if path else "", "pages": 0, "text_layer": None}
     blocks, segments = [], []
+    fitz = None
     if kind == "pdf":
         fitz = _try_import_fitz()
         meta["pages"] = _page_count(path, fitz)
@@ -360,7 +605,8 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
         return {"meta": meta, "segments": [], "full_text": ""}
 
     case = _read_case(in_dir)
-    pub = _extract_meta(blocks, case)
+    pdf_path = path if kind == "pdf" else None
+    pub = _extract_meta(blocks, case, pdf_path=pdf_path, fitz=fitz)
     pub["pages"] = meta["pages"]
 
     wk_dir.mkdir(parents=True, exist_ok=True)
@@ -368,10 +614,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.2",
+                                                "version": "1.1.3",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.2",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.3",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -391,6 +637,13 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
         C.record_degradation(result, "PDF has no text layer; OCR required", "extract")
     if kind == "pdf" and meta["text_layer"] is None and not segments:
         C.record_degradation(result, "no PDF text tool available (pymupdf/pdftotext); cannot verify text layer", "extract")
+    if pub.get("authors_note") and not pub.get("authors"):
+        C.record_degradation(
+            result,
+            "authors could not be separated from author/affiliation/email lines or document metadata; "
+            "authors kept empty (see provenance.paper.authors_note), nothing fabricated",
+            "extract.meta",
+        )
     return {"meta": meta, "segments": segments, "full_text": full_text}
 
 
@@ -472,7 +725,8 @@ def _quote_support_missing(assertion: dict, qn: str) -> bool:
     return False
 
 
-def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set, max_page: int):
+def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set, max_page: int,
+                      alt_text: str = ""):
     """Return (checks, warnings, quote_match_forms).
 
     Each check: {id, kind, pass, problems}. quote_match_forms maps evidence id
@@ -480,7 +734,10 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
     ("hyphen_removed" = raw PDF "-\n" form, "hyphen_kept" = caller-normalised
     "English-to-German" form); empty list = not found in the source.
 
-    full_text is the corpus; normalization is applied inside quote_match.
+    full_text is the primary corpus (segment order); alt_text is an optional
+    second faithful ordering (content/column-major plain-text extraction) that
+    is consulted only when the primary corpus does not contain the quote — it
+    resolves multi-line quotes interrupted by two-column layout breaks.
     """
     ev_ids = {e.get("id") for e in evidence if isinstance(e, dict)}
     ev_quote_ok = {}
@@ -491,7 +748,7 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
             continue
         eid = e.get("id")
         q = e.get("quote", "")
-        matched, forms = C.quote_match(q, full_text)
+        matched, forms = C.quote_match(q, full_text, alt_corpus=alt_text)
         ev_quote_ok[eid] = bool(q) and matched
         ev_quote_norm[eid] = C.normalize_quote(q)
         quote_match_forms[eid] = forms
@@ -618,6 +875,41 @@ def _coverage_of(assertions: list, evidence: list, checks: list, provenance: dic
     }
 
 
+def _alt_text_corpus(segments_data: dict) -> str:
+    """Second faithful ordering of the source text (content/column-major order).
+
+    Layout-ordered extraction (fitz blocks / pdftotext -layout) of a two-column
+    PDF interleaves the two columns line by line, so a multi-line quote that
+    spans a column break is not contiguous in the primary corpus. Plain
+    `pdftotext` emits the content stream order (left column fully, then the
+    right column), which keeps each column contiguous and lets the verbatim
+    quote match. Same characters, same pages — only line order differs, so the
+    verbatim guarantee is unchanged. '' when unavailable.
+    """
+    if not isinstance(segments_data, dict):
+        return ""
+    smeta = segments_data.get("meta") or {}
+    src = smeta.get("file", "")
+    if smeta.get("kind") != "pdf" or not src:
+        return ""
+    p = Path(src)
+    if not p.is_file():
+        return ""
+    rc, out, _ = C.run_cmd(["pdftotext", str(p), "-"], timeout=300)
+    if rc == 0 and out.strip():
+        return out
+    fitz = _try_import_fitz()
+    if fitz is not None:
+        try:
+            doc = fitz.open(str(p))
+            out = "\n".join(doc[pg].get_text() for pg in range(doc.page_count))
+            doc.close()
+            return out
+        except Exception:
+            return ""
+    return ""
+
+
 def _run_check(wk_dir: Path, skill_root: Path) -> dict:
     """Shared check logic (used by check/finalize/demo). Returns verification dict."""
     segments_data = C.read_json(wk_dir / "segments.json", {})
@@ -625,6 +917,9 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
     # Raw corpus (whitespace-only join); soft line-break hyphenation is resolved
     # inside quote_match, in both directions (hyphen_removed / hyphen_kept).
     full_text = "\n".join(s["text"] for s in segments)
+    # Alternate content-order corpus: only consulted when the primary corpus
+    # does not contain a quote (two-column column-break interruptions).
+    alt_text = _alt_text_corpus(segments_data)
     max_page = max((s["page"] for s in segments), default=1)
 
     predicates = C.read_json(skill_root / "resources" / "predicates.json", {})
@@ -634,7 +929,7 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
     assertions = data.get("assertions", [])
     evidence = data.get("evidence", [])
     checks, warnings, quote_match_forms = _validate_objects(
-        assertions, evidence, full_text, vocab, max_page)
+        assertions, evidence, full_text, vocab, max_page, alt_text=alt_text)
     fail_count = sum(1 for c in checks if not c["pass"])
     dedup = _dedup_check(assertions)
     verification = {
@@ -744,9 +1039,35 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
                        "problems": [p for c in demo_checks for p in c.get("problems", [])],
                        "locator_mismatch": locator_mismatch,
                        "section_mismatch": section_mismatch}
+
+    # 1.1.3 regression: a multi-line quote interrupted by a two-column layout
+    # break (other column interleaved inside the quote) must fail in the
+    # primary y-sorted corpus but match in the content/column-major alt corpus.
+    interleaved = "BERT is designed to pretrain deep\nRIGHT COLUMN LINE\nbidirectional representations"
+    plain_order = "BERT is designed to pretrain deep bidirectional representations"
+    col_quote = "BERT is designed to pretrain deep bidirectional representations"
+    col_primary, _ = C.quote_match(col_quote, interleaved)
+    col_alt, col_forms = C.quote_match(col_quote, interleaved, alt_corpus=plain_order)
+    col_alt_ok = bool((not col_primary) and col_alt and col_forms)
+    col_neg, _ = C.quote_match("text that exists nowhere", interleaved, alt_corpus=plain_order)
+    col_neg_ok = bool(not col_neg)
+
+    # 1.1.3 regression: a full first-page title must be preferred over truncated
+    # PDF metadata (metadata is a prefix of the on-page title), and metadata wins
+    # when it is fuller.
+    title_pref_ok = (
+        _choose_title("BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+                      "BERT: Pre-training of Deep Bidirectional Transformers for")
+        == "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"
+        and _choose_title("A Short Title", "A Short Title: The Complete and Full Version")
+        == "A Short Title: The Complete and Full Version"
+    )
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "demo_20_assertions": {"ok": demo_ok, **demo_detail},
+        "column_break_alt_corpus": {"ok": col_alt_ok, "forms": col_forms},
+        "alt_corpus_no_false_positive": {"ok": col_neg_ok},
+        "title_preference": {"ok": title_pref_ok},
     }, ensure_ascii=False))
 
 
@@ -835,12 +1156,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.2", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.3", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.2",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.3",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1000,7 +1321,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.2"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.3"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

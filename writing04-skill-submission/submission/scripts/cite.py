@@ -22,7 +22,7 @@
              仅年份+出处等元数据的条目跳过不判；零重叠标 claim_entry_mismatch 待复核）
              + 可选 CrossRef DOI 核验（WEEKLY_ALLOW_NETWORK=1 时启用，8 秒超时，
              失败自动降级离线并如实记录）；存在 mismatch 或网络核验失败时退出码 1
-  selftest  负例：编号缺条目/编号断裂/重复条目/重排顺序/去重合并/DOI 格式/论断级重定位/
+  selftest  负例：编号缺条目/编号断裂/重复条目/重排顺序/去重合并/已合并对不再列为候选/DOI 格式/论断级重定位/
              著者-出版年提取/脚注提取/区间压缩/嵌套字段 JSON 解析
   finalize  无条件组装 manuscript.md + bibliography.csv + bibliography.bib + ledger.csv
              + dedup_report.md + citation_placement.json + result.json（含 output_contract 回填）
@@ -472,9 +472,18 @@ def _find_duplicates(entries: list) -> dict:
             strong_groups.append({"basis": basis, "entry_indices": idxs,
                                   "keys": [entries[i].get("key") for i in idxs]})
     # candidate: authors + year + title prefix (same author, same year, similar title)
+    # 1.4.3：强判据（DOI 相同 / 题名归一相同）已合并的条目对不再列为候选/进 pending_human。
+    strong_canon = list(range(len(entries)))
+    for g in strong_groups:
+        idxs = sorted(g["entry_indices"])
+        keep = idxs[0]
+        for idx in idxs:
+            strong_canon[idx] = keep
     cand_seen = set()
     for i in range(len(entries)):
         for j in range(i + 1, len(entries)):
+            if strong_canon[i] == strong_canon[j]:
+                continue
             a_i, a_j = _norm_authors(entries[i].get("authors", "")), _norm_authors(entries[j].get("authors", ""))
             if not a_i or not a_j or a_i != a_j:
                 continue
@@ -519,6 +528,18 @@ def _merge_entries(entries: list, groups: list) -> tuple:
                         base[field] = dj[field]
         merged.append(base)
     return merged, canonical_of
+
+
+_BASIS_LABELS = {
+    "doi": "DOI 完全相同（identical DOI）",
+    "title_normalized": "题名归一化后完全相同（identical normalized title）",
+    "authors_year_title_prefix": "作者+年份+题名前缀相同（same author + year + title prefix）",
+}
+
+
+def _basis_label(basis: str) -> str:
+    """Human-readable merge-criterion label used in dedup_report.md (1.4.3)."""
+    return _BASIS_LABELS.get(basis or "", basis or "unknown")
 
 
 def cmd_dedup(wk_dir: Path, result: dict) -> dict:
@@ -1418,7 +1439,7 @@ def _crossref_check_doi(doi: str, timeout: int = 8) -> dict:
     import urllib.request
     url = "https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="")
     req = urllib.request.Request(url, headers={
-        "User-Agent": "citation-management-skill/1.4.2 (mailto:offline-first;no-spam)"})
+        "User-Agent": "citation-management-skill/1.4.3 (mailto:offline-first;no-spam)"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
@@ -1705,6 +1726,32 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
     renumbered_ok = (len(merged) == 2 and canonical_of[2] == 0)
     cases.append(("dedup_merge_renumber", [3, 1, 2], entries, "dedup_merge_renumber"))
     (caught if renumbered_ok else missed).append("dedup_merge_renumber")
+    # 1.4.3：强判据已合并的对（Devlin NAACL + arXiv 同题名）不得再进候选/ pending_human；
+    # 未被强判据合并的真实候选（作者+年份+题名前缀相同）仍须报告
+    merged_pair_entries = [
+        entry("devlin2019bert", "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+              "10.18653/v1/N19-1423", "Devlin, Jacob and Chang, Ming-Wei", "2019"),
+        entry("devlin2019bertarxiv", "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+              "10.48550/arXiv.1810.04805", "Devlin, Jacob and Chang, Ming-Wei", "2019"),
+    ]
+    merged_pair_groups = _find_duplicates(merged_pair_entries)
+    real_cand_entries = [
+        entry("smith2019a", "On the theory of deep learning generalization bounds in the overparameterized regime",
+              "", "Smith, A", "2019"),
+        entry("smith2019b", "On the theory of deep learning generalization bounds in the underparameterized regime",
+              "", "Smith, A", "2019"),
+    ]
+    real_cand_groups = _find_duplicates(real_cand_entries)
+    merged_pair_not_candidate_ok = (
+        len(merged_pair_groups["strong"]) == 1
+        and merged_pair_groups["strong"][0]["basis"] == "title_normalized"
+        and merged_pair_groups["candidate"] == []
+        and len(real_cand_groups["strong"]) == 0
+        and len(real_cand_groups["candidate"]) == 1
+        and real_cand_groups["candidate"][0]["basis"] == "authors_year_title_prefix"
+    )
+    cases.append(("merged_pair_not_relisted_as_candidate", None, None, "merged_pair_not_relisted_as_candidate"))
+    (caught if merged_pair_not_candidate_ok else missed).append("merged_pair_not_relisted_as_candidate")
     # DOI format
     bad_doi = bool(not _DOI_RE.match("10.1234")) and bool(_DOI_RE.match("10.1234/abc.def"))
     cases.append(("doi_format", None, None, "doi_format"))
@@ -2084,12 +2131,17 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         w.writeheader()
         for l in ledger:
             w.writerow({k: l.get(k, "") for k in ("original_key", "old_number", "new_number", "action", "note")})
-    # dedup_report.md
+    # dedup_report.md（1.4.3：每组写明合并判据的中文+英文表述，不再用机器码/泛泛说明）
     lines = ["# 去重报告", ""]
     for m in dedup:
-        lines.append(f"- 保留 `{m.get('kept_key')}`，合并 {m.get('merged_keys')}；依据：{m.get('basis')}")
+        kept = m.get("kept_key")
+        merged_keys = m.get("merged_keys") or []
+        label = _basis_label(m.get("basis", ""))
+        lines.append(f"- 保留 `{kept}`，合并 {merged_keys}；合并判据：{label}")
     for c in candidates:
-        lines.append(f"- 候选（未自动合并）：{c.get('keys')}；依据：{c.get('basis')}；需人工确认")
+        keys = c.get("keys") or []
+        label = _basis_label(c.get("basis", ""))
+        lines.append(f"- 候选（未自动合并）：{keys}；判据：{label}；需人工确认")
     (out_dir / "dedup_report.md").write_text("\n".join(lines), encoding="utf-8")
 
     # citation -> entry -> claim-sentence evidence map (citation_placement 优先)
@@ -2222,7 +2274,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         result.setdefault("uncertainty", []).append("存在未同步引用/重复条目/元数据缺失，详见 verification.json。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效文献条目，需人工确认文献库与稿件。")
-    result["runtime"]["script_versions"] = {"cite_py": "1.4.2"}
+    result["runtime"]["script_versions"] = {"cite_py": "1.4.3"}
     result["runtime"]["elapsed_seconds"] = result.get("runtime", {}).get("elapsed_seconds", 0)
     C.write_result(result)
     print(json.dumps({"status": status, "entries": len(entries), "dedup": len(dedup),

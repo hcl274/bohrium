@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.3（2026-12-01）
+
+修复（bert.pdf 两栏真实论文复审发现）：
+
+- **标题不再截断**：此前 title 取第 1 页首个 ≥3 词块，两栏论文多行标题只剩第一行（"…Transformers for"）。现在按第 1 页**最大字号行**聚合出完整标题（PyMuPDF span 几何 → `pdftotext -bbox` 降级 → 首块启发式兜底），并同时读取 PDF 元数据标题（fitz/pdfinfo）；两个候选取更完整者（一方是另一方前缀时保留全文），截断的首行或截断的元数据标题都不会再漏出。
+- **作者诚实降级**：作者无法与机构/邮箱行可靠拆分（或 PDF 无作者元数据）时保持 `authors=[]`，并写 `provenance.paper.authors_note` 说明 + result.json `degradations[]` 记录，不编造；case.json 提供 `authors` 时仍优先采用。
+- **双栏跨栏 quote 兜底匹配**：布局顺序提取会把右栏文字插进横跨栏缝的多行 quote 导致 `bad_quote`。`quote_match` 新增可选 `alt_corpus`（内容流/column-major 顺序的纯文本提取，`pdftotext` 无 -layout → fitz 原文顺序降级）：主语料未命中时才查备用语料，两种顺序都是同一页面的原文字符、只差行序，逐字保证不变。README/SKILL.md 说明该限制并建议**优先使用单行 quote**。
+- selftest 新增三组回归：跨栏 quote 主语料失败/备用语料命中、备用语料不产生假阳性、标题候选完整性偏好。
+- 版本 1.1.2 → 1.1.3（SKILL.md frontmatter、脚本工具版本、README、example_result.json、schema.json 增加 `authors_note` 字段说明）。
+
+验证：bert.pdf（16 页/959 段）extract 得到完整标题 "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"、authors=[] + authors_note + degradation；selftest 7/7 + 20 条样例回归 + 新增 3 组回归全部通过；demo 合成/真实 PDF 两路径 status 正常；连字符双向匹配、文本层三态、1.1.2 真实 PDF 清理修复均保持不回归。
+
 ## 1.1.2（2026-12-01）
 
 修复（bert.pdf 真实论文端到端测试发现）：

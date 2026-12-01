@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 1.3.3
+
+- S4 数字核验改为整词匹配（verify.py）：数字 token 按千分位分组归一化（10,000↔10000）后做**整词**比对，不再做任意子串包含。修复两类漏报：arXiv 水印 "2106" 含 "10" 导致 10,000×→9,000× 漏报、175B→176B 因 `\b` 边界不被当作数字 token 而漏报；28.5↔28.4 等小数改动、10,000↔10000 写法差异不误报。新增 selftest 负例（水印 2106 + 10,000→9,000、175B→176B、28.5→28.4 必须捕获）+ 正例对照（数字全保留时水印 2106 不误报）。
+- 字母间隔排版识别（prepare.py，PDF/TXT 两条路径）：`R EFERENCES`、`R E F E R E N C E S`、`参 考 文 献` 等字母间隔标题经归一化（`_common.collapse_letterspacing`）后识别，参考文献区正确开启；区内无 `[N]` 编号的条目（作者+年份/venue/arXiv/URL 特征）判 ref，不再整区误归正文。
+- 标题提取修复（finalize.py）：先归一化字母间隔再检测标题；标题块与作者/机构/邮箱合并在一行时，title 只取标题样式的开头部分（尾部人名簇在作者标记后裁剪），`document.authors` 诚实列出可确定的作者簇、分离失败置空并在 `document.notes` 说明，不再把整条合并行当作 title（lora.pdf → "LORA: LOW-RANK ADAPTATION OF LARGE LAN-GUAGE MODELS"）。
+- 版本 1.3.2 → 1.3.3（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.2
 
 - finalize 门禁顺序 bug 修复：output_contract 检查在 primary_result/evidence 组装之前执行，契约点名这两个字段时被误判缺失、status 被压成 partial；改为用组装后的视图检查（lora.pdf 全译 959/959 段后 status=ok、coverage 1.0、fail_count=0；注入缺陷 10,000×→9,000× 被 verify 正确捕获）。

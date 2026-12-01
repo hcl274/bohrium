@@ -1,6 +1,6 @@
 # scientific-pdf-evidence-extractor
 
-面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.10.1）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单；PPTX 仅为可选演示。本包不含官方案例、答案、得分或反馈；`benchmarks/` 与 `characterization.json` 是本包自带的可复现自查材料。
+面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.10.2）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单；PPTX 仅为可选演示。本包不含官方案例、答案、得分或反馈；`benchmarks/` 与 `characterization.json` 是本包自带的可复现自查材料。
 
 ## 安装与依赖
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.2）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.3）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.2"
+_VERSION = "1.3.3"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -74,6 +74,30 @@ def _norm_num(raw: str) -> str:
 
 def _digits_only(raw: str) -> str:
     return re.sub(r"\D", "", raw)
+
+
+# 词形数量级（"175 billion" ≡ "175,000,000,000"）：C5 数值保真等价比较用
+_WORD_SCALE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(trillion|billion|million|thousand)\b",
+    re.IGNORECASE,
+)
+_WORD_SCALE_MULT = {"trillion": 1e12, "billion": 1e9, "million": 1e6, "thousand": 1e3}
+
+
+def _word_scaled_values(text: str) -> dict:
+    """找出文本中「数字 + 数量级词」并展开为数值：
+    {"175": [175000000000.0], "1.5": [1500000000.0]} —— 键是去逗号后的数字串。"""
+    out = {}
+    for m in _WORD_SCALE_RE.finditer(text or ""):
+        n = _norm_num(m.group(1))
+        if not n:
+            continue
+        try:
+            v = float(n) * _WORD_SCALE_MULT[m.group(2).lower()]
+        except ValueError:
+            continue
+        out.setdefault(n, []).append(v)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -231,16 +255,83 @@ _CORE_HEADING = re.compile(
     re.IGNORECASE,
 )
 
+# 作者/单位行判据（标题与 heading_uncertainty 共用）：
+# 脚注标记（†‡✝）、邮箱、机构词、≥6 个 Title-Case 人名 token（占字母词 ≥90%）
+# 或多逗号人名列表。真实标题很少同时命中这些信号。
+_NAME_TOKEN_RE = re.compile(r"^[A-Z][a-z'’-]+(?:-[A-Z][a-z'’-]+)*$")
+_AFFIL_RE = re.compile(
+    r"\b(?:University|Universities|College|Institute|Laboratory|Department|School|"
+    r"Inc|Ltd|LLC|Corp|GmbH)\b\.?",
+    re.IGNORECASE,
+)
+
+
+def _author_like(text: str) -> bool:
+    """是否像作者/单位行（多个人名、脚注标记、邮箱、机构、多逗号名单）。"""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if re.search(r"[†‡✝∗]", t):
+        return True
+    if "@" in t:
+        return True
+    cleaned = re.sub(r"[†‡✝∗*]", "", t)
+    words = cleaned.split()
+    alpha = [w for w in words if re.search(r"[A-Za-z]", w)]
+    if not alpha:
+        return False
+    names = [w for w in alpha if _NAME_TOKEN_RE.match(w)]
+    n_alpha = len(alpha)
+    if len(names) >= 6 and len(names) >= 0.9 * n_alpha:
+        return True
+    commas = t.count(",")
+    if _AFFIL_RE.search(t) and (commas >= 1 or len(names) >= 3):
+        return True
+    if commas >= 2 and len(names) >= 4 and len(names) >= 0.8 * n_alpha:
+        return True
+    return False
+
+
+# 字母附录标题："A Details of Common Crawl Filtering" / "F Additional Samples…"
+_APPENDIX_LETTER_RE = re.compile(r"^([A-Z])\s{1,10}\S")
+
+
+def _is_appendix_letter_heading(text: str) -> bool:
+    """单字母 + 标题（如附录 A–H）。这类标题一律不算核心章节。"""
+    return bool(_APPENDIX_LETTER_RE.match((text or "").strip()))
+
+
+def _title_case_line_ok(t: str, max_words: int = 8) -> bool:
+    """标题形态：首字符大写或中文、无句末标点、≤max_words 词、
+    除短功能词外各词首字母大写（Title Case），用于排除断行残句。"""
+    if t[-1] in ".。;；,，:：!！?":
+        return False
+    first = t[0]
+    if not (first.isupper() or re.search(r"[\u4e00-\u9fff]", first)):
+        return False
+    words = t.split()
+    if not words or len(words) > max_words:
+        return False
+    for w in words:
+        wl = w.lower()
+        if wl in _HEADING_EXEMPT_WORDS or not w[0].isalpha() or re.search(r"[\u4e00-\u9fff]", w):
+            continue
+        if not w[0].isupper():
+            return False
+    return True
+
 
 def _is_heading(text: str) -> bool:
-    """判别一行是否为标题。三类来源：
+    """判别一行是否为标题。四类来源：
 
     * markdown `#` 标题：直接信任；
-    * 编号标题（`1`/`3.2.1`）：短、不以句末标点结尾、编号后首词大写或含中文，
-      避免把 "5 mM NaCl at 25 C" 之类的句首数字误切成标题；
+    * 编号标题（`1`/`3.2.1`）：短、不以句末标点结尾、编号后首词大写或含中文；
+      3 位以上数字 + 句点开头（如年份 "1633. He learned…"）是句子而非标题；
     * 关键词标题（Abstract/Results/…）：必须是「标题形态」——首字母大写或中文、
       不以句末标点结尾、≤8 词、除短功能词外各词首字母大写（Title Case），
-      从而把 "results to the base model." 这类断行残句挡在标题之外。
+      从而把 "results to the base model." 这类断行残句挡在标题之外；
+    * 字母标题（"A Details of Common Crawl Filtering"）：单字母 + Title Case 标题，
+      附录（A–H）由 detect_sections 标记为非核心。
     """
     t = text.strip()
     if not t or len(t) > 80:
@@ -250,6 +341,9 @@ def _is_heading(text: str) -> bool:
     numbered = bool(re.match(r"^\d", t))
     if numbered:
         if not _HEADING_NUMBER_RE.match(t):
+            return False
+        # 年份/日期式句子开头（"1633. He learned …"）不是章节编号
+        if re.match(r"^\d{3,}\.\s", t):
             return False
         if t[-1] in ".。;；,，:：!！?":
             return False
@@ -263,42 +357,59 @@ def _is_heading(text: str) -> bool:
         if not (first[0].isupper() or re.search(r"[\u4e00-\u9fff]", first)):
             return False
         return True
+    if _APPENDIX_LETTER_RE.match(t):
+        # 单字母 + 标题：后续必须是标题形态（"A model of…" 这类句子开头不通过）
+        m = _APPENDIX_LETTER_RE.match(t)
+        rest = t[m.end(1):].strip()
+        return _title_case_line_ok(rest)
     if not _HEADING_KEYWORD_RE.match(t):
         return False
-    if t[-1] in ".。;；,，:：!！?":
-        return False
-    first = t[0]
-    if not (first.isupper() or re.search(r"[\u4e00-\u9fff]", first)):
-        return False
-    words = t.split()
-    if len(words) > 8:
-        return False
-    for w in words:
-        wl = w.lower()
-        if wl in _HEADING_EXEMPT_WORDS or not w[0].isalpha() or re.search(r"[\u4e00-\u9fff]", w):
-            continue
-        if not w[0].isupper():
-            return False
-    return True
+    return _title_case_line_ok(t)
 
 
-def _heading_suspicion(text: str) -> str:
+def _heading_suspicion(text: str, prev_text: str = "", next_text: str = "") -> str:
     """返回「像标题但未被 _is_heading 接受」的原因（用于 heading_uncertainty），
-    非可疑行返回空串。只收录短行，避免把正文句子刷进不确定性清单。"""
+    非可疑行返回空串。只收录短行，并排除表格/诗歌/QA 模板噪声：
+
+    * 含箭头/冒号/特殊符号的行（"Context → The City"、"Figure 6.1: …"）；
+    * 作者/单位行（"Johns Hopkins University, OpenAI"）；
+    * 数字列 token（"GPT-3 Zero-Shot 20.5"）、全大写行（"SOME TREES"）；
+    * 与相邻行同为标题形态（表格行/诗句成片出现，真标题通常是孤立的）；
+    * 关键词残片仅当行足够短（≤7 词），长句 "background information and …"
+      不再进入清单。
+    """
     t = (text or "").strip()
     if not t or len(t) > 80:
         return ""
     words = t.split()
     if not words or len(words) > 12:
         return ""
-    if re.search(r"[=()\[\]{}<>√∑∏∫∂∇≈∈@∗*©]", t):
+    if re.search(r"[=()\[\]{}<>√∑∏∫∂∇≈∈@∗*©→←↔^]", t):
+        return ""
+    if ":" in t:
+        return ""
+    if _author_like(t):
         return ""
     # 同一词反复出现（作者名列表/表格列头 "The The The"）不算标题
     for w in words:
         if len(w) >= 2 and sum(1 for x in words if x.lower() == w.lower()) >= 3:
             return ""
     if _HEADING_KEYWORD_RE.match(t):
-        return "heading_keyword_fragment"
+        return "heading_keyword_fragment" if len(words) <= 7 else ""
+    # 数字列 token（≥2 位数字且字母占比 <30%）→ 表格行
+    if any(re.search(r"\d{2,}", w) and sum(c.isalpha() for c in w) < 0.3 * len(w)
+           for w in words):
+        return ""
+    alpha = [w for w in words if w[0].isalpha()]
+    # 全大写行（诗题/横幅）不是待复核的章节标题
+    if len(alpha) >= 2 and all(w.isupper() for w in alpha):
+        return ""
+    # 相邻行也呈标题形态 → 表格/诗句带，不是孤立的疑似标题
+    if _looks_like_heading(prev_text) or _looks_like_heading(next_text):
+        return ""
+    # 前一行是短标题带成员（诗句/署名带）→ 同样剔除
+    if _looks_title_band(prev_text):
+        return ""
     if _looks_like_heading(t):
         return "title_case_short_line"
     return ""
@@ -334,32 +445,68 @@ def _looks_like_heading(text: str) -> bool:
     return all(w[0].isupper() for w in alpha)
 
 
+def _looks_title_band(text: str) -> bool:
+    """前一行是否像「诗句/短标题带」成员：短行、无句末标点、无数字、
+    2–6 词且至少一个首字母大写词（用于把署名行 "Wallace Stevens" 之类
+    从 heading_uncertainty 中剔除，而真标题通常是孤立的）。"""
+    t = (text or "").strip()
+    if not t or len(t) > 40 or t[-1] in ".。;；,，:：!！?":
+        return False
+    words = t.split()
+    if not (2 <= len(words) <= 6):
+        return False
+    if any(ch.isdigit() for ch in t):
+        return False
+    return any(w[0].isupper() for w in words if w[0].isalpha())
+
+
 def detect_sections(blocks: list) -> list:
     """Group ordered blocks into sections separated by headings.
 
     Returns (sections, heading_uncertainty): 后者记录「像标题但未按标题切分」的行，
     供 Agent 复核章节切分是否漏了自定义标题。
     每节附带段落级锚点（char 区间 + sha256 + anchor_id）。
+
+    满宽行守卫：当页面存在正文宽度（跨度 ≥60）时，占页面宽度 ≥85% 的行
+    （正文行、目录行）不当作标题，避免目录里 "A Details of Common Crawl
+    Filtering        " 之类的补齐行被误切成章节。
     """
+    # 每页最大 x1 / 最小 x0（满宽行判定用）
+    page_stats = {}
+    for b in blocks:
+        p = b.get("page", 1)
+        st = page_stats.setdefault(p, [0.0, float("inf")])
+        st[0] = max(st[0], float(b.get("x1", 0) or 0))
+        st[1] = min(st[1], float(b.get("x0", 0) or 0))
     sections = []
     uncertain = []
     seen_uncertain = set()
     cur = None
-    for b in blocks:
-        if _is_heading(b["text"]):
+    for i, b in enumerate(blocks):
+        is_h = _is_heading(b["text"])
+        if is_h:
+            mx, mn = page_stats.get(b.get("page", 1), (0.0, 0.0))
+            if (mx - mn) >= 60:
+                w = float(b.get("x1", 0) or 0) - float(b.get("x0", 0) or 0)
+                if w >= 0.85 * (mx - mn):
+                    is_h = False  # 满宽行（正文/目录行）不是标题
+        if is_h:
             if cur is not None:
                 sections.append(cur)
             cur = {"id": "", "heading": _clean_heading(b["text"]), "page": b["page"],
                    "block_ids": [], "blocks": [], "text": "", "char_count": 0,
                    "level": _heading_level(b["text"]),
-                   "is_core": bool(_CORE_HEADING.search(b["text"]))}
+                   "is_core": bool(_CORE_HEADING.search(b["text"]))
+                   and not _is_appendix_letter_heading(_clean_heading(b["text"]))}
             continue
         if cur is None:
             # front matter before the first heading (title/authors/abstract)
             cur = {"id": "", "heading": "Front matter", "page": b["page"],
                    "block_ids": [], "blocks": [], "text": "", "char_count": 0,
                    "level": 0, "is_core": False}
-        reason = _heading_suspicion(b["text"])
+        prev_text = blocks[i - 1]["text"] if i > 0 else ""
+        next_text = blocks[i + 1]["text"] if i + 1 < len(blocks) else ""
+        reason = _heading_suspicion(b["text"], prev_text, next_text)
         if reason:
             key = C.normalize_quote(b["text"]).lower()
             if key not in seen_uncertain:
@@ -559,7 +706,8 @@ def _sections_from_text(text: str) -> list:
                 sections.append(cur)
             cur = {"id": "", "heading": _clean_heading(p), "page": 1, "block_ids": [],
                    "text": "", "char_count": 0, "level": _heading_level(p),
-                   "is_core": bool(_CORE_HEADING.search(p)), "paras": []}
+                   "is_core": bool(_CORE_HEADING.search(p))
+                   and not _is_appendix_letter_heading(_clean_heading(p)), "paras": []}
             continue
         if cur is None:
             cur = {"id": "", "heading": "Front matter", "page": 1, "block_ids": [],
@@ -598,18 +746,20 @@ def _sections_from_text(text: str) -> list:
 
 _TITLE_BAD_RE = re.compile(
     r"arxiv|http|www\.|doi|©|\(c\)|@|permission|journalistic|conference on|"
-    r"proceedings|∗|\*|granted|license|reproduce",
+    r"proceedings|∗|\*|granted|license|reproduce|[†‡✝]|equal\s+contribut",
     re.IGNORECASE,
 )
 
 
 def _title_line_score(text: str, indent: float, line_end: float,
-                      font_size: float | None = None) -> float | None:
+                      font_size: float | None = None,
+                      page_width: float | None = None) -> float | None:
     """Score one line as a paper title; None = not title-like.
 
-    判据：6–120 字符、首字符大写或中文、无句末标点、无版权/arXiv/作者信息、
-    字母占比足够、无高重复词（作者/单位行）；有字号时字号优先，无字号时按
-    居中程度（左缩进为主，行尾空白被裁剪时退化为纯左缩进）。
+    判据：6–120 字符、首字符大写或中文、无句末标点、无版权/arXiv/作者信息
+    （脚注标记 †‡✝、邮箱、机构词、多人名行均视为作者行）、字母占比足够、
+    无高重复词；有字号时字号优先；无字号时按居中程度打分——页面右缘由
+    page_width（页内最大 x1）估计，满宽正文行不再因大左缩进而误得高分。
     """
     t = (text or "").strip()
     if not t or not (6 <= len(t) <= 120):
@@ -619,6 +769,8 @@ def _title_line_score(text: str, indent: float, line_end: float,
     if t[-1] in ".。;；,，:：!！?":
         return None
     if _TITLE_BAD_RE.search(t):
+        return None
+    if _author_like(t):
         return None
     words = t.split()
     if len(words) > 14:
@@ -635,7 +787,17 @@ def _title_line_score(text: str, indent: float, line_end: float,
                 return None
     if font_size:
         return font_size * 1000.0 + min(len(t), 60)
-    if line_end and line_end > indent + len(t):
+    if page_width is not None and line_end:
+        right = page_width - line_end
+        if right >= 0:
+            # 居中程度对称度量，左对齐短行不因右缘大而得负分（标题常见左对齐）
+            balance = max(2.0 * min(indent, right) - abs(indent - right), 0.0)
+        else:
+            balance = float(indent)
+        # 占页宽一半以上的行更像正文/目录行，压低得分
+        if (line_end - indent) >= 0.5 * page_width:
+            balance -= 30.0
+    elif line_end and line_end > indent + len(t):
         right = line_end - indent - len(t)
         balance = 2.0 * min(indent, right) - abs(indent - right)
     else:
@@ -644,7 +806,9 @@ def _title_line_score(text: str, indent: float, line_end: float,
 
 
 def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
-    """fitz 路径：取前 2 页 span 行，按字号优先打分（论文标题通常是首页最大字）。"""
+    """fitz 路径：取前 2 页 span 行，按字号优先打分（论文标题通常是首页最大字），
+    作者/单位行（多人名、†∗ 脚注、机构、邮箱）被 _title_line_score 排除；
+    首页顶部（y 小）额外加分。"""
     cands = []
     seen = set()
     try:
@@ -659,6 +823,7 @@ def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
                 for blk in d.get("blocks", []):
                     if blk.get("type") != 0:
                         continue
+                    blk_y = (blk.get("bbox") or [0, 0, 0, 0])[1]
                     for ln in blk.get("lines", []):
                         text = "".join(sp.get("text", "") for sp in ln.get("spans", [])).strip()
                         size = max((sp.get("size", 0) for sp in ln.get("spans", [])), default=0)
@@ -671,8 +836,12 @@ def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
                         if key in seen:
                             continue
                         seen.add(key)
+                        y = float(ln.get("bbox", blk.get("bbox") or [0, 0, 0, 0])[1])
+                        if pno == 0:
+                            score += max(0.0, 20.0 - y / 6.0)  # 首页顶部优先
                         cands.append({"text": text, "page": pno + 1,
-                                      "size": round(float(size), 1), "score": score})
+                                      "size": round(float(size), 1), "score": score,
+                                      "y": round(float(y), 1)})
         finally:
             doc.close()
     except Exception:
@@ -683,8 +852,9 @@ def _title_candidates_fitz(pdf_path: Path, fitz) -> list:
 
 def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
     """pdftotext -layout 回退：在前几页的短行里按「居中程度 + 标题形态」打分。
-    版权/许可行（含 permission/reproduce/arXiv 等）被 _title_line_score 排除；
-    位于 Abstract 标题行之前的候选（即真正的首页标题区）优先于正文行。"""
+    版权/许可行与作者/单位行被 _title_line_score 排除；页面右缘按页内最大 x1
+    估计（页面确实有正文宽度时才启用），首页顶部（y 小）额外加分——论文标题
+    通常是首页最大字号的最上方一行；位于 Abstract 标题行之前的候选优先。"""
     abstract_y = None
     for b in blocks:
         if b.get("page", 99) > 1:
@@ -692,20 +862,40 @@ def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
         if (b.get("text") or "").strip().lower() == "abstract":
             abstract_y = b.get("y0")
             break
+    # 每页最大 x1 / 最小 x0：判断页面是否有满宽正文行（供右缘估计）
+    page_max_x1 = {}
+    page_min_x0 = {}
+    for b in blocks:
+        p = b.get("page", 99)
+        x1 = float(b.get("x1", 0) or 0)
+        x0 = float(b.get("x0", 0) or 0)
+        if x1 > page_max_x1.get(p, 0):
+            page_max_x1[p] = x1
+        if x0 < page_min_x0.get(p, float("inf")):
+            page_min_x0[p] = x0
     cands = []
     seen = set()
     for b in blocks:
         if b.get("page", 99) > first_pages:
             break
-        score = _title_line_score(b["text"], b.get("x0", 0) or 0, b.get("x1", 0) or 0, None)
+        pno = b.get("page", 99)
+        page_width = None
+        span = page_max_x1.get(pno, 0) - page_min_x0.get(pno, 0)
+        if span >= 60:
+            page_width = page_max_x1.get(pno, 0) or None
+        score = _title_line_score(b["text"], b.get("x0", 0) or 0,
+                                  b.get("x1", 0) or 0, None, page_width)
         if score is None:
             continue
         key = C.normalize_quote(b["text"]).lower()
         if key in seen:
             continue
         seen.add(key)
+        y = float(b.get("y0", 0) or 0)
+        if pno == 1:
+            score += max(0.0, 20.0 - y / 6.0)  # 首页顶部优先
         cands.append({"text": b["text"].strip(), "page": b["page"],
-                      "y": b.get("y0", 0), "score": round(score, 2)})
+                      "y": y, "score": round(score, 2)})
     if abstract_y is not None:
         cands.sort(key=lambda c: (0 if c["y"] < abstract_y else 1, -c["score"], c["page"]))
     else:
@@ -722,6 +912,8 @@ def _title_basic_ok(t: str) -> bool:
     if t[-1] in ".。;；,，:：!！?":
         return False
     if _TITLE_BAD_RE.search(t):
+        return False
+    if _author_like(t):
         return False
     letters = sum(1 for ch in t if ch.isalpha() or re.search(r"[\u4e00-\u9fff]", ch))
     return letters >= 0.5 * len(t)
@@ -779,6 +971,12 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
             meta["title_candidates"] = _title_candidates_blocks(blocks)
         if meta["title_candidates"]:
             meta["title"] = meta["title_candidates"][0]["text"]
+            # 已选中的论文标题是「首部信息」而非待切分的章节，不重复列入疑似清单
+            title_norm = C.normalize_quote(meta["title"]).lower()
+            heading_uncertainty = [
+                h for h in heading_uncertainty
+                if C.normalize_quote(h["heading"]).lower() != title_norm
+            ]
     elif kind in ("text", "embedded"):
         meta["text_layer"] = True
         sections, heading_uncertainty = _sections_from_text(text)
@@ -1108,7 +1306,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
 
     # C4–C6 机械预警（advisory，不阻断 status，写入 warnings 供逐条复核）
     warnings = _advisory_warnings(paper_card, section_notes, knowledge, sections,
-                                  idx.get("numbers") or [])
+                                  idx.get("numbers") or [], source_text=full_text)
 
     verification = {
         "checks": checks,
@@ -1150,7 +1348,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
 
 
 def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
-                       sections: list, doc_numbers: list | None = None) -> list:
+                       sections: list, doc_numbers: list | None = None,
+                       source_text: str | None = None) -> list:
     """C4 知识点去重 / C5 数值保真 / C6 出处归属 —— 只预警不阻断，逐条人工核对。"""
     warnings = []
 
@@ -1169,6 +1368,7 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
 
     # C5：数值保真 —— 原文数值集取文档级全集（含标题/表格/脚注行），按数值
     # 相等（float）匹配：真实脚注值 6.0/9.5 等不再误报；仍支持位数颠倒检测。
+    # 词形数量级与数字写法等价："175 billion" ≡ "175,000,000,000"。
     src_vals = {}
     src_nums = set()
     if doc_numbers:
@@ -1184,6 +1384,10 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
             src_vals.setdefault(float(n), n)
         except ValueError:
             pass
+    # 原文词形数量级展开（"175 billion" → 175000000000.0）并入数值集
+    for n, vals in _word_scaled_values(source_text or "").items():
+        for v in vals:
+            src_vals.setdefault(v, n)
     note_fields = [str(paper_card.get(k) or "") for k in paper_card]
     for sn in section_notes:
         note_fields.append(str(sn.get("results") or ""))
@@ -1191,7 +1395,10 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
         note_fields.append(str(sn.get("conclusion") or ""))
     for kp in knowledge:
         note_fields.append(str(kp.get("definition") or ""))
-    note_nums = _NUM_TOKEN_RE.findall(" ".join(note_fields))
+    note_text = " ".join(note_fields)
+    note_nums = _NUM_TOKEN_RE.findall(note_text)
+    # 笔记侧词形展开（"175 billion"）：其展开值命中原文数值集也算核对通过
+    note_scaled = _word_scaled_values(note_text)
     seen_warn = set()
     for raw in note_nums:
         n = _norm_num(raw)
@@ -1199,8 +1406,9 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
             f = float(n)
         except ValueError:
             f = None
+        scaled_ok = any(v in src_vals for v in note_scaled.get(n, []))
         if (n in src_nums or (f is not None and f in src_vals)
-                or raw in seen_warn):
+                or scaled_ok or raw in seen_warn):
             continue
         digits = _digits_only(n)
         if len(digits) < 2:
@@ -1808,6 +2016,64 @@ def cmd_selftest() -> None:
                 u["heading"] == "results to the base model." for u in _unc),
         }
 
+        # --- 字母附录标题：A–H 被识别为非核心章节（回归 1.3.3）---
+        results["appendix_letter_headings"] = {
+            "appendix_a_heading": _is_heading("A        Details of Common Crawl Filtering"),
+            "appendix_f_heading": _is_heading("F   Additional Samples from GPT-3"),
+            "appendix_h_heading": _is_heading("H     Results on All Tasks for All Model Sizes"),
+            "sentence_a_rejected": not _is_heading("A possession of the heart."),
+            "sentence_a_lower_rejected": not _is_heading("A model of reading order"),
+        }
+        appx_blocks = [
+            {"id": "x1", "page": 43, "x0": 0, "y0": 0, "y1": 12,
+             "text": "B        Details of Model Training", "x1": 34},
+            {"id": "x2", "page": 43, "x0": 0, "y0": 12, "y1": 24,
+             "text": "Appendix body text about training details.", "x1": 124},
+        ]
+        _appx_secs, _ = detect_sections(appx_blocks)
+        results["appendix_non_core"] = {
+            "headings": [s["heading"] for s in _appx_secs],
+            "appendix_core_flags": [s.get("is_core") for s in _appx_secs],
+            "appendix_not_core": all(not s.get("is_core") for s in _appx_secs),
+        }
+
+        # --- 年份式句首 "1633. He learned …" 不是标题（回归 1.3.3）---
+        results["numbered_heading_guard"] = {
+            "year_sentence_rejected": not _is_heading(
+                "1633. He learned their language and culture, writing extensively about"),
+            "real_numbered_kept": _is_heading("3.9.4 News Article Generation"),
+            "real_short_numbered_kept": _is_heading("1 Introduction"),
+            "lowercase_continuation_rejected": not _is_heading("5 mM NaCl at 25 C."),
+        }
+
+        # --- heading_uncertainty 收窄：表格行/箭头行/全大写行不刷屏（回归 1.3.3）---
+        noise_blocks = [
+            {"id": "n1", "page": 11, "x0": 0, "y0": 0, "y1": 12, "text": "Setting               PTB", "x1": 30},
+            {"id": "n2", "page": 11, "x0": 0, "y0": 12, "y1": 24, "text": "GPT-3 Zero-Shot       20.5", "x1": 30},
+            {"id": "n3", "page": 11, "x0": 0, "y0": 24, "y1": 36, "text": "Context →          The City", "x1": 30},
+            {"id": "n4", "page": 11, "x0": 0, "y0": 36, "y1": 48, "text": "SOME TREES", "x1": 30},
+            {"id": "n5", "page": 11, "x0": 0, "y0": 48, "y1": 60, "text": "Figure 6.1: Racial Sentiment Across Models", "x1": 30},
+            {"id": "n6", "page": 11, "x0": 0, "y0": 60, "y1": 72, "text": "Body text between suspicious lines.", "x1": 124},
+            {"id": "n7", "page": 11, "x0": 0, "y0": 72, "y1": 84, "text": "Problem Formulation", "x1": 30},
+            {"id": "n8", "page": 11, "x0": 0, "y0": 84, "y1": 96, "text": "background information and cannot memorize the answer to a specific question.", "x1": 124},
+        ]
+        _nsecs, _nunc = detect_sections(noise_blocks)
+        _nunc_heads = [u["heading"] for u in _nunc]
+        results["heading_uncertainty_narrowed"] = {
+            "uncertain": _nunc_heads,
+            "table_rows_absent": all(
+                h not in ("Setting               PTB", "GPT-3 Zero-Shot       20.5")
+                for h in _nunc_heads),
+            "arrow_line_absent": "Context →          The City" not in _nunc_heads,
+            "allcaps_line_absent": "SOME TREES" not in _nunc_heads,
+            "caption_line_absent": "Figure 6.1: Racial Sentiment Across Models" not in _nunc_heads,
+            "affiliation_suspicion_suppressed":
+                _heading_suspicion("Johns Hopkins University, OpenAI") == "",
+            "long_keyword_sentence_absent": all(
+                not h.startswith("background information") for h in _nunc_heads),
+            "real_suspicious_kept": "Problem Formulation" in _nunc_heads,
+        }
+
         # --- pdftotext -layout 段落切分：空行 + 缩进信号保持段落粒度（回归 1.3.2）---
         lay_blocks = [
             {"id": "L1", "page": 1, "x0": 0, "y0": 0, "y1": 12, "text": "First paragraph line one.",
@@ -1837,7 +2103,7 @@ def cmd_selftest() -> None:
                 for p in lay_sec.get("paragraphs", [])),
         }
 
-        # --- 标题选取：版权行不得胜出，居中标题行胜出（回归 1.3.2）---
+        # --- 标题选取：版权行/作者行/满宽正文行不得胜出，居中标题行胜出 ---
         ttl_blocks = [
             {"id": "T1", "page": 1, "x0": 44, "y0": 0, "y1": 12,
              "text": "Provided proper attribution is provided, Google hereby grants permission to",
@@ -1846,12 +2112,40 @@ def cmd_selftest() -> None:
              "text": "reproduce the tables and figures in this paper solely for use in journalistic or",
              "layout": True},
             {"id": "T3", "page": 1, "x0": 69, "y0": 48, "y1": 60,
-             "text": "Attention Is All You Need", "x1": 163, "layout": True},
+             "text": "Attention Is All You Need", "x1": 95, "layout": True},
+            # 满宽正文行：左缩进大但右缘为 0，不得因左缩进而超过居中标题
+            {"id": "T4", "page": 1, "x0": 10, "y0": 72, "y1": 84,
+             "text": "Recent work has demonstrated substantial gains on many NLP tasks and benchmarks by pre-training",
+             "x1": 163, "layout": True},
         ]
         ttl_cands = _title_candidates_blocks(ttl_blocks)
         results["title_detection"] = {
             "candidates": ttl_cands[:3],
             "title": ttl_cands[0]["text"] if ttl_cands else "",
+        }
+
+        # --- 标题选取：作者行（多人名/† 脚注/机构）不得成为标题候选 ---
+        author_blocks = [
+            {"id": "A1", "page": 1, "x0": 48, "y0": 0, "y1": 12,
+             "text": "Jared Kaplan†        Prafulla Dhariwal          Arvind Neelakantan         Pranav Shyam        Girish Sastry",
+             "x1": 145, "layout": True},
+            {"id": "A2", "page": 1, "x0": 44, "y0": 12, "y1": 24,
+             "text": "Amanda Askell            Sandhini Agarwal          Ariel Herbert-Voss       Gretchen Krueger       Tom Henighan",
+             "x1": 141, "layout": True},
+            {"id": "A3", "page": 1, "x0": 0, "y0": 24, "y1": 36,
+             "text": "Language Models are Few-Shot Learners", "x1": 37, "layout": True},
+            {"id": "A4", "page": 1, "x0": 50, "y0": 36, "y1": 48,
+             "text": "Johns Hopkins University, OpenAI", "x1": 80, "layout": True},
+            {"id": "A5", "page": 1, "x0": 10, "y0": 48, "y1": 60,
+             "text": "Recent work has demonstrated substantial gains on many NLP tasks and benchmarks by pre-training",
+             "x1": 163, "layout": True},
+        ]
+        author_cands = _title_candidates_blocks(author_blocks)
+        results["title_author_exclusion"] = {
+            "title": author_cands[0]["text"] if author_cands else "",
+            "no_author_line_in_candidates": all(
+                "Kaplan" not in c["text"] and "Amanda" not in c["text"]
+                and "University" not in c["text"] for c in author_cands),
         }
 
         # --- C5 数值保真：数值排序 + 数值相等（6.0/9.5 不误报；颠倒仍报）---
@@ -1873,6 +2167,28 @@ def cmd_selftest() -> None:
             "unverified_detected": any(
                 w.get("level") == "advisory" and w.get("note_value") == "28.3"
                 for w in w5_other),
+        }
+
+        # --- C5 词形数量级等价："175 billion" ≡ "175,000,000,000"（回归 1.3.3）---
+        src_word = ("we train GPT-3, an autoregressive language model with "
+                    "175 billion parameters.")
+        pc_word = {"findings": "GPT-3 has 175,000,000,000 parameters."}
+        w_word = _advisory_warnings(pc_word, [], [], [], ["175"], source_text=src_word)
+        src_digit = "GPT-3 has 175,000,000,000 parameters."
+        pc_word2 = {"findings": "GPT-3 has 175 billion parameters."}
+        w_word2 = _advisory_warnings(pc_word2, [], [], [], ["175,000,000,000"],
+                                     source_text=src_digit)
+        pc_word3 = {"findings": "GPT-3 has 175,000,000,000 parameters."}
+        w_word3 = _advisory_warnings(pc_word3, [], [], [], ["175"],
+                                     source_text="GPT-3 has 175 million parameters.")
+        results["c5_word_form_equivalence"] = {
+            "digits_note_vs_word_source_no_warning": w_word == [],
+            "word_note_vs_digits_source_no_warning": w_word2 == [],
+            "wrong_scale_still_warned": any(
+                w.get("level") == "advisory" and w.get("note_value") == "175,000,000,000"
+                for w in w_word3),
+            "thousand_equivalence": _word_scaled_values(
+                "3.5 thousand samples") == {"3.5": [3500.0]},
         }
     finally:
         for k, v in env_backup.items():

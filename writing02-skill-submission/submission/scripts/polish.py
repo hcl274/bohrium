@@ -31,7 +31,7 @@ from pathlib import Path
 import _common as C
 import _checks as K
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 # ---------------------------------------------------------------------------
 # Input discovery
@@ -78,27 +78,8 @@ def _find_source(in_dir: Path):
 
 
 # ---------------------------------------------------------------------------
-# Register (语域/目标文体) detection
+# Register (语域/目标文体) detection — 实现在 _checks.py（含 selftest 用例）
 # ---------------------------------------------------------------------------
-
-_REGISTER_PATTERNS = (
-    ("审稿回复", r"审稿|回复信|response\s*letter|rebuttal|reviewer\s*(comment|response)"),
-    ("基金申请书", r"基金|申请(?:书|材料)|proposal|grant"),
-    ("学位论文", r"学位论文|博士论文|硕士论文|thesis|dissertation"),
-    ("英文摘要", r"英文摘要|abstract"),
-    ("期刊论文", r"期刊|投稿|journal|manuscript|paper|article"),
-)
-
-
-def _detect_register(in_dir: Path, case: dict) -> tuple:
-    """从 case.json 与 task.md 检测目标文体；返回 (register, explicit)。"""
-    blob = json.dumps(case if isinstance(case, dict) else {}, ensure_ascii=False)
-    for rel in C.discover_inputs(in_dir).get("task_md", []):
-        blob += C.read_text(in_dir / rel)
-    for name, pat in _REGISTER_PATTERNS:
-        if re.search(pat, blob, re.IGNORECASE):
-            return name, True
-    return "期刊论文（默认中性学术语域）", False
 
 
 # ---------------------------------------------------------------------------
@@ -315,7 +296,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     result["output_contract"] = contract if contract else result.get("output_contract", {})
 
     # 目标文体（语域）：任务未明确时按中性期刊语域处理并声明（可靠体验）
-    register, explicit = _detect_register(C.input_dir(), case)
+    register, explicit = K.detect_register(C.input_dir(), case)
     if not explicit:
         result.setdefault("uncertainty", []).append(
             "任务未明确目标文体，按默认中性学术语域（第三人称、客观、不加强结论）处理；"

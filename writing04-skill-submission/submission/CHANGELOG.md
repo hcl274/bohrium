@@ -1,5 +1,13 @@
 # 变更记录
 
+## 1.4.3 — 2026-12-01
+
+修复（真实论文 LoRA 63 条文献库端到端测试发现）：
+
+- **强判据已合并的对不再重复列为候选/进 `pending_human`**：`_find_duplicates` 此前先算强判据组（DOI 相同/题名归一相同）、再算候选对（作者+年份+题名前缀相同），导致已按强判据合并的条目对（如 `devlin2019bert` 与 `devlin2019bertarxiv`，题名归一相同）仍出现在 `dedup.json` 的 `candidates`、`coverage.candidates`、`dedup_report.md` 候选行与 `pending_human`（“N 组作者+年份+题名前缀相同…”）中。1.4.3 起候选检测先按强判据组求 canonical 归属，同一强判据组内的对直接跳过；未被强判据决定、仍需人工确认的候选对不受影响。
+- **`dedup_report.md` 按组写明合并判据**：不再用机器码或泛泛说明，每组合并/候选行标注判据的中文+英文表述——`DOI 完全相同（identical DOI）` / `题名归一化后完全相同（identical normalized title）` / `作者+年份+题名前缀相同（same author + year + title prefix）`。
+- **自测扩到 18 例**：新增 `merged_pair_not_relisted_as_candidate`（题名归一相同且作者+年份+题名前缀也相同的对：强判据组=1、候选=0；同时验证未被强判据合并的真实候选仍被检出）。文档（SKILL.md/README.md/dedup_rules.md）同步说明该行为。
+
 ## 1.4.2 — 2026-12-01
 
 真实论文端到端测试报告改进（verify 误报细化 / output_contract 真实回填 / 未引用条目行为文档化）：

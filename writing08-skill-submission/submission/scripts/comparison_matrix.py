@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 
+__version__ = "1.0"
+
 
 def audit_matrix(document, source_documents, quote_locations, normalize):
     """Check each row against the study it names, keeping unknowns explicit."""

@@ -666,6 +666,44 @@ def _is_footnote_marker_start(text: str) -> bool:
     return False
 
 
+def _mark_figure_labels(blocks: list) -> int:
+    """Mark short axis-tick/legend fragments right above a Figure caption as
+    chrome so they stop interleaving into the body reading order.
+
+    On a page whose figure sits beside the text column (arXiv v1 first page),
+    the graphic's labels ("20", "(%)", "training", "iter. (1e4)", ...) are
+    ordinary short blocks that y-sorting splices into the prose.  A fragment
+    qualifies when it is short, lacks sentence punctuation, starts with a
+    lowercase letter/digit/symbol (body prose lines start with capitals and
+    run much longer), overlaps the caption horizontally and sits within 120pt
+    above it.  The verbatim text is preserved in extracted_chrome.md.
+    """
+    marks = 0
+    fig_captions = [b for b in blocks
+                    if b.get("type") == "caption" and not b.get("chrome")
+                    and re.match(r"^(?:Fig(?:ure)?\.?\s*\d+|图\s*\d+)",
+                                 b.get("text", "").strip(), re.I)]
+    for cap in fig_captions:
+        for b in blocks:
+            if b is cap or b["page"] != cap["page"] or b.get("chrome") or b["type"] != "text":
+                continue
+            text = b["text"].strip()
+            if not text or len(text) > 30 or len(text.split()) > 8:
+                continue
+            if re.search(r"[.!?。！？]$", text):
+                continue
+            if text[0].isupper():
+                continue
+            # Above the caption, close to it, horizontally overlapping.
+            if not (b["y1"] <= cap["y0"] + 4 and 0 < cap["y0"] - b["y0"] <= 120):
+                continue
+            if min(b["x1"], cap["x1"]) - max(b["x0"], cap["x0"]) <= 0:
+                continue
+            b["chrome"] = "figure_label"
+            marks += 1
+    return marks
+
+
 # ---------------------------------------------------------------------------
 # Column detection and reading-order correction
 # ---------------------------------------------------------------------------
@@ -776,9 +814,23 @@ def assign_columns(blocks: list) -> list:
                 body_lines.append(b["y0"])
             if body_lines:
                 body_start = min(body_lines)
+        # Front-matter band: everything above the Abstract heading (title,
+        # author names, affiliation, e-mail) belongs to the top flow even when
+        # part of it sits to the right of the gutter (arXiv v1 stacks
+        # "Shaoqing Ren / Jian Sun" in the top-right corner).  Without this,
+        # those author names drop into the right column and interleave into
+        # the body after the whole left column is dumped.
+        abstract_top = None
+        for b in page_blocks:
+            if not b.get("chrome") and re.match(
+                    r"^Abstract(?:\s*$|\s*[:.])", b.get("text", "").strip(), re.IGNORECASE):
+                abstract_top = b["y0"]
+                break
         for b in page_blocks:
             span = b["x1"] - b["x0"]
-            if body_start is not None and b["y1"] <= body_start + 2:
+            if abstract_top is not None and b["y1"] <= abstract_top + 2:
+                b["col"] = 0
+            elif body_start is not None and b["y1"] <= body_start + 2:
                 b["col"] = 0
             elif width > 0 and span > 0.55 * width:
                 # Full-width block (title/authors/wide table): sort with the
@@ -845,6 +897,29 @@ def _is_heading_text(text: str) -> bool:
     # Four-digit years are dates/reference lines, not section numbers.
     if re.match(r"^(?:19|20)\d{2}\.", text):
         return False
+    # A digit+space marker followed by a long sentence is footnote text
+    # ("2 This hypothesis, however, is still an open question. See [28]."),
+    # never a section title.  Real numbered headings keep a short title.
+    if re.match(r"^\d{1,2}\s+", text) and len(text) > 40 and re.search(r"[.!?。！？]$", text):
+        return False
+    # A bare "N." followed by prose is a list number or a wrapped caption line
+    # ("10. The responses are ...", "34. Right: ..."), not a section heading.
+    # Real numbered sections use either a short title-like remainder or a
+    # multi-level number ("4.2."), which this pattern does not match.
+    m_list = re.match(r"^(\d{1,2})\.\s+(.+)$", text)
+    if m_list:
+        rest = m_list.group(2)
+        words = rest.split()
+        first_word = re.sub(r"[^\w']", "", words[0]) if words else ""
+        if len(words) >= 6 and re.match(
+                r"^(?:The|This|These|Those|That|A|An|In|On|We|Our|For|It|They|As|And|"
+                r"But|When|While|After|Before|Then|Next|Also|First|Second|Third|Finally|"
+                r"Moreover|Furthermore|However|Therefore|Hence|Thus|Meanwhile|No|Not|"
+                r"Each|Every|Some|Many|All|Both)\b",
+                first_word or "", re.I):
+            return False
+        if re.match(r"^(?:Left|Right|Top|Bottom|Middle|Center)\s*[:,.]", rest):
+            return False
     return True
 
 
@@ -860,7 +935,13 @@ def _is_reference_heading(text: str) -> bool:
 
 
 def _is_caption_text(text: str) -> bool:
-    """Reject cross-reference sentences such as 'Figure 1 is ...'."""
+    """Reject cross-reference sentences such as 'Figure 1 is ...'.
+
+    Also rejects a body line that merely *closes* a cross-reference
+    ("Fig. 3). When the dimensions increase ..."), a panel-qualified
+    cross-reference ("Fig. 6 (middle) shows ..."), and a sentence that starts
+    after a citation ("Fig. 4. First, the situation is reversed ...").
+    """
     if not _CAPTION_RE.match(text.strip()):
         return False
     match = re.match(
@@ -869,9 +950,21 @@ def _is_caption_text(text: str) -> bool:
     if not match:
         return bool(_CAPTION_RE.match(text.strip()))
     rest = match.group(1).lstrip()
+    # "Fig. 3)." closes a parenthetical cross-reference, not a caption.
+    if rest.startswith(")"):
+        return False
+    # Strip a sentence-final period after the figure number ("Fig. 4. First,
+    # the situation ...") and an optional panel qualifier ("(middle)") before
+    # the cross-reference verb check.
+    rest_norm = re.sub(r"^[.,;:)\s]+", "", rest)
+    rest_norm = re.sub(r"^\((?:middle|left|right|top|bottom|centre|center)\)\s*",
+                       "", rest_norm, flags=re.I)
     return not re.match(r"(?:is|are|was|were|and|shows?|reports?|introduces?|"
                         r"summarizes?|remains?|contains?|lists?|presents?|"
-                        r"describes?|compares?|illustrates?)\b", rest, re.I)
+                        r"describes?|compares?|illustrates?|"
+                        r"First|Second|Third|Finally|Moreover|Furthermore|However|"
+                        r"Therefore|Nevertheless|Then|Next|Also|Meanwhile)\b",
+                        rest_norm, re.I)
 
 
 _FORMULA_HINT_RE = re.compile(r"[=<>≤≥±×÷∫∑∏√∞∂∇≈≠]|\\[a-zA-Z]+")
@@ -1142,7 +1235,21 @@ def classify_blocks(blocks: list) -> list:
         caption_blocks = [b["id"]]
         current = b
         for other in blocks[i + 1:]:
-            if other["page"] != b["page"] or other.get("type") != "text":
+            if other["page"] != b["page"]:
+                continue
+            # A wrapped caption line can still read like a heading: "ResNet-"
+            # + "34. Right: ..." or "CIFAR-" + "10. The responses are ...".
+            # Absorb those heading-classified fragments into the caption.
+            absorb_heading = False
+            if other.get("type") == "heading":
+                other_text = other.get("text", "").strip()
+                prev_end = current.get("text", "").strip()
+                if (re.match(r"^\d{1,2}\.\s+(?:Left|Right|Top|Bottom|Middle|Center)\s*[:,.]", other_text)
+                        or (prev_end.endswith("-")
+                            and re.match(r"^\d{1,2}\.\s+\S", other_text)
+                            and len(other_text.split()) >= 6)):
+                    absorb_heading = True
+            if other.get("type") != "text" and not absorb_heading:
                 continue
             gap = other["y0"] - current["y1"]
             center_delta = abs((other["x0"] + other["x1"]) - (b["x0"] + b["x1"])) / 2
@@ -1464,8 +1571,15 @@ def _caption_blocks(blocks: list) -> dict:
 
 
 def _attach_caption(page: int, bbox: list, caption_blocks: dict):
-    """Attach the nearest Table/Figure caption above or below the table region."""
-    best, best_dist = None, None
+    """Attach the nearest Table/Figure caption above or below the table region.
+
+    When the nearest caption is a Table caption *above* the bbox and another
+    Table caption sits *below* at a comparable distance (<= 1.5x), the one
+    below wins: two stacked tables whose captions sit under them (benchmark
+    sample) must not have the upper caption attached to the lower grid.
+    """
+    best, best_dist, best_pos, best_table = None, None, None, False
+    below_table = []
     tx0, ty0, tx1, ty1 = bbox
     for b in caption_blocks.get(page, []):
         cx0, cy0, cx1, cy1 = b["x0"], b["y0"], b["x1"], b["y1"]
@@ -1480,15 +1594,23 @@ def _attach_caption(page: int, bbox: list, caption_blocks: dict):
                 continue
         if cy1 <= ty0:
             dist = ty0 - cy1
+            pos = "above"
         elif ty1 <= cy0:
             dist = cy0 - ty1
+            pos = "below"
         else:
             dist = 0.0
+            pos = "overlap"
         if dist > 80:
             continue
+        if is_table_caption and pos == "below":
+            below_table.append((dist, b))
         if best_dist is None or dist < best_dist:
-            best_dist = dist
-            best = b
+            best_dist, best, best_pos, best_table = dist, b, pos, is_table_caption
+    if best_table and best_pos == "above" and below_table:
+        nearest_below = min(below_table, key=lambda item: item[0])
+        if nearest_below[0] <= best_dist * 1.5:
+            best = nearest_below[1]
     if best is None:
         return "", "", []
     return (best.get("caption_full", best["text"]).strip(), best["id"],
@@ -1502,16 +1624,72 @@ def _is_table_caption(text: str) -> bool:
     return bool(_TABLE_CAPTION_RE.match((text or "").strip()))
 
 
+def _caption_line_start(ws: list, split_gap: float) -> bool:
+    """True when a word row is (the start of) a Table/Figure caption line.
+
+    Caption lines read like short-cell table rows ("Table | 7. | Object | ...")
+    and would otherwise be absorbed into a neighbouring grid run, bridging two
+    vertically separated tables or polluting a grid with caption words.
+    """
+    cells = _split_cells(ws, split_gap)
+    if not cells:
+        return False
+    first = (cells[0][4] or "").strip()
+    joined = " ".join((c[4] or "") for c in cells).strip()
+    cap_re = r"^(?:Table|表)\s*\d"
+    fig_re = r"^(?:Fig(?:ure)?\.?|图)\s*\d"
+    return bool(re.match(cap_re, joined, re.I) or re.match(fig_re, joined, re.I)
+                or re.match(cap_re, first, re.I) or re.match(fig_re, first, re.I))
+
+
+def _caption_word_boxes(blocks: list) -> dict:
+    """Per-page bboxes of caption and caption-continuation blocks.
+
+    Table-detection runs are built from raw bbox words, so caption words would
+    otherwise join the run; e.g. a wrapped caption continuation ("2007/2012
+    test sets ... See also Ta-") bridges the vertical gap between two stacked
+    tables and fuses them into one run.  Words inside these boxes are stripped
+    before run detection.
+    """
+    boxes = {}
+    for b in blocks:
+        if b.get("type") not in ("caption", "caption_continuation") or b.get("chrome"):
+            continue
+        if b["x1"] <= b["x0"]:
+            continue
+        boxes.setdefault(b["page"], []).append((b["x0"], b["y0"], b["x1"], b["y1"]))
+    return boxes
+
+
+def _strip_caption_words(ws: list, boxes: list) -> list:
+    """Remove words whose centre lies inside any caption block bbox."""
+    if not boxes:
+        return ws
+    kept = []
+    for w in ws:
+        wx, wy = (w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0
+        if any(cx0 - 2 <= wx <= cx1 + 2 and cy0 - 2 <= wy <= cy1 + 2
+               for (cx0, cy0, cx1, cy1) in boxes):
+            continue
+        kept.append(w)
+    return kept
+
+
 def _table_grid_has_data(rows: list) -> bool:
     """Reject prose/figure/author blocks masquerading as uncaptioned tables.
 
-    A real numeric table without a nearby caption still has several numeric
-    cells and relatively short cells.  Author lists, two-column prose and
-    figure diagrams fail at least one of these conditions.  Captioned tables
-    bypass this check because the caption is the primary signal.
+    A real numeric table without a nearby caption still has at least three
+    rows, several numeric cells and relatively short cells.  Author lists,
+    two-column prose, figure diagrams and wrapped reference entries (whose
+    "cells" are full sentences split at a prose gap) fail at least one of
+    these conditions.  Captioned tables bypass this check because the caption
+    is the primary signal.
     """
     cells = [str(cell).strip() for row in rows for cell in row if str(cell).strip()]
     if len(cells) < 4:
+        return False
+    filled_rows = sum(1 for row in rows if any(str(c).strip() for c in row))
+    if filled_rows < 3:
         return False
     numeric = sum(1 for cell in cells if re.search(r"\d", cell))
     if numeric < 3 or numeric / len(cells) < 0.30:
@@ -1519,6 +1697,11 @@ def _table_grid_has_data(rows: list) -> bool:
     lengths = sorted(len(cell) for cell in cells)
     median_len = lengths[len(lengths) // 2]
     if median_len > 40:
+        return False
+    # Sentence punctuation marks prose cells (wrapped reference lines), not
+    # table cells; a real grid is overwhelmingly free of full stops.
+    punct = sum(1 for cell in cells if re.search(r"[.!?。！？]", cell))
+    if punct / len(cells) > 0.20:
         return False
     formula_like = sum(1 for cell in cells
                        if "=" in cell or re.search(r"\b(?:sin|cos|tan|log|lim|sum)\b", cell, re.I))
@@ -1552,14 +1735,20 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
             continue
         page_gutter = _word_gutter(words)
         caption_by_id = {cap["id"]: cap for values in caption_blocks.values() for cap in values}
+        cap_boxes = _caption_word_boxes(blocks).get(page, [])
         rows = _bbox_rows(words)
         heights = [w[3] - w[1] for w in words if w[3] > w[1]]
         line_h = _median(heights) or 8.0
         cand = []
         for key, ws in rows:
-            cells = _split_cells(ws, split_gap)
+            if _caption_line_start(ws, split_gap):
+                continue
+            ws2 = _strip_caption_words(ws, cap_boxes)
+            if not ws2:
+                continue
+            cells = _split_cells(ws2, split_gap)
             if len(cells) >= 2 and _cells_short(cells):
-                cand.append((key, ws, cells))
+                cand.append((key, ws2, cells))
         runs = []
         cur = []
         prev_key = None
@@ -1582,10 +1771,15 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
             expanded = []
             for key, ws in rows:
                 if first_key <= key <= last_key:
-                    cells = _split_cells(ws, split_gap)
+                    if _caption_line_start(ws, split_gap):
+                        continue
+                    ws2 = _strip_caption_words(ws, cap_boxes)
+                    if not ws2:
+                        continue
+                    cells = _split_cells(ws2, split_gap)
                     if (len(cells) >= 2 and _cells_short(cells)) or (
                             len(cells) == 1 and len(cells[0][4]) <= 40):
-                        expanded.append((key, ws, cells))
+                        expanded.append((key, ws2, cells))
             if not expanded:
                 continue
             # A physical row can contain unrelated prose in the left column and
@@ -1636,6 +1830,86 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                 continue
             ti += 1
             caption, caption_block, caption_block_ids = _attach_caption(page, grid["bbox"], caption_blocks)
+            # A run can reach across the gutter by merging a real table with
+            # figure fragments from the neighbouring column (Table 3 beside
+            # Figure 5; Tables 7/8 beside Figure 6/7 tick labels); the nearest
+            # caption is then a *Figure* caption.  Strip the figure caption's
+            # side (its labels) and rebuild the other side as its own grid(s),
+            # re-split by vertical gap so two vertically separated tables stay
+            # two tables.  A genuine full-width table never triggers this: its
+            # caption is a Table caption, and a full-width Table caption that
+            # spans the gutter has no side at all.
+            if (page_gutter is not None and caption and not _is_table_caption(caption)
+                    and caption_block):
+                cap_obj = caption_by_id.get(caption_block)
+                cap_side = None
+                if cap_obj is not None:
+                    if cap_obj["x0"] >= page_gutter:
+                        cap_side = "right"
+                    elif cap_obj["x1"] <= page_gutter:
+                        cap_side = "left"
+                if cap_side is not None:
+                    any_left = any_right = False
+                    for _key, _ws, cells in expanded:
+                        for c in cells:
+                            if (c[0] + c[1]) / 2 < page_gutter:
+                                any_left = True
+                            else:
+                                any_right = True
+                    if any_left and any_right:
+                        emitted = 0
+                        opposite = "left" if cap_side == "right" else "right"
+                        side_rows = []
+                        for key, ws, _cells in expanded:
+                            local_ws = [w for w in ws if (w[0] >= page_gutter if opposite == "right"
+                                                          else w[2] <= page_gutter)]
+                            if not local_ws:
+                                continue
+                            local_cells = _split_cells(local_ws, split_gap)
+                            if local_cells:
+                                side_rows.append((key, local_ws, local_cells))
+                        # Re-split the side-restricted rows by vertical gap.
+                        sub_runs = []
+                        cur2, prev_key2 = [], None
+                        for key, ws2, cells2 in side_rows:
+                            if cur2 and prev_key2 is not None and (key - prev_key2) > max_gap:
+                                sub_runs.append(cur2)
+                                cur2 = []
+                            cur2.append((key, ws2, cells2))
+                            prev_key2 = key
+                        if cur2:
+                            sub_runs.append(cur2)
+                        for sub in sub_runs:
+                            if len(sub) < 2:
+                                continue
+                            grid2 = _grid_from_run(sub, split_gap)
+                            if not grid2:
+                                continue
+                            cap2, capb2, capbs2 = _attach_caption(page, grid2["bbox"], caption_blocks)
+                            if cap2 and not _is_table_caption(cap2):
+                                continue
+                            if not cap2 and not _table_grid_has_data(grid2["rows"]):
+                                continue
+                            tables.append({
+                                "id": f"T{page:02d}-{ti}",
+                                "page": page,
+                                "bbox": grid2["bbox"],
+                                "rows": grid2["rows"],
+                                "ncols": grid2["ncols"],
+                                "spans": grid2.get("spans", []),
+                                "method": "bbox-grid",
+                                "confidence": "medium" if not grid2.get("spans") else "low",
+                                "caption": cap2,
+                                "caption_block": capb2,
+                                "caption_blocks": capbs2,
+                                "note": ("Cell/row spans inferred from geometry; inspect source."
+                                         if grid2.get("spans") else ""),
+                                "text": "\n".join(" | ".join(r) for r in grid2["rows"]),
+                            })
+                            ti += 1
+                            emitted += 1
+                        if emitted:
+                            continue
             if caption and not _is_table_caption(caption):
                 # A nearby Figure caption is not a table caption.  The bbox
                 # run was prose/formula/figure fragments, not a table.
@@ -1658,6 +1932,24 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                          if grid.get("spans") else ""),
                 "text": "\n".join(" | ".join(r) for r in grid["rows"]),
             })
+    # One caption must not be claimed by several grid runs: a stray short-cell
+    # run (e.g. Figure 4 axis labels between the plot and the Table 1 caption)
+    # can attach the same caption as the real table.  Keep the most
+    # substantial grid (most rows) and drop the duplicates.
+    by_caption = {}
+    for table in tables:
+        cb = table.get("caption_block")
+        if cb:
+            by_caption.setdefault(cb, []).append(table)
+    drop_ids = set()
+    for members in by_caption.values():
+        if len(members) <= 1:
+            continue
+        members.sort(key=lambda t: (len(t.get("rows", [])), t.get("page")))
+        for t in members[:-1]:
+            drop_ids.add(t["id"])
+    if drop_ids:
+        tables = [t for t in tables if t["id"] not in drop_ids]
     # Explicitly numbered 2a/2b (or similar) continuations retain separate
     # tables/pages and receive a non-destructive grouping key.
     groups = {}
@@ -1902,7 +2194,7 @@ def _detect_figures_render(pdf_path: Path, blocks: list) -> list:
     return merged
 
 
-def _extract_figures(pdf_path: Path, blocks: list) -> list:
+def _extract_figures(pdf_path: Path, blocks: list, tables: list | None = None) -> list:
     figures = []
     for b in blocks:
         if b["type"] == "figure":
@@ -1911,18 +2203,47 @@ def _extract_figures(pdf_path: Path, blocks: list) -> list:
                             "method": "fitz-images"})
     if not figures:
         figures = _detect_figures_render(pdf_path, blocks)
+    # Ruled table borders survive the text mask as ink components and would
+    # otherwise be reported as captionless figures.  Drop any ink component
+    # that sits (almost) entirely inside a reconstructed table's bbox.
+    if tables:
+        kept = []
+        for f in figures:
+            inside = False
+            fx0, fy0, fx1, fy1 = f["bbox"] or [0, 0, 0, 0]
+            f_area = max(1.0, (fx1 - fx0) * (fy1 - fy0))
+            for t in tables:
+                if t.get("page") != f["page"] or not t.get("bbox"):
+                    continue
+                tx0, ty0, tx1, ty1 = t["bbox"]
+                inter_x = max(0.0, min(fx1, tx1) - max(fx0, tx0))
+                inter_y = max(0.0, min(fy1, ty1) - max(fy0, ty0))
+                if inter_x * inter_y >= 0.7 * f_area:
+                    inside = True
+                    break
+            if not inside:
+                kept.append(f)
+        figures = kept
     # Attach only Figure captions (never Table captions) to a detected graphic.
     captions = [b for b in blocks if b["type"] == "caption"
                 and re.match(r"^(?:Fig(?:ure)?\.?\s*\d+|图\s*\d+)", b["text"], re.I)]
     attached = set()
     for cap in captions:
-        cand = [f for f in figures if f["page"] == cap["page"]
-                and f.get("bbox") and f["bbox"][3] <= cap["y0"]]
-        if cand:
-            target = max(cand, key=lambda f: f["bbox"][3])
-            target["caption"] = cap.get("caption_full", cap["text"])
-            target["caption_block"] = cap["id"]
-            target["caption_blocks"] = cap.get("caption_blocks", [cap["id"]])
+        # Every ink fragment sitting just above the caption (within 150pt,
+        # horizontally overlapping) is part of that figure: a diagram whose
+        # encoder/decoder panels were extracted as separate components, or the
+        # two panels of Figure 2, all belong to the same caption instead of
+        # leaving captionless "figures" behind.
+        for f in figures:
+            if f["page"] != cap["page"] or not f.get("bbox") or f.get("caption"):
+                continue
+            if not (f["bbox"][3] <= cap["y0"] and cap["y0"] - f["bbox"][3] <= 150):
+                continue
+            if min(f["bbox"][2], cap["x1"]) - max(f["bbox"][0], cap["x0"]) <= 0:
+                continue
+            f["caption"] = cap.get("caption_full", cap["text"])
+            f["caption_block"] = cap["id"]
+            f["caption_blocks"] = cap.get("caption_blocks", [cap["id"]])
             attached.add(cap["id"])
     # A caption is real extracted evidence even when the vector/raster region
     # was not detected.  Emit a page-level caption-only record with null bbox.
@@ -2416,9 +2737,12 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
     rail_marks = _mark_side_rails(blocks, page_dims)
     blocks = assign_columns(blocks)
     blocks = classify_blocks(blocks)
+    figure_label_marks = _mark_figure_labels(blocks)
     chrome_counts = mark_chrome(blocks, page_dims)
     chrome_counts.setdefault("side_rail", 0)
     chrome_counts["side_rail"] += rail_marks
+    chrome_counts.setdefault("figure_label", 0)
+    chrome_counts["figure_label"] += figure_label_marks
     tables = _extract_tables(pdf_path, blocks)
     if blocks and meta["text_backend"].endswith("-fallback"):
         C.record_degradation(
@@ -2443,7 +2767,7 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
         "blocks": blocks,
         "sections": _build_sections(blocks),
         "tables": tables,
-        "figures": _extract_figures(pdf_path, blocks),
+        "figures": _extract_figures(pdf_path, blocks, tables),
         "formulas": _extract_formulas(blocks),
         "footnotes": _extract_footnotes(blocks),
         "references": _extract_references(blocks),

@@ -1,6 +1,6 @@
 # academic-language-polish
 
-对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。当前版本 **1.3.1**。
+对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。当前版本 **1.3.2**。
 
 ## 解决什么问题
 
@@ -39,7 +39,8 @@ python3 scripts/polish.py prepare     # 切段/切句 + 识别保护 span + 多�
 python3 scripts/polish.py verify      # 保护 span + 限定双向 + 否定 + 术语 + 五要素
 python3 scripts/polish.py repair      # 保护/限定/否定被改的句子级回退原文（无法逐句映射才整段回退）
 python3 scripts/polish.py finalize    # 组装 polished.md + changes.csv + before_after.md(+bilingual.md 兜底) + result.json
-python3 scripts/polish.py selftest    # 负路径测试（12 例），结果落盘 result.verification.selftest；
+python3 scripts/polish.py selftest    # 负路径测试（15 例篡改）+ span 检测断言（number_unit/斜杠对/版本号）+ 语域判定断言，
+                                       # 结果落盘 result.verification.selftest；
                                        # verify/repair/finalize 均 merge 保留，无论 selftest 先后运行都留在最终 result.json
 ```
 

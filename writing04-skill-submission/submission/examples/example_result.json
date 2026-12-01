@@ -292,7 +292,7 @@
     "requests": 0,
     "elapsed_seconds": 0,
     "script_versions": {
-      "cite_py": "1.4.2"
+      "cite_py": "1.4.3"
     }
   },
   "output_contract": {},

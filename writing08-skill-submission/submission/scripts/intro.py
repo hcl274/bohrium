@@ -11,7 +11,9 @@
   check     机械校验：四段齐全且按序、每条引用可回来源、相关工作有分组比较、空白由引用推出、贡献有锚点、论断可映射
   selftest  用正/负例夹具真实走一遍 check，验证校验器本身可用（非内联重写）
   map       由 claim_map.json 生成 claim_source_map.md
-  renumber  删除来源 N 后重编号：正文 [M]、claim_map、sources.json 一并前移，只留明确的工作文件
+  renumber  删除来源 N 后统一重编号：正文 [M]、claim_map、gap_response_map、comparison_matrix、
+            sources.json（含 source_documents 键）与 verification.json 一并前移，每个移动的编号
+            写入 change_log 一条记录
   tick      把已用模型请求数与耗时写回 result.json runtime（预算追踪，机械可复核）
   finalize  无条件组装 manuscript.md + sources_used.md + claim_source_map.md + change_log.md + result.json
 
@@ -22,9 +24,13 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
+
+__version__ = "1.3.2"
 
 import _common as C
 from citation_style import resolve_author_year
@@ -317,11 +323,39 @@ def _source_documents(sources, files):
     return documents
 
 
+def _documents_for_sources(sources_data: dict) -> dict:
+    """Per-source documents for verification; rebuild from material_files when
+    sources.json predates source_documents (so quotes are still checked against
+    the cited source's own file instead of silently skipping verification)."""
+    documents = sources_data.get("source_documents")
+    if isinstance(documents, dict) and documents:
+        return documents
+    sources = sources_data.get("sources", [])
+    files = sources_data.get("material_files", {}) or {}
+    return _source_documents(sources, files) if sources else {}
+
+
+def _quote_matches(quote: str, text: str) -> bool:
+    """Normalized, hyphen-tolerant substring match for verbatim quotes.
+
+    Beyond NFKC + whitespace collapse, hyphens are treated as optional on both
+    sides, so "rule-based" matches "rule based" and "rulebased" (line-broken
+    or style-variant hyphenation in the source file must not hide a real hit).
+    """
+    quote = C.normalize_quote(quote)
+    text = C.normalize_quote(text)
+    if not quote:
+        return False
+    if quote in text:
+        return True
+    return "-" in quote and quote.replace("-", "") in text.replace("-", "")
+
+
 def _quote_locations(entries, quote):
     hits = []
     for doc in entries:
         text = doc["text"]
-        if quote not in C.normalize_quote(text):
+        if not _quote_matches(quote, text):
             continue
         hit = {"file": doc["file"], "access": doc["access"]}
         if "page" in doc:
@@ -329,7 +363,7 @@ def _quote_locations(entries, quote):
         if doc["access"] == "text":
             # Prefer an exact line; multi-line matches retain the file.
             for line, raw in enumerate(text.splitlines(), 1):
-                if quote in C.normalize_quote(raw):
+                if _quote_matches(quote, raw):
                     hit["line"] = line
                     break
         hits.append(hit)
@@ -725,17 +759,30 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
                 quote_status = "corpus_unavailable" if not corpus_norm else (
                     "found_in_corpus" if quote in corpus_norm else "not_found")
             elif valid:
+                # 引句必须逐字核对该引用来源自己的原文文件（text/pdf_text），
+                # 摘要条目不算原文文件；文件缺失时如实标 source_not_provided，
+                # 绝不冒充 found_in_cited_source。
+                cited_file_entries = {
+                    number: [entry for entry in source_documents.get(str(number), [])
+                             if entry.get("access") in ("text", "pdf_text")]
+                    for number in dict.fromkeys(nums)
+                }
                 for number in dict.fromkeys(nums):
-                    entries = source_documents.get(str(number), [])
-                    hits = _quote_locations(entries, quote)
+                    hits = _quote_locations(cited_file_entries.get(number, []), quote)
                     locators.extend({"source_number": number, **hit} for hit in hits)
                 if locators:
                     quote_status = "found_in_cited_source"
-                elif any(source_documents.get(str(number)) for number in nums):
-                    quote_status = "wrong_source" if quote in corpus_norm or any(
-                        _quote_locations(entries, quote) for entries in source_documents.values()) else "not_found"
+                elif any(cited_file_entries.values()):
+                    other_hits = any(
+                        _quote_locations(entries, quote)
+                        for other, entries in source_documents.items()
+                        if str(other) not in {str(n) for n in nums})
+                    quote_status = ("wrong_source" if quote in corpus_norm or other_hits
+                                    else "not_found")
                 else:
-                    quote_status = "source_text_unavailable"
+                    quote_status = "source_not_provided"
+                    warnings.append(
+                        f"claim_{i}_quote_source_not_provided=[{','.join(map(str, nums))}]")
             if quote_status in ("not_found", "wrong_source"):
                 issues.append(f"claim_{i}_quote_{quote_status}")
         if linked and anchor:
@@ -791,7 +838,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     claim_map = C.read_json(wk_dir / "claim_map.json", {})
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, corpus_text,
-                               sources_data.get("source_documents"), task_spec.get("citation_format", ""),
+                               _documents_for_sources(sources_data), task_spec.get("citation_format", ""),
                                task_spec.get("required_sections"))
     _add_alignment_check(verification, manuscript.get("text", ""), wk_dir, sources_data,
                          task_spec.get("citation_format", ""))
@@ -859,6 +906,36 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     quote_ok = not any("quote_not_found" in w for w in q_ok["issues"])
     quote_bad = any("claim_1_quote_not_found" in w for w in q_bad["issues"])
 
+    # claim.quote 必须核对被引来源自己的原文文件（text/pdf_text）：
+    # 命中文件（含连字符容差）→ found_in_cited_source；未命中 → not_found；
+    # 原文文件缺失（只有摘要/无条目）→ 如实标 source_not_provided，绝不冒充已核验。
+    file_docs = {
+        "1": [{"file": "evidence/a.txt", "access": "text",
+               "text": "The rulebased method achieves 95 percent accuracy."}],
+        "2": [{"file": "evidence/b.txt", "access": "text",
+               "text": "A different study reports other results."}],
+        "3": [{"file": "refs.json", "access": "abstract",
+               "text": "The rulebased method achieves 95 percent accuracy."}],
+    }
+    q_file_ok = _run_checks(srcs, {"text": good_text},
+                            {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                         "quote": "rule-based method achieves 95 percent accuracy"}]},
+                            "", file_docs)
+    file_hit_ok = (q_file_ok["evidence_checks"][0]["quote_status"] == "found_in_cited_source"
+                   and bool(q_file_ok["evidence_checks"][0]["quote_locators"]))
+    q_file_missing = _run_checks(srcs, {"text": good_text},
+                                 {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                              "quote": "this sentence is not in the file"}]},
+                                 "", file_docs)
+    file_miss_ok = any("claim_1_quote_not_found" in x for x in q_file_missing["issues"])
+    q_file_absent = _run_checks(srcs, {"text": good_text},
+                                {"claims": [{"claim": "规则方法", "source_numbers": [3], "anchor": "a",
+                                             "quote": "rule-based method achieves 95 percent accuracy"}]},
+                                "", file_docs)
+    file_absent_ok = (q_file_absent["evidence_checks"][0]["quote_status"] == "source_not_provided"
+                      and not any("claim_1_quote_not_found" in x for x in q_file_absent["issues"])
+                      and any("claim_1_quote_source_not_provided" in w for w in q_file_absent["warnings"]))
+
     # 段落承接：无共享关键词的相邻段应记 warning；有承接的正例不应记。
     bridge_text = (
         "## 研究背景\n真实论文中的多栏版式与复杂表格给解析工具带来困难，现有工作难以处理复杂版面与扫描文档。\n"
@@ -876,6 +953,95 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     renumbered, _ = _renumber_text(renumber_text, 2)
     renumber_citations = _extract_citations(renumbered)
     renumber_ok = renumbered == "[1] 提出规则方法；[2] 采用学习式方法；[2] 报告了准确率。"
+
+    # renumber 传播：正文/claim_map/gap_response_map/comparison_matrix/
+    # sources.json(source_documents)/verification.json 全部自动重编号，
+    # change_log 每个移动编号各留一条记录，被删矩阵行写入报告。
+    tmp_dir = Path(tempfile.mkdtemp(prefix="intro_selftest_renumber_"))
+    try:
+        C.write_json(tmp_dir / "sources.json", {
+            "sources": [
+                {"number": 1, "key": "a", "title": "A", "authors": "A", "year": "2020", "venue": "J", "doi": ""},
+                {"number": 2, "key": "b", "title": "B", "authors": "B", "year": "2021", "venue": "C", "doi": ""},
+                {"number": 3, "key": "c", "title": "C", "authors": "C", "year": "2022", "venue": "C", "doi": ""},
+                {"number": 4, "key": "d", "title": "D", "authors": "D", "year": "2023", "venue": "D", "doi": ""},
+            ],
+            "count": 4,
+            "source_documents": {"1": [{"file": "e/a.txt", "access": "text", "text": "a"}],
+                                 "2": [{"file": "e/b.txt", "access": "text", "text": "b"}],
+                                 "3": [{"file": "e/c.txt", "access": "text", "text": "c"}],
+                                 "4": [{"file": "e/d.txt", "access": "text", "text": "d"}]},
+        })
+        C.write_json(tmp_dir / "manuscript.json", {"text": "[1,2] 提出规则方法；[3-4] 采用学习式方法。"})
+        C.write_json(tmp_dir / "claim_map.json", {"claims": [
+            {"claim": "规则方法", "source_numbers": [2, 4], "anchor": "a"},
+            {"claim": "学习式方法", "source_numbers": [3], "anchor": "b"},
+        ]})
+        C.write_json(tmp_dir / "gap_response_map.json", {"links": [
+            {"gap": "g1", "scope": "s", "contribution": "c1", "target_file": "o.txt",
+             "target_quote": "q", "source_numbers": [2, 4], "basis_ids": ["m2", "m4"]},
+            {"gap": "g2", "scope": "s", "contribution": "c2", "target_file": "o.txt",
+             "target_quote": "q", "source_number": 3, "basis_ids": ["m3"]},
+        ]})
+        C.write_json(tmp_dir / "comparison_matrix.json", {"rows": [
+            {"id": "m1", "source_number": 1, "dimension": "d", "finding": "f",
+             "evaluation_scope": "e", "quote": "q1"},
+            {"id": "m2", "source_number": 2, "dimension": "d", "finding": "f",
+             "evaluation_scope": "e", "quote": "q2"},
+            {"id": "m3", "source_number": 3, "dimension": "d", "finding": "f",
+             "evaluation_scope": "e", "quote": "q3"},
+            {"id": "m4", "source_number": 4, "dimension": "d", "finding": "f",
+             "evaluation_scope": "e", "quote": "q4"},
+        ]})
+        C.write_json(tmp_dir / "verification.json", {
+            "cited_source_numbers": [1, 2, 4],
+            "evidence": [{"id": "E1", "source_numbers": [2, 4],
+                          "locator": {"source_number": 4, "anchor": "a"},
+                          "quote_locators": [{"source_number": 4, "file": "e/d.txt",
+                                              "access": "text"}]}],
+            "comparison_matrix": {"rows": [{"id": "m3", "source_number": 3},
+                                           {"id": "m4", "source_number": 4}]},
+            "gap_response_alignment": [{"basis_locators": [{"source_number": 4,
+                                                            "locators": []}]}],
+        })
+        C.write_json(tmp_dir / "change_log.json", {"changes": []})
+        prop_report = _apply_renumber(tmp_dir, 2)
+        prop_manuscript = C.read_json(tmp_dir / "manuscript.json", {})
+        prop_claims = C.read_json(tmp_dir / "claim_map.json", {})
+        prop_gap = C.read_json(tmp_dir / "gap_response_map.json", {})
+        prop_matrix = C.read_json(tmp_dir / "comparison_matrix.json", {})
+        prop_sources = C.read_json(tmp_dir / "sources.json", {})
+        prop_verification = C.read_json(tmp_dir / "verification.json", {})
+        prop_change_log = C.read_json(tmp_dir / "change_log.json", {})
+        renumber_propagation = {
+            "manuscript_ok": prop_manuscript.get("text") == "[1] 提出规则方法；[2-3] 采用学习式方法。",
+            "claim_ok": [cl["source_numbers"] for cl in prop_claims["claims"]] == [[3], [2]],
+            "gap_ok": (prop_gap["links"][0]["source_numbers"] == [3]
+                       and prop_gap["links"][1]["source_number"] == 2
+                       and prop_gap["links"][0]["basis_ids"] == ["m2", "m4"]),
+            "matrix_ok": ([row["source_number"] for row in prop_matrix["rows"]] == [1, 2, 3]
+                          and prop_report["dropped_matrix_rows"] == ["m2"]),
+            "basis_affected_ok": prop_report["gap_response_links_with_dropped_basis"] == [1],
+            "sources_ok": ([s["number"] for s in prop_sources["sources"]] == [1, 2, 3]
+                           and prop_sources["count"] == 3
+                           and sorted(prop_sources["source_documents"].keys()) == ["1", "2", "3"]),
+            "verification_ok": (prop_verification["cited_source_numbers"] == [1, 3]
+                                and prop_verification["evidence"][0]["source_numbers"] == [3]
+                                and prop_verification["evidence"][0]["locator"]["source_number"] == 3
+                                and prop_verification["evidence"][0]["quote_locators"][0]["source_number"] == 3
+                                and [r["source_number"]
+                                     for r in prop_verification["comparison_matrix"]["rows"]] == [2, 3]
+                                and prop_verification["gap_response_alignment"][0]
+                                    ["basis_locators"][0]["source_number"] == 3),
+            "change_log_ok": (len(prop_change_log["changes"]) == 3
+                              and [ch["position"] for ch in prop_change_log["changes"]]
+                                  == ["sources[2]", "sources[3]", "sources[4]"]),
+            "moved_ok": ([m["from"] for m in prop_report["moved_sources"]] == [3, 4]
+                         and [m["to"] for m in prop_report["moved_sources"]] == [2, 3]),
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    renumber_propagation_ok = all(renumber_propagation.values())
 
     # 任务规格拆分：genre 与 audience 必须各自保存，不得互相覆盖。
     case_spec = {"target_journal": "NeurIPS", "language": "zh", "citation_format": "numeric",
@@ -927,6 +1093,8 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
         "single_source_comparison_advisory": single_source_advisory,
         "good_fixture": {"fail_count": good["fail_count"], "warn_count": good["warn_count"]},
         "quote_match_fixture": {"found_ok": quote_ok, "missing_flagged": quote_bad},
+        "quote_file_fixture": {"file_hit_ok": file_hit_ok, "file_missing_flagged": file_miss_ok,
+                               "absent_source_honest": file_absent_ok},
         "bridge_fixture": {"flagged": bridge_flagged, "kept": bridge_kept},
         "renumber_fixture": {
             "token_2": _shift_citation_token("2", 2) == "",
@@ -935,6 +1103,7 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
             "text_ok": renumber_ok and "5" not in renumber_citations,
             "text_no_dangling": not any(int(c) > 2 for c in renumber_citations),
         },
+        "renumber_propagation_fixture": {**renumber_propagation, "pass": renumber_propagation_ok},
         "status_fixture": {"complete_status": complete_status,
                            "missing_meta_status": meta_status,
                            "status_ok": status_ok, "status_downgrade": status_downgrade},
@@ -944,11 +1113,13 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
         "output_contract_fixture": {"filled_ok": contract_fill_ok},
         "selftest_pass": bool(not missed and missing_caught and single_source_advisory and good["fail_count"] == 0
                               and quote_ok and quote_bad
+                              and file_hit_ok and file_miss_ok and file_absent_ok
                               and bridge_flagged and bridge_kept
                               and _shift_citation_token("2", 2) == ""
                               and _shift_citation_token("2-4", 2) == "2-3"
                               and _shift_citation_token("1, 2-4", 2) == "1-3"
                               and renumber_ok and not any(int(c) > 2 for c in renumber_citations)
+                              and renumber_propagation_ok
                               and status_ok and status_downgrade
                               and spec_split_ok and contract_fill_ok),
     }, ensure_ascii=False))
@@ -979,7 +1150,8 @@ def cmd_map(wk_dir: Path, out_dir: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
-# renumber：删除来源后统一重编号（正文 + claim_map + sources.json）
+# renumber：删除来源后统一重编号（正文 + claim_map + gap_response_map +
+# comparison_matrix + sources.json + verification.json，change_log 逐号留痕）
 # ---------------------------------------------------------------------------
 
 def _renumber_text(text: str, drop: int) -> tuple:
@@ -1005,8 +1177,222 @@ def _renumber_text(text: str, drop: int) -> tuple:
     return new_text, orphaned
 
 
+def _shift_number(value, drop: int):
+    """Renumber one source number after dropping `drop`; None when it is removed."""
+    if type(value) is not int:
+        return value
+    if value == drop:
+        return None
+    return value - 1 if value > drop else value
+
+
+def _shift_numbers(values, drop: int) -> list:
+    """Renumber a list of source numbers after dropping `drop`."""
+    return sorted({n - 1 if n > drop else n for n in values
+                   if type(n) is int and n != drop})
+
+
+def _renumber_source_refs(node, drop: int) -> None:
+    """Recursively renumber source-number fields in a JSON object, in place.
+
+    Keys named `source_number` (int) or `source_numbers` (list of ints) shift
+    down; `basis_ids` are comparison-matrix row ids, not source numbers, and
+    are deliberately left untouched.
+    """
+    if isinstance(node, dict):
+        for key, value in list(node.items()):
+            if key == "basis_ids":
+                continue
+            if key == "source_number" and type(value) is int:
+                node[key] = _shift_number(value, drop)
+            elif key == "source_numbers" and isinstance(value, list):
+                node[key] = _shift_numbers(value, drop)
+            else:
+                _renumber_source_refs(value, drop)
+    elif isinstance(node, list):
+        for item in node:
+            _renumber_source_refs(item, drop)
+
+
+def _apply_renumber(wk_dir: Path, drop: int) -> dict:
+    """Drop source N and propagate renumbering through every numbered artifact.
+
+    Rewrites: manuscript.json citations, claim_map.json source_numbers,
+    gap_response_map.json source-number fields (basis_ids preserved),
+    comparison_matrix.json rows (rows bound to the dropped source removed),
+    sources.json (sources + source_documents keys), verification.json
+    (best-effort; check/finalize regenerate it). Appends one change_log.json
+    entry per moved source number plus one for the removed source.
+    """
+    sources_data = C.read_json(wk_dir / "sources.json", {})
+    sources = sources_data.get("sources", [])
+    removed = dict(sources[drop - 1])
+    kept = [dict(s) for i, s in enumerate(sources, start=1) if i != drop]
+    moved = []
+    for old_number, source in enumerate(sources, start=1):
+        if old_number == drop:
+            continue
+        new_number = old_number - 1 if old_number > drop else old_number
+        if new_number != old_number:
+            moved.append({"from": old_number, "to": new_number,
+                          "title": source.get("title"), "key": source.get("key")})
+    for i, source in enumerate(kept, start=1):
+        source["number"] = i
+
+    rewritten = []
+
+    manuscript = C.read_json(wk_dir / "manuscript.json", {})
+    text = str(manuscript.get("text") or "")
+    new_text, orphaned = _renumber_text(text, drop)
+    manuscript["text"] = new_text
+    if C.write_json(wk_dir / "manuscript.json", manuscript):
+        rewritten.append("manuscript.json")
+
+    claim_map = C.read_json(wk_dir / "claim_map.json", {})
+    dropped_claims = []
+    for cl in claim_map.get("claims", []):
+        if isinstance(cl, dict):
+            nums = cl.get("source_numbers", [])
+            kept_nums = _shift_numbers(nums, drop)
+            cl["source_numbers"] = kept_nums
+            if nums and not kept_nums:
+                dropped_claims.append(str(cl.get("claim", ""))[:80])
+    if C.write_json(wk_dir / "claim_map.json", claim_map):
+        rewritten.append("claim_map.json")
+
+    gap_map = C.read_json(wk_dir / "gap_response_map.json", {})
+    if isinstance(gap_map, dict) and gap_map:
+        _renumber_source_refs(gap_map, drop)
+        if C.write_json(wk_dir / "gap_response_map.json", gap_map):
+            rewritten.append("gap_response_map.json")
+
+    dropped_matrix_rows = []
+    matrix = C.read_json(wk_dir / "comparison_matrix.json", {})
+    rows = matrix.get("rows") if isinstance(matrix, dict) else None
+    if isinstance(rows, list):
+        kept_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                kept_rows.append(row)
+                continue
+            if row.get("source_number") == drop:
+                dropped_matrix_rows.append(str(row.get("id") or ""))
+                continue
+            _renumber_source_refs(row, drop)
+            kept_rows.append(row)
+        matrix["rows"] = kept_rows
+        if C.write_json(wk_dir / "comparison_matrix.json", matrix):
+            rewritten.append("comparison_matrix.json")
+
+    # sources.json：sources + count + source_documents 键一并重编号
+    source_documents = sources_data.get("source_documents") or {}
+    rekeyed = {}
+    for old_key, entries in source_documents.items():
+        try:
+            old_number = int(old_key)
+        except (TypeError, ValueError):
+            rekeyed[old_key] = entries
+            continue
+        new_number = _shift_number(old_number, drop)
+        if new_number is not None:
+            rekeyed[str(new_number)] = entries
+    sources_data["sources"] = kept
+    sources_data["count"] = len(kept)
+    sources_data["source_documents"] = rekeyed
+    if C.write_json(wk_dir / "sources.json", sources_data):
+        rewritten.append("sources.json")
+
+    # verification.json：尽力同步（check/finalize 会重新生成）
+    verification = C.read_json(wk_dir / "verification.json", {})
+    if isinstance(verification, dict) and verification:
+        if isinstance(verification.get("cited_source_numbers"), list):
+            verification["cited_source_numbers"] = _shift_numbers(
+                verification["cited_source_numbers"], drop)
+        for evidence in verification.get("evidence", []):
+            if not isinstance(evidence, dict):
+                continue
+            if isinstance(evidence.get("source_numbers"), list):
+                evidence["source_numbers"] = _shift_numbers(evidence["source_numbers"], drop)
+            locator = evidence.get("locator")
+            if isinstance(locator, dict) and type(locator.get("source_number")) is int:
+                locator["source_number"] = _shift_number(locator["source_number"], drop)
+            if isinstance(evidence.get("quote_locators"), list):
+                for loc in evidence["quote_locators"]:
+                    if isinstance(loc, dict) and type(loc.get("source_number")) is int:
+                        loc["source_number"] = _shift_number(loc["source_number"], drop)
+        matrix_audit = verification.get("comparison_matrix")
+        if isinstance(matrix_audit, dict) and isinstance(matrix_audit.get("rows"), list):
+            kept_audit_rows = []
+            for row in matrix_audit["rows"]:
+                if not isinstance(row, dict):
+                    kept_audit_rows.append(row)
+                    continue
+                if row.get("source_number") == drop:
+                    continue
+                row["source_number"] = _shift_number(row.get("source_number"), drop)
+                kept_audit_rows.append(row)
+            matrix_audit["rows"] = kept_audit_rows
+        if isinstance(verification.get("gap_response_alignment"), list):
+            for row in verification["gap_response_alignment"]:
+                if isinstance(row, dict):
+                    _renumber_source_refs(row, drop)
+        if C.write_json(wk_dir / "verification.json", verification):
+            rewritten.append("verification.json")
+
+    # change_log.json：被删来源 1 条 + 每个移动编号各 1 条，逐号留痕
+    change_log = C.read_json(wk_dir / "change_log.json", {})
+    changes = change_log.get("changes") if isinstance(change_log, dict) else None
+    if not isinstance(changes, list):
+        change_log, changes = {"changes": []}, []
+    changes.append({"position": f"sources[{drop}]",
+                    "original": f"[{drop}] {removed.get('title') or removed.get('key')}",
+                    "revised": "removed", "reason": f"renumber --drop {drop}"})
+    for entry in moved:
+        changes.append({"position": f"sources[{entry['from']}]",
+                        "original": f"[{entry['from']}] {entry['title'] or entry['key']}",
+                        "revised": f"[{entry['to']}] {entry['title'] or entry['key']}",
+                        "reason": f"renumber --drop {drop} (moved)"})
+    change_log["changes"] = changes
+    if C.write_json(wk_dir / "change_log.json", change_log):
+        rewritten.append("change_log.json")
+
+    affected_basis = []
+    if dropped_matrix_rows and isinstance(gap_map, dict):
+        for i, link in enumerate(gap_map.get("links", []), 1):
+            ids = link.get("basis_ids", []) if isinstance(link, dict) else []
+            if any(row_id in dropped_matrix_rows for row_id in ids):
+                affected_basis.append(i)
+
+    return {
+        "dropped": {"number": drop, "key": removed.get("key"), "title": removed.get("title")},
+        "orphaned_statements": orphaned[:10],
+        "dropped_claims": dropped_claims[:10],
+        "dropped_matrix_rows": dropped_matrix_rows,
+        "gap_response_links_with_dropped_basis": affected_basis,
+        "moved_sources": [{"from": entry["from"], "to": entry["to"]} for entry in moved],
+        "rewritten_files": rewritten,
+        "source_count": len(kept),
+        "note": "重编号已传播到正文/claim_map/gap_response_map/comparison_matrix/sources/verification；"
+                "请重跑 check 复核，并按报告补写被删矩阵行引用的空白依据。",
+    }
+
+
+def _write_change_log_md(wk_dir: Path, out_dir: Path) -> None:
+    """Render work/change_log.json to output/change_log.md (best-effort)."""
+    try:
+        change_log = C.read_json(wk_dir / "change_log.json", {})
+        lines = ["# 修改记录", ""]
+        for ch in change_log.get("changes", []):
+            lines.append(f"- {ch.get('position', '')}：{ch.get('original', '')} → "
+                         f"{ch.get('revised', '')}（{ch.get('reason', '')}）")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "change_log.md").write_text("\n".join(lines), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def cmd_renumber(wk_dir: Path, out_dir: Path, result: dict, drop: int | None) -> None:
-    """Drop source N and renumber everything that referenced source numbers."""
+    """Drop source N and renumber every artifact that referenced source numbers."""
     sources_data = C.read_json(wk_dir / "sources.json", {})
     sources = sources_data.get("sources", [])
     if drop is None or not (1 <= drop <= len(sources)):
@@ -1014,51 +1400,29 @@ def cmd_renumber(wk_dir: Path, out_dir: Path, result: dict, drop: int | None) ->
         C.write_result(result)
         print(json.dumps({"status": "error", "drop": drop, "sources": len(sources)}, ensure_ascii=False))
         return
-    removed = dict(sources[drop - 1])
-    kept = [s for i, s in enumerate(sources, start=1) if i != drop]
-    for i, s in enumerate(kept, start=1):
-        s["number"] = i
+    report = _apply_renumber(wk_dir, drop)
 
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
-    text = str(manuscript.get("text") or "")
-    new_text, orphaned = _renumber_text(text, drop)
-    manuscript["text"] = new_text
-    C.write_json(wk_dir / "manuscript.json", manuscript)
-
-    claim_map = C.read_json(wk_dir / "claim_map.json", {})
-    claims = claim_map.get("claims", [])
-    dropped_claims = []
-    for cl in claims:
-        if isinstance(cl, dict):
-            nums = cl.get("source_numbers", [])
-            kept_nums = sorted({n - 1 if n > drop else n for n in nums if n != drop})
-            cl["source_numbers"] = kept_nums
-            if nums and not kept_nums:
-                dropped_claims.append(cl.get("claim", ""))
-    C.write_json(wk_dir / "claim_map.json", claim_map)
-
-    sources_data["sources"] = kept
-    sources_data["count"] = len(kept)
-    C.write_json(wk_dir / "sources.json", sources_data)
-
+    new_text = str(manuscript.get("text") or "")
     if new_text:
         (out_dir / "manuscript.md").write_text(new_text, encoding="utf-8")
     cmd_sources(wk_dir, out_dir)
+    _write_change_log_md(wk_dir, out_dir)
 
-    report = {
-        "dropped": {"number": drop, "key": removed.get("key"), "title": removed.get("title")},
-        "orphaned_statements": orphaned[:10],
-        "dropped_claims": dropped_claims[:10],
-        "note": "重编号后请重跑 check；gap_response_map/comparison_matrix 中的编号请人工复查。",
-    }
     result.setdefault("changes", []).append(
-        {"position": f"sources[{drop}]", "original": str(removed.get("title") or removed.get("key")),
+        {"position": f"sources[{drop}]",
+         "original": str(report["dropped"].get("title") or report["dropped"].get("key")),
          "revised": "removed", "reason": "renumber --drop"})
-    if orphaned or dropped_claims:
+    for entry in report["moved_sources"]:
+        result.setdefault("changes", []).append(
+            {"position": f"sources[{entry['from']}]", "original": f"sources[{entry['from']}]",
+             "revised": f"sources[{entry['to']}]", "reason": "renumber --drop (moved)"})
+    if report["orphaned_statements"] or report["dropped_claims"] or report["dropped_matrix_rows"]:
         result.setdefault("uncertainty", []).append(
-            "renumber 删除来源后，部分论断失去引用（orphaned_statements）或映射被清空（dropped_claims），"
-            "请复核这些句子的支撑。")
-    result["coverage"] = {"sources": len(kept), "renumber": report}
+            "renumber 删除来源后，部分论断失去引用（orphaned_statements）、映射被清空（dropped_claims）"
+            "或比较矩阵行被删除（dropped_matrix_rows）；引用被删行的 gap_response_map basis_ids 请补写，"
+            "并复核这些句子的支撑。")
+    result["coverage"] = {"sources": report["source_count"], "renumber": report}
     C.write_result(result)
     print(json.dumps(report, ensure_ascii=False))
 
@@ -1179,7 +1543,7 @@ def _audit_gap_responses(text, mapping, files, matrix, sources, citation_format)
 
 def _add_alignment_check(verification, text, wk_dir, sources_data, citation_format):
     matrix = audit_matrix(C.read_json(wk_dir / "comparison_matrix.json", {}),
-                          sources_data.get("source_documents", {}), _quote_locations, C.normalize_quote)
+                          _documents_for_sources(sources_data), _quote_locations, C.normalize_quote)
     verification["comparison_matrix"] = matrix
     verification["issues"].extend(matrix["issues"])
     verification["fail_count"] += len(matrix["issues"])
@@ -1239,7 +1603,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         manuscript = {**manuscript, "text": text}
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""),
-                               sources_data.get("source_documents"), task_spec.get("citation_format", ""),
+                               _documents_for_sources(sources_data), task_spec.get("citation_format", ""),
                                task_spec.get("required_sections"))
     _add_alignment_check(verification, text, wk_dir, sources_data, task_spec.get("citation_format", ""))
     alignment = verification["gap_response_alignment"]
@@ -1273,13 +1637,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         matrix_path.unlink(missing_ok=True)
     cmd_sources(wk_dir, out_dir)
     cmd_map(wk_dir, out_dir)
-    try:
-        lines = ["# 修改记录", ""]
-        for ch in change_log.get("changes", []):
-            lines.append(f"- {ch.get('position', '')}：{ch.get('original', '')} → {ch.get('revised', '')}（{ch.get('reason', '')}）")
-        (out_dir / "change_log.md").write_text("\n".join(lines), encoding="utf-8")
-    except Exception:
-        pass
+    _write_change_log_md(wk_dir, out_dir)
 
     # Structural linkage and corpus matching are separate from semantic verification.
     evidence = []
@@ -1299,8 +1657,9 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
             "quote_locators": check["quote_locators"],
         })
     result["evidence"] = evidence
-    if any(row["quote_status"] in ("not_provided", "corpus_unavailable", "source_text_unavailable") for row in evidence):
-        note = "部分论断缺少可核对的原文引句，仍需对照引文来源确认转述。"
+    if any(row["quote_status"] in ("not_provided", "corpus_unavailable", "source_not_provided",
+                                   "source_text_unavailable", "found_in_corpus") for row in evidence):
+        note = "部分论断缺少可逐字核对的原文引句（原文文件未提供或未命中），转述一致仍需人工复核。"
         if note not in result.get("uncertainty", []):
             result.setdefault("uncertainty", []).append(note)
 
@@ -1372,6 +1731,13 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     if fallback:
         missing_information.append({"field": "final_manuscript", "required": True, "value": None,
                                     "reason": "已交付素材摘录稿，背景、比较、空白和贡献仍待形成正式论证。"})
+    script_versions = {
+        "intro": __version__,
+        "_common": getattr(C, "__version__", "1.3"),
+        "citation_style": getattr(sys.modules.get("citation_style"), "__version__", "1.0"),
+        "comparison_matrix": getattr(sys.modules.get("comparison_matrix"), "__version__", "1.0"),
+    }
+    result.setdefault("runtime", {}).setdefault("script_versions", {}).update(script_versions)
     status = _decide_status(verification, missing_information)
     result["status"] = status
     result["missing_information"] = missing_information

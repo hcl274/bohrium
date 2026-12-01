@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.2 — 2026-12-01
+
+- 修复（语域识别）：标题含 "abstract" 的期刊论文草稿（如 `Polish BERT draft text (introduction and abstract sections)`）不再误判为"英文摘要"。判定改为信号优先级：审稿回复/基金/学位论文任务型信号 → 期刊论文结构性信号（作者/venue/章节标题/引用编号/作者-年份引用/期刊·投稿·manuscript 字样，含稿件正文）→ 明确的摘要任务信号（英文摘要/摘要/write·generate·polish 等与 abstract 搭配）→ paper/article 兜底 → 孤立 "abstract" 一词；语域检测移入 `_checks.py` 并新增 selftest 断言（journal 压过 abstract、摘要任务、孤立 abstract 三个用例）。
+- 修复（span 注册边界）：
+  - `80.5%` 现在注册为 `number_unit` 而非 `number`（`_UNIT_RE` 尾部 `\b` 在两个非单词字符之间不成立导致百分数漏配，改为 `(?![A-Za-z\d])`）；
+  - `110M`/`340M` 注册为整体 `number_unit`（单位表新增 M=百万，置于多字母单位之后不抢占 mM/mL/mW），不再回溯出 "11"/"34" 碎片（`_NUMBER_RE` 尾部加 `(?![A-Za-z\d])` 挡住部分匹配）；
+  - 斜杠数字对 `110M/340M`、`v1.1/v2.0` 整体注册一次（`_SLASH_PAIR_RE`），绝不把数字 token 从斜杠处拆开；版本号 token（`v1.1`）整体注册，不再出现 "1"/"0" 碎片；
+  - 作者-年份引用允许 `et al.,` 后逗号（`_CITE_AUTHYEAR_RE`），`(Peters et al., 2018a)` 整体为 citation span；裸露的年份+字母后缀（`2018a`）不再被 IGNORECASE 下 "A" 误判为单位，按 number 整体注册。
+- selftest 扩展：负路径 12 → 15 例（新增百分数/斜杠对/版本号篡改）+ 6 个 span 检测行为断言 + 3 个语域判定断言，全部通过（`all_passed=true`）才视为无回归。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.3.2。
+
 ## 1.3.1 — 2026-12-01
 
 - 修复：`artifacts[].path` 不再硬编码 `/app/output/*`，改由实际输出目录（`WEEKLY_OUTPUT_DIR`，未设置时默认 `/app/output`）推导；`missing_information` 对产物路径的检查同步使用实际输出目录。

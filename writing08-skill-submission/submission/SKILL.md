@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.3.1
+version: 1.3.2
 license: MIT
 ---
 
@@ -36,14 +36,14 @@ license: MIT
 4. **可选预检**：`python3 <skill_root>/scripts/intro.py check`。校验四段齐全且按序、每条 `[N]` 可回来源、相关工作有分组比较、空白段有引用、贡献有锚点、论断可映射、无空转铺垫。
 5. **只改 fail 项**：读 `work/verification.json` 的 `issues[]`，补引用/补分组/删空转/补锚点/补映射，重跑 check，直到 `fail_count=0` 且 `missing_information=[]`。
 5a. **限制研究空白的范围**：写明已审阅文献、具体设定或未覆盖场景，逐条核对依据。用已引文献支持针对该文献集合的陈述，避免推成整个领域没有研究。
-6. **审稿模式交叉核验（定稿前）**：对每条带引用的论述，逐条确认引用确实支撑该论断（见 resources/prompts.md「交叉核验（审稿模式）」）：引用贡献错位/摘要不足以支撑/文献主题不匹配按严重度处置；`claim.quote` 的命中只证明文本存在，仍需读上下文判断语义支撑。
+6. **审稿模式交叉核验（定稿前）**：对每条带引用的论述，逐条确认引用确实支撑该论断（见 resources/prompts.md「交叉核验（审稿模式）」）：引用贡献错位/摘要不足以支撑/文献主题不匹配按严重度处置；`claim.quote` 由脚本逐字核对该引用来源自己的原文文件（规范化 + 连字符容差），命中只证明文本存在，仍需读上下文判断语义支撑；原文文件缺失时脚本如实标 `source_not_provided`（不冒充已核验），转述一致仍需人工复核。
 7. **收尾并核验终稿**：`python3 <skill_root>/scripts/intro.py finalize`。组装 `manuscript.md` + `sources_used.md` + `claim_source_map.md` + `change_log.md` + `result.json`（`evidence` 由 claim_map 自动生成，`missing_information` 列出空必填字段，`status` 由字段算）。
 
 案例明确在 `required_sections` 或任务的「必写章节」中指定部分章节时，仅检查这些章节是否齐全。全文任务仍检查四段。没有必须单独运行 `check` 的依赖，`finalize` 会读取并核验当前稿件。仅被引用的来源缺元数据时记为缺口。原文不可获得时保留告警，有原文但引句错误或引用无对应论断仍须修正。
 
 ### 改写与重编号
 
-- 删除文献后统一重编号：`python3 <skill_root>/scripts/intro.py renumber N`。正文 `[M]`、`claim_map`、`sources.json` 一并前移；失去引用的论断与清空映射的 claim 写入报告与 `uncertainty`，重跑 `check` 复核。`gap_response_map` / `comparison_matrix` 中的编号需人工复查。
+- 删除文献后统一重编号：`python3 <skill_root>/scripts/intro.py renumber N`。正文 `[M]`、`claim_map`、`gap_response_map`（`source_number`/`source_numbers` 字段，`basis_ids` 保持不变）、`comparison_matrix`、`sources.json`（含 `source_documents` 键）与 `verification.json` 一并前移；绑定被删来源的比较矩阵行会被删除并写入报告（引用这些行的 `basis_ids` 需按报告补写）；每个移动的编号在 `change_log` 各留一条记录；失去引用的论断与清空映射的 claim 写入报告与 `uncertainty`，重跑 `check` 复核。
 - 每次模型请求后用 `python3 <skill_root>/scripts/intro.py tick <requests> <elapsed_seconds>` 把预算消耗写回 `result.runtime`（不覆盖其他字段），供效率增益复核。
 
 ### 语言与引用格式
@@ -130,7 +130,7 @@ license: MIT
 4. **相关工作有分组比较**：相关工作段需同时命中比较词（`_GROUPING_HINTS`）和 ≥2 个不同路线/方法词（`_ROUTE_WORDS`），否则 `related_work_no_grouping`。
 5. **空白由引用推出**：研究空白段必须含至少一条 `[N]`（`gap_without_citation`）。
 6. **贡献有锚点**：贡献条目必须含 图/表/节/§/Fig/Table/Eq/实验/结果/数据 等锚点（`contributions_missing_anchor`）。
-7. **论断映射完整 + 逐字可核**：每条 claim 必须有 `source_numbers` 与 `anchor`；有可读语料时对自称逐字引句的 `claim.quote` 做规范化子串核对，未命中须更正或留空并说明。语料命中仅代表文本存在，仍需对照具体文献核实转述。`evidence[].verified=true` 只表示「论断挂到带引用正文句 + 引句落在被引文献文本中」，不代表语义支撑已确认。
+7. **论断映射完整 + 逐字可核**：每条 claim 必须有 `source_numbers` 与 `anchor`；有原文文件时对自称逐字引句的 `claim.quote` 在该引用来源自己的文件（text/pdf_text，规范化 + 连字符容差）中做子串核对，未命中须更正或留空并说明（`claim_N_quote_not_found` / `wrong_source`）；被引来源的原文文件不在输入中时如实标 `quote_status=source_not_provided`（记 `claim_N_quote_source_not_provided` 警告，不冒充已核验），转述一致仍需人工复核。`evidence[].verified=true` 只表示「论断挂到带引用正文句 + 引句落在被引文献文件中」，不代表语义支撑已确认。
 8. **必填字段自洽**：`finalize` 额外生成 `missing_information`（四段内容非空、每来源 title/authors/year 非空、claims 非空），`status=ok` 仅当 `fail_count=0` 且 `missing_information=[]`。
 9. **段落承接（告警级）**：相邻两段（背景→相关工作→空白→贡献）尾/头部无共享关键词时记 `section_bridge_weak=a->b` 警告，提示补过渡句；短段自动跳过，不判 fail。
 
@@ -160,7 +160,8 @@ license: MIT
 | 空转铺垫 | `banned_phrase_in=*` | 删除禁用词，改成具体问题 + 来源 |
 | 段落断裂 | `section_bridge_weak=a->b` | 在前段末尾或后段开头补共享关键词/过渡句 |
 | 空白过度断言 | `gap_overclaims_literature` | 把「尚无研究」限定为「所引/所审阅文献范围内未覆盖」，或补能支撑的引用 |
-| 删除文献后编号错乱 | 手工删来源 | 用 `renumber N` 统一前移正文/映射/来源库，重跑 check |
+| 删除文献后编号错乱 | 手工删来源 | 用 `renumber N` 统一前移正文/claim_map/gap_response_map/comparison_matrix/sources（change_log 逐号留痕），按报告补写被删矩阵行的 `basis_ids`，重跑 check |
+| 引句来源文件缺失 | `claim_N_quote_source_not_provided` 警告，`evidence[].quote_status=source_not_provided` | 补交该文献原文文件，或如实保留警告并在 `uncertainty` 注明转述一致仍需人工复核 |
 | 必填元数据缺失 | `missing_information` 非空 | `status=partial`；逐项补 title/authors/year，或如实标 `unknown` 并记入 `uncertainty` |
 | 引用查不到原文 | 元数据缺失 / quote 未命中 | 元数据标 `unknown`，`pending_human` 注明；quote 未命中报告问题 |
 | 引用格式冲突 | task_spec 为 author-year 类而正文用 `[N]` | check 记 `citation_format_mismatch`；按 `Smith (2022)` 形式重新渲染，未解析标签看 `author_year_unresolved` |

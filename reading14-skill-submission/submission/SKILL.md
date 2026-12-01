@@ -1,7 +1,7 @@
 ---
 name: paper-to-nanopublication
 description: 把科研论文关键结论拆成可独立判断真假的断言（subject/predicate/object/conditions），逐条绑定最小充分证据片段（逐字 quote + 页码/段落定位）与来源元数据，输出三段式可机器读取结构（assertions/provenance/publication）。当任务涉及 Nanopublication、断言拆解、证据绑定、来源追溯、知识单元、结构化导出时使用。触发词：Nanopublication、断言、知识单元、证据绑定、来源元数据、nanopub、assertion。
-version: 1.1.2
+version: 1.1.3
 license: MIT
 ---
 
@@ -28,7 +28,7 @@ license: MIT
 ## Workflow
 
 1. **读输入与契约**：读 `/input/case.json` + `task.md`；逐条读 `result_schema.json` 顶层必填、`schema.json` 断言/证据 required_fields、`predicates.json` 词表、`confidence_rubric.md`、`assertion_rules.md`；定位材料文件（PDF/TXT/MD/DOCX/HTML/内嵌正文）与 `case_id`。
-2. **解析**：`python3 /skills/weekly-skill/scripts/nanopub.py extract`。切段（`segments.json`，含 `page`/`para`/`section`）、抽元数据（`publication.json`、`provenance.json`）、落早期 partial `result.json`。PDF 无文本层时记 `degradation`；长段落自动分段不截断，保证逐字 quote 可检索。
+2. **解析**：`python3 /skills/weekly-skill/scripts/nanopub.py extract`。切段（`segments.json`，含 `page`/`para`/`section`）、抽元数据（`publication.json`、`provenance.json`）、落早期 partial `result.json`。PDF 无文本层时记 `degradation`；长段落自动分段不截断，保证逐字 quote 可检索。标题优先取第 1 页**最大字号行的完整聚合**（多行标题合并、优先于被截断的首行/元数据标题）；作者无法与机构/邮箱行可靠拆分时保持 `authors=[]` 并在 `provenance.paper.authors_note` 说明，不编造。
 3. **看 schema 与词表**：`python3 /skills/weekly-skill/scripts/nanopub.py schema`。确认断言字段、受控谓词、置信度 rubric、拆解规则后再写断言。
 4. **分批写断言草稿**：按章节顺序写 `work/part_1.json`、`part_2.json`、…，每批 2–4 条断言；结构如下（两个键可含任意子集）：
 
@@ -49,7 +49,7 @@ license: MIT
 2. **id 唯一 + 去重**：断言/证据 `id` 重复记 `duplicate_id`；`subject+predicate+object` 相同的断言按 `dedup_rules.md` 分组（`dedup_check`）。
 3. **受控词表**：`predicate` 必须 ∈ `predicates.json`，否则 `unmapped_predicate`；`confidence` ∈ high/medium/low，`confidence_basis` ∈ direct_evidence/indirect_inference。
 4. **置信度自洽**：`indirect_inference` 不得标 `high`，违反记 `confidence_basis_inconsistent`。
-5. **证据可解析 + 逐字**：`evidence_ids` 必须解析到 `evidence[].id`；每条 `quote` 必须在抽取正文中逐字出现（否则 `bad_quote`）；`locator.page` ∈ [1, max_page] 且 `paragraph` 非空。软换行连字符双向容忍：quote 保留 PDF 原始 `-\n`（命中 `hyphen_removed` 形态）与调用方规范化连字符（`Englishto-German` → `English-to-German`，命中 `hyphen_kept` 形态）均可通过；命中形态记录在 `verification.json` 与 result.json `verification.quote_match_forms`（`hyphen_removed`/`hyphen_kept`，空列表=未找到）。两种形态之外不放过任何增删改写/拼接。
+5. **证据可解析 + 逐字**：`evidence_ids` 必须解析到 `evidence[].id`；每条 `quote` 必须在抽取正文中逐字出现（否则 `bad_quote`）；`locator.page` ∈ [1, max_page] 且 `paragraph` 非空。软换行连字符双向容忍：quote 保留 PDF 原始 `-\n`（命中 `hyphen_removed` 形态）与调用方规范化连字符（`Englishto-German` → `English-to-German`，命中 `hyphen_kept` 形态）均可通过；命中形态记录在 `verification.json` 与 result.json `verification.quote_match_forms`（`hyphen_removed`/`hyphen_kept`，空列表=未找到）。两种形态之外不放过任何增删改写/拼接。**双栏 PDF 跨栏换行注意**：quote 若横跨栏缝（一部分在左栏底部、一部分在右栏顶部），布局顺序会把右栏文字插进 quote 中间导致逐字匹配失败——**优先选单行 quote**（一行内不跨栏缝）；脚本另用内容流顺序（column-major 纯文本提取）的语料兜底匹配一次，多数跨栏 quote 可命中；仍失败则按 `bad_quote` 处理，改回单行 quote。
 6. **quote 充分性（warning，不判 fail）**：quote 长度 8–400；quote 未覆盖 subject/object 关键 token 时记 `quote_may_not_support`。
 7. **覆盖率 + status 由字段值算**：覆盖 6 项（断言存在 / subject+predicate+object 齐全 / 每条有证据 / 引文逐字 / provenance 存在 / publication 存在）；status 由 `assertion_count + fail_count + 覆盖率 + missing_information` 共同决定。
 8. **样例回归（selftest/demo）**：`resources/demo_assertions.json` 的 20 条断言必须全部通过校验，且每条 quote 必须逐字出现在 demo 论文的对应段落、`locator.section` 与段落实际所在章节一致（防伪造样例）。
@@ -66,7 +66,7 @@ license: MIT
 | 未发现任何材料（含无法解析的二进制） | `errors[]` 记 `no readable material`，`status=failed`。 |
 | 断言必填字段为空（如 `object` 缺失） | check 记 `missing_object`；finalize 写 `missing_information` + `status=partial`。 |
 | quote 在原文找不到 / 跨段 | check 记 `bad_quote`，回到原文改逐字或换证据，重跑 check。 |
-| 元数据（作者/年份/DOI/venue）拿不到 | 写 `null`，**绝不编造**；若整个 provenance/publication 缺失 → `missing_information` + `status=partial`。 |
+| 元数据（作者/年份/DOI/venue）拿不到 | 写 `null`，**绝不编造**；作者无法可靠拆分时 `authors=[]` + `authors_note` 说明（case.json 提供 `authors` 时优先采用）；若整个 provenance/publication 缺失 → `missing_information` + `status=partial`。 |
 | 只有 1–4 条断言（结构无错） | `status=partial`（数量不足 ok 阈值）；`missing_information` 可为空，原因写进 summary/coverage。 |
 
 ## status 判定规则（脚本自动执行）

@@ -290,12 +290,16 @@ def assign_columns(blocks: list) -> list:
 # Semantic classification
 # ---------------------------------------------------------------------------
 
-_HEADING_RE = re.compile(
-    r"^\d+(\.\d+)*[\.\)]?\s+\S|"
+# 单词型章节标题（不含编号行），供 _HEADING_RE 组合与参考文献区边界判定复用
+_WORD_HEADING_RE = re.compile(
     r"^(?:Abstract|Introduction|Background|Methods?|Materials?|Results?|"
     r"Discussion|Conclusion|Conclusions|References?|Acknowledgments?|"
     r"Appendix|Supplementary|Related Works?|"
     r"摘要|引言|方法|结果|讨论|结论|参考文献|致谢|附录)\s*$",
+    re.IGNORECASE,
+)
+_HEADING_RE = re.compile(
+    r"^\d+(\.\d+)*[\.\)]?\s+\S|" + _WORD_HEADING_RE.pattern,
     re.IGNORECASE,
 )
 _CAPTION_RE = re.compile(
@@ -303,6 +307,8 @@ _CAPTION_RE = re.compile(
     re.IGNORECASE,
 )
 _REF_MARKER_RE = re.compile(r"^\[\d+\]|^\[\d+[-,]\d+\]")
+# 参考文献区头（先经 collapse_letterspacing 归一化再匹配，"R EFERENCES" 等字母间隔排版可识别）
+_REF_HEADER_RE = re.compile(r"^(References?|参考文献)\b", re.IGNORECASE)
 # 文献条目特征（年份 / arXiv / 会议期刊 / 页码卷期等）：
 # 参考文献区之外的正文行可能以 "[16]" 开头（引用标记恰好落在行首），
 # 只有同时具备文献条目特征才判 ref，避免正文被误伤。
@@ -314,24 +320,68 @@ _REF_ENTRY_HINT_RE = re.compile(
     r"pp?\.|vol(?:ume)?s?\.?|et\s+al\.?|\bEds?\.|\beditors?)\b",
     re.IGNORECASE,
 )
+# 无 [N] 编号的参考文献条目首行特征：作者名单开头（"Armen Aghajanyan, ..."、
+# "Zeyuan Allen-Zhu and Yuanzhi Li. ..."）。
+_REF_AUTHOR_START_RE = re.compile(
+    r"^(?:[A-Z][a-z]+(?:[-'’][A-Z][a-z]+)*\s+(?:and\s+)?)+"
+    r"[A-Z][a-z]+(?:[-'’][A-Z][a-z]+)*[,.]\s"
+)
 _FORMULA_HINT_RE = re.compile(r"[=<>≤≥±×÷∫∑∏√∞∂∇≈≠]|\\[a-zA-Z]+")
+
+
+def _has_letterspacing(text: str) -> bool:
+    """文本里存在可折叠的字母间隔排版（collapse 前后不同）。"""
+    return C.collapse_letterspacing(text or "") != (text or "")
 
 
 def classify_blocks(blocks: list) -> list:
     in_refs = False
-    for b in blocks:
+    n = len(blocks)
+    i = 0
+    while i < n:
+        b = blocks[i]
         text = b["text"].strip()
-        if _CAPTION_RE.match(text):
+        # 字母间隔排版（"R EFERENCES"、"A BSTR ACT" 等）先折叠再匹配，
+        # 仅用于判定，不改写段落原文。
+        norm = C.collapse_letterspacing(text)
+        # 字母间隔标题可能被 bbox 拆成相邻两行（"R" + "EFERENCES"）：
+        # 合并相邻同页短块再归一化，命中标题词时把两块合并为标题块。
+        combo_text = None
+        combo_norm = None
+        if i + 1 < n and blocks[i + 1]["page"] == b["page"] and len(text) <= 16:
+            nxt_text = blocks[i + 1]["text"].strip()
+            if nxt_text:
+                c = (text + " " + nxt_text).strip()
+                cn = C.collapse_letterspacing(c)
+                if (_WORD_HEADING_RE.match(cn) or _REF_HEADER_RE.match(cn)) \
+                        and not (_HEADING_RE.match(norm) or _REF_HEADER_RE.match(norm)):
+                    combo_text, combo_norm = c, cn
+        if combo_text is not None:
+            b["text"] = combo_text
+            b["type"] = "heading"
+            blocks[i + 1]["text"] = ""  # 被并入标题块，避免残留为独立段
+            if _REF_HEADER_RE.match(combo_norm):
+                in_refs = True
+            i += 2
+            continue
+        if _CAPTION_RE.match(norm):
             b["type"] = "caption"
-        elif _HEADING_RE.match(text) and len(text) <= 80:
+        elif _HEADING_RE.match(norm) and len(text) <= 80:
             b["type"] = "heading"
             # "References/参考文献" 通常先被上面的通用标题规则命中：
             # 命中时同样开启参考文献区，供后续行首 [N] 条目判定使用。
-            if re.match(r"^(References?|参考文献)\b", text, re.IGNORECASE):
+            if _REF_HEADER_RE.match(norm):
                 in_refs = True
-        elif re.match(r"^(References?|参考文献)\b", text, re.IGNORECASE):
+            elif _WORD_HEADING_RE.match(norm):
+                in_refs = False  # 其他章节标题（Appendix/致谢等）结束参考文献区
+        elif _REF_HEADER_RE.match(norm):
             b["type"] = "heading"
             in_refs = True
+        elif in_refs and _has_letterspacing(text) and norm and len(norm) >= 4 and norm.isupper():
+            # 参考文献区后的字母间隔全大写行 = 新章节标题（附录等），结束 ref 区，
+            # 避免附录正文被 hint 规则误判为参考文献条目。
+            in_refs = False
+            b["type"] = "text"
         elif _REF_MARKER_RE.match(text):
             # 行首 "[N]" 片段：仅当处于参考文献区（References 标题之后）或
             # 同时具备文献条目特征（年份/venue/arXiv 等）才判 ref；
@@ -340,10 +390,15 @@ def classify_blocks(blocks: list) -> list:
                 b["type"] = "ref"
             else:
                 b["type"] = "text"
+        elif in_refs and (_REF_ENTRY_HINT_RE.search(text) or _REF_AUTHOR_START_RE.match(text)):
+            # 参考文献区内不带 [N] 编号的条目（arXiv 样式：作者 + 年份/venue/URL）：
+            # 首行按作者名单开头、后续行按文献条目特征判 ref，避免整区误归正文。
+            b["type"] = "ref"
         elif text.count("=") >= 1 and len(text) < 160 and _FORMULA_HINT_RE.search(text):
             b["type"] = "formula"
         else:
             b["type"] = "text"
+        i += 1
     return blocks
 
 
@@ -611,19 +666,29 @@ def _segments_from_text(text: str, page: int = 1) -> list:
             continue
         seq += 1
         seg_type = "text"
-        if _CAPTION_RE.match(p):
+        # 字母间隔排版先折叠再匹配（仅判定用，不改写原文）。
+        norm = C.collapse_letterspacing(p)
+        if _CAPTION_RE.match(norm):
             seg_type = "caption"
-        elif _HEADING_RE.match(p) and len(p) <= 80:
+        elif _HEADING_RE.match(norm) and len(p) <= 80:
             seg_type = "heading"
-            if re.match(r"^(References?|参考文献)\b", p, re.IGNORECASE):
+            if _REF_HEADER_RE.match(norm):
                 in_refs = True
-        elif re.match(r"^(References?|参考文献)\b", p, re.IGNORECASE):
+            elif _WORD_HEADING_RE.match(norm):
+                in_refs = False  # 其他章节标题结束参考文献区
+        elif _REF_HEADER_RE.match(norm):
             seg_type = "heading"
             in_refs = True
+        elif in_refs and _has_letterspacing(p) and norm and len(norm) >= 4 and norm.isupper():
+            # 参考文献区后的字母间隔全大写行 = 新章节标题（附录等），结束 ref 区
+            in_refs = False
         elif _REF_MARKER_RE.match(p):
             # 与 PDF 路径一致：仅当处于参考文献区或同时具备文献条目特征
             # （年份/venue/arXiv 等）才判 ref；正文段首 "[16] …" 不误判。
             seg_type = "ref" if (in_refs or _REF_ENTRY_HINT_RE.search(p)) else "text"
+        elif in_refs and (_REF_ENTRY_HINT_RE.search(p) or _REF_AUTHOR_START_RE.match(p)):
+            # 参考文献区内不带 [N] 编号的条目：按作者名单开头/文献条目特征判 ref。
+            seg_type = "ref"
         elif p.count("=") >= 1 and len(p) < 160 and _FORMULA_HINT_RE.search(p):
             seg_type = "formula"
         # 不截断段落：长段落按句子切分会导致段号与原文不对应，直接保留全文，
@@ -844,6 +909,84 @@ def cmd_selftest() -> dict:
             "swap_flags": len(swap_flags),
             "protected_flags": len(url_flags),
             "negation_warnings": len(neg_flags),
+        }
+
+        # --- 负例：S4 整词数字匹配（水印 "2106" 不得掩盖 10,000→9,000 的改数） ---
+        in_dir4 = base / "in_num"; wk4 = base / "work_num"; out4 = base / "out_num"
+        in_dir4.mkdir(parents=True)
+        (in_dir4 / "case.json").write_text(
+            json.dumps({"case_id": "selftest-num", "output_contract": {"translation_path": "translation.md"}}),
+            encoding="utf-8")
+        (in_dir4 / "paper.txt").write_text(
+            "1 Introduction\n\n"
+            "Watermark arXiv 2106. The model has 10,000 parameters, 175B tokens, "
+            "and achieves 28.5 accuracy.\n\n"
+            "Methods\n\nSee https://example.org/2106 for the watermark.\n",
+            encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir4)
+        _os.environ[C._ENV_WORK] = str(wk4)
+        _os.environ[C._ENV_OUTPUT] = str(out4)
+        main(["run"])
+        seg4 = C.read_json(wk4 / "segments.json", {}).get("segments", [])
+        tr4 = []
+        for s in seg4:
+            if s["text"].startswith("Watermark"):
+                # 有缺陷的模拟译文：10,000→9,000、175B→176B、28.5→28.4（人为缺陷，非正式案例结果）
+                tr4.append({"id": s["id"],
+                            "zh": "Watermark arXiv 2106. The model has 9,000 parameters, "
+                                  "176B tokens, and achieves 28.4 accuracy.",
+                            "status": "done", "note": "", "basis": "自检缺陷译文"})
+            else:
+                tr4.append({"id": s["id"], "zh": "译文：{}".format(s["text"]),
+                            "status": "done", "note": "", "basis": "自检直译"})
+        C.write_json(wk4 / "translations.json", {"translations": tr4})
+        import verify as V4
+        V4.main([])
+        ver4 = C.read_json(wk4 / "verification.json", {})
+        num_flags = [f for c in ver4.get("checks", []) for f in c.get("failures", [])
+                     if f.startswith("numbers_missing")]
+        # 正例对照：数字全部保留（含水印 2106）时 S4 不得误报
+        tr4b = [{"id": s["id"], "zh": "译文：{}".format(s["text"]),
+                 "status": "done", "note": "", "basis": "自检直译"}
+                for s in seg4]
+        C.write_json(wk4 / "translations.json", {"translations": tr4b})
+        V4.main([])
+        ver4b = C.read_json(wk4 / "verification.json", {})
+        num_flags_b = [f for c in ver4b.get("checks", []) for f in c.get("failures", [])
+                       if f.startswith("numbers_missing")]
+        results["negative_number_watermark"] = {
+            "missing_flags": num_flags,
+            "positive_control_missing_flags": len(num_flags_b),
+            "caught_10000_to_9000": bool(num_flags and "10,000" in num_flags[0]),
+            "caught_175B_to_176B": bool(num_flags and any("175" in f for f in num_flags)),
+            "caught_28_5_to_28_4": bool(num_flags and any("28.5" in f for f in num_flags)),
+            "positive_control_clean": len(num_flags_b) == 0,
+        }
+
+        # --- 单元级：字母间隔 References 标题开启参考文献区，区后条目判 ref ---
+        segs_ref = _segments_from_text(
+            "R EFERENCES\n\n[1] Armen Aghajanyan. Intrinsic Dimensionality. arXiv:2012.13255, 2020.\n\n"
+            "A B S T R A C T\n\nSome body text.\n")
+        ref_types = [s["type"] for s in segs_ref]
+        results["references_letterspacing"] = {
+            "types": ref_types,
+            "ok": ref_types[:3] == ["heading", "ref", "heading"],
+        }
+
+        # --- 单元级：合并标题块（字母间隔标题 + 作者 + 邮箱）title 取标题部分 ---
+        segs_t = [{"id": "S0001-001", "page": 1, "col": 0, "type": "text", "text":
+                   "L O RA: L OW -R ANK A DAPTATION OF L ARGE L AN - GUAGE M ODELS "
+                   "Edward Hu ∗ Yelong Shen ∗ Phillip Wallis {edwardhu, yeshe}@microsoft.com"}]
+        tmeta = F._title_meta(segs_t)
+        title_ok = tmeta["title"] == "LORA LOW-RANK ADAPTATION OF LARGE LAN-GUAGE MODELS"
+        authors_ok = ("Edward Hu" in tmeta["authors"] and "@" not in tmeta["authors"]
+                      and "{" not in tmeta["authors"])
+        results["title_letterspacing"] = {
+            "title": tmeta["title"],
+            "authors": tmeta["authors"],
+            "note": tmeta.get("note", ""),
+            "title_ok": title_ok,
+            "authors_ok": authors_ok,
         }
 
         # --- 负例：空输入（只有 case.json，无材料）仍产出 17 字段 result.json ---

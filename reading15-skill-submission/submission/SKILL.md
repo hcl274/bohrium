@@ -1,7 +1,7 @@
 ---
 name: papers-to-knowledge-graph
 description: 从两篇科研论文（JATS 段落 JSON 输入）抽取实体与关系、绑定证据（source_id + paragraph_id + 逐字 quote）、支持真实查询，输出可复核的知识图谱（nodes/edges/alignments/queries），含跨篇实体对齐与冲突保留；自带 corpus 子命令把用户自己的两份 PDF/TXT 构建成 JATS 段落语料。当任务涉及知识图谱构建、实体关系抽取、别名归一、来源绑定、图谱查询、增量更新时使用。触发词：知识图谱、实体关系、图谱、knowledge graph、graph、entity、relation。
-version: 1.1.1
+version: 1.1.2
 license: MIT
 ---
 
@@ -19,7 +19,7 @@ license: MIT
 ## 输入约定（重要，本题非 PDF）
 
 - 输入是 **JATS 段落 JSON**，不是 PDF：`corpus-manifest.json`（各 DOI/作者/哈希/许可证）、`material.json`（两篇正文段落汇总索引）、`primary-material.json`（第一篇）、`secondary-material.json`（第二篇）、`secondary-publisher.xml`（核对用）。
-- **平台材料缺失或要跑自己的论文时**，用 `corpus` 子命令把两份 PDF/TXT 构建成上述同构语料（PDF 经 `pdftotext -raw` 抽文本，段落逐字保留，manifest 带真实 sha256）：`python3 /skills/weekly-skill/scripts/graph.py corpus --paper1 a.pdf --doi1 … --paper2 b.pdf --doi2 … --out /path/to/input`。无文本层/工具缺失时不伪造段落，写 `corpus-gaps.md` 声明缺口并退出码 1。
+- **平台材料缺失或要跑自己的论文时**，用 `corpus` 子命令把两份 PDF/TXT 构建成上述同构语料（PDF 经 `pdftotext -raw` 抽文本，段落逐字保留，manifest 带真实 sha256）：`python3 /skills/weekly-skill/scripts/graph.py corpus --paper1 a.pdf --doi1 … --paper2 b.pdf --doi2 … --out /path/to/input`。无文本层/工具缺失时不伪造段落，写 `corpus-gaps.md` 声明缺口并退出码 1。段落切分：空行/换页切段，孤立页码与坐标轴刻度行丢弃，段落起始的页码/章节号伪影（如 "2 During …"）在后接正常句子时剥除；表格行合并为独立段落（`kind="table"`，行间不混入正文），其余段落 `kind="prose"`；标题行独立成段不并入下文。
 - **定位用 `source_id` + `paragraph_id`（组织方 JATS 段落 ID），不是 PDF 页码**；本包无 PDF 页码，不得自称"第 1 页"。
 - 根 DOI/title/authors 属于**第一篇**，不得套到第二篇。
 - 正文行内公式/上下标已线性化；不提供图像像素、补充附件、底层数据，**不得推断其中数值**。
@@ -51,7 +51,7 @@ license: MIT
    }
    ```
 
-   edge 的 `direction` 与 `evidence_strength` 是必填项；边 quote 应同时包含起点与终点实体在原文的表述（否则记 warning）。
+   edge 的 `direction` 与 `evidence_strength` 是必填项；边 quote 应尽量同时包含两端实体表述，但单句常常装不下两端：仅当**两端名称都不出现**在边 quote 里才记 warning（见 resources/conflict_strategy.md）。
    **跨篇 `same_as`（node_a/node_b 属不同论文）必须带 `merge_rationale`（显式合并理由）+ 完整可核实的 `evidence{quote,source_id,paragraph_id}`**；`conflict/distinct` 不强制。
    查询 `evidence` 可声明 `covers`（该证据实际支撑的结果 id），声明后必须覆盖全部 `results`，否则判 `query_evidence_partial_coverage`；有结果无任何 evidence 记 `query_results_without_evidence`。
 
@@ -69,7 +69,7 @@ license: MIT
 6. **逐字 + 归因正确**：`quote` 必须在节点/边**自称的 `source_id + paragraph_id` 段落内**逐字出现（不是"任意一篇里出现就算通过"），跨篇误归因记 `bad_quote_or_misattributed`；边 `direction` 必须等于 `source -> target`；同一 `(source_id, paragraph_id)` 若对应多份冲突文本，该位置无法核实任何引文，一律记 `bad_quote_or_misattributed`；对齐/查询 evidence 只要填了部分字段就必须完整且可核实，部分证据同样判 `bad_quote_or_misattributed`。
 7. **跨篇合并理由 + 查询证据覆盖**：跨篇 `same_as` 必须带 `merge_rationale` 与完整 evidence，缺一记 `missing_merge_rationale` / `missing_merge_evidence`；查询 evidence 声明 `covers` 后必须覆盖全部 results（`query_evidence_partial_coverage`），有结果无证据记 `query_results_without_evidence`。
 8. **查询数量 + status 由字段值算**：查询必须 ≥ 3（`need_3_queries`）；覆盖 6 项（节点存在/边存在/查询≥3/跨篇对齐已记录/每条边标证据强度/每条有来源归因）；status 由 `node_count + edge_count + query_count + fail_count + 覆盖率 + missing_information` 共同决定。
-9. **质量 warning（不判 fail，须人工过）**：节点 quote 不含该实体表述记 `node_quote_missing_name`；边 quote 不含某一端点表述记 `edge_quote_missing_endpoint_name`。
+9. **质量 warning（不判 fail，须人工过）**：节点 quote 不含该实体表述记 `node_quote_missing_name`；边 quote **两端名称都未出现**记 `edge_quote_missing_endpoint_name`（只缺一端不告警）。
 
 > 脚本只查结构/词表/逐字，**不判语义**。以下必须在 finalize 前人工过一遍：`direction` 与原文主语→宾语方向一致；「共现/并列」只能 `indirect`；跨篇同名实体是否有正确 alignment。
 
@@ -116,7 +116,7 @@ python3 /skills/weekly-skill/scripts/graph.py check
 # 修正 issues[] 对应条目
 python3 /skills/weekly-skill/scripts/graph.py finalize
 
-# 自测（11 个负例夹具 + 正例全通过回归 + 跨篇误归因/段落锚冲突/部分证据/跨篇合并缺理由/证据覆盖反例，不需真实输入）
+# 自测（11 个负例夹具 + 正例全通过回归 + 跨篇误归因/段落锚冲突/部分证据/跨篇合并缺理由/证据覆盖反例 + 边 quote 警告规则回归，不需真实输入）
 python3 /skills/weekly-skill/scripts/graph.py selftest
 # 端到端演示（resources/demo_corpus.json + demo_graph.json，不碰 /app/output）
 python3 /skills/weekly-skill/scripts/graph.py demo

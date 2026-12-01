@@ -41,7 +41,7 @@
 | 基础文献冒充专论 | 泛领域基础文献被当作本领域专论引用 | 中等 | 改写为"基础方法"定位，或替换 |
 | 引句存在但语义存疑 | quote 命中原文但上下文不支持 | 中等 | 标 `【作者判断】` 或改写转述 |
 
-严重项必须处置后才能 `status=ok`；中等问题记录在 `uncertainty`。`claim.quote` 命中和 `evidence[].verified=true` 只证明"文本存在"，语义支撑必须由上述人工/Agent 对照完成。
+严重项必须处置后才能 `status=ok`；中等问题记录在 `uncertainty`。`claim.quote` 命中（脚本只在该引用来源自己的原文文件中逐字核对，规范化 + 连字符容差）和 `evidence[].verified=true` 只证明"文本存在"；原文文件缺失时脚本如实标 `quote_status=source_not_provided`，转述一致仍需人工复核。语义支撑必须由上述人工/Agent 对照完成。
 
 ## 双语与格式
 

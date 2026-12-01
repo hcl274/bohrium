@@ -28,7 +28,7 @@
   "provenance": {
     "file": "provenance.json",
     "fields": {
-      "paper": {"title": "string|null", "authors": "string[]", "year": "int|null", "venue": "string|null", "doi": "string|null", "url": "string|null"},
+      "paper": {"title": "string|null", "authors": "string[]", "authors_note": "string（可选，作者无法可靠拆分时的诚实降级说明）", "year": "int|null", "venue": "string|null", "doi": "string|null", "url": "string|null"},
       "extraction": {"tool": "string", "version": "string", "date": "string", "source_file": "string"}
     }
   },

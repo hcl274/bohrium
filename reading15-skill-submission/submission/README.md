@@ -36,6 +36,7 @@ python3 scripts/graph.py corpus \
 
 - 输出：`corpus-manifest.json` / `primary-material.json` / `secondary-material.json` / `material.json`（+ 默认 `case.json`、`task.md`，`--no-case` 可跳过）。
 - 段落文本逐字保留原文（仅空白/连字符归一，与 quote 校验同一规则）；manifest 记录各文件落盘字节的真实 sha256。
+- 段落切分：空行/换页切段；孤立页码行与坐标轴刻度数字行丢弃；段落起始的页码/章节号伪影（如 "2 During …"）在后接正常句子时剥除；表格行（数值单元格密集）合并为独立段落并标 `kind="table"`，其余段落 `kind="prose"`；标题行独立成段、不并入下文。
 - 诚实性：PDF 无文本层（扫描件/图片，抽取正文 <200 字符）、pdftotext 缺失或失败时，不产出语料，写 `<out>/corpus-gaps.md` 声明缺口并以退出码 1 结束；TXT 输入直接读取，`--min-chars` 可调阈值。
 
 ## 跨篇合并理由（merge_rationale）要求
@@ -84,7 +85,12 @@ python3 scripts/graph.py demo      # 用 resources/demo_corpus.json + demo_graph
 
 ## 变更记录
 
-见 `CHANGELOG.md`。v1.1.1 摘要：
+见 `CHANGELOG.md`。v1.1.2 摘要：
+
+- 修复语料构建器段落切分：不再把整篇归一成单行后按 2500 字符硬切（此前会把表格行混入 run-on 文本、把页码如 "2 During …" 混进段落开头）；改为按空行/换页切段，表格行独立成 `kind="table"` 段落，段落起始页码/章节号伪影剥除，标题独立成段。
+- 边 quote 警告放宽：`edge_quote_missing_endpoint_name` 仅在两端实体名称都未出现在 quote 时触发（单句只含一端不再告警），规则写入 conflict_strategy.md；selftest 增加该规则回归断言。
+
+v1.1.1 摘要：
 
 - 新增 `corpus` 子命令 + `scripts/build_corpus.py`：两份 PDF/TXT → JATS 段落语料（真实 sha256、无文本层时声明缺口不伪造）。
 - 跨篇 `same_as` 合并强制 `merge_rationale` + 可核实 quote 证据；查询 evidence 新增 `covers` 覆盖检查与「有结果无证据」检查。

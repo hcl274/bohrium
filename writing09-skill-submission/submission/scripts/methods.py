@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.4.2)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.4.3)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
 自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
@@ -64,8 +64,9 @@ GPU_COUNT_RE = re.compile(
     r"(?<![A-Za-z0-9_])(\d{1,3})\s*(?:x\s*)?(?:NVIDIA\s+)?(?:个\s*)?"
     r"(?:[A-Za-z][A-Za-z0-9\-]*(?:\s+v\d+)?\s+)?(?:GPUs?|TPUs?|accelerators?)\b", re.I)
 
-# 单位后缀（数值后紧跟的单位词）
-UNIT_AFTER = re.compile(r"^(?:[ \t]*)(%|ms|s|h|min|GB|MB|KB|GiB|MiB|GHz|MHz|W|°C|K|mm|cm|m|nm|µm|um|mL|L|µL|uL|g|mg|kg|mol|M|mM|µM|uM|eps|it|iterations?|epochs?|steps?|tokens?|samples?|images?|examples?|params?|layers?)\b")
+# 单位后缀（数值后紧跟的单位词）。x/times/fold/× 是倍率单位（10,000×/3 times），
+# 没有它们 "10000x"/"3x" 会被当成标识符内的数字而漏掉。
+UNIT_AFTER = re.compile(r"^(?:[ \t]*)(%|ms|s|h|min|GB|MB|KB|TB|GiB|MiB|TiB|GHz|MHz|W|°C|K|mm|cm|m|nm|µm|um|mL|L|µL|uL|g|mg|kg|mol|M|mM|µM|uM|eps|it|x|×|times|fold|iterations?|epochs?|steps?|tokens?|samples?|images?|examples?|params?|layers?)\b")
 
 
 # ---------------------------------------------------------------------------
@@ -547,6 +548,8 @@ def extract_log(rel, text, F):
         if "Namespace(" in raw:
             for mm in re.finditer(r"([A-Za-z_][\w]*)=([^,)]+)", raw):
                 F.add(rel, ln, "cli", mm.group(1), _scalar(mm.group(2).strip()), quote=raw)
+        # GB/MB 存储/显存与 ×-fold 缩减（"reduction: 10000x, checkpoint 350GB -> 35MB"）
+        _extract_unit_value_facts(raw, F, rel, ln)
 
 
 def extract_code(rel, text, F):
@@ -738,10 +741,191 @@ def _parse_md_param_rows(lines):
     return out
 
 
-def extract_doc(rel, text, F):
-    """数据说明/笔记/旧稿：数字、数据集名、版本、参数、表格、命令、比例。"""
+# ---------------------------------------------------------------------------
+# PDF 文本行分类 + 单位值抽取（GB/MB、×-fold、18M）
+# ---------------------------------------------------------------------------
+
+def _is_table_cell_line(raw):
+    """判断一行 PDF 文本是否为纯表格单元格行（不是正文句子）。
+
+    pdftotext -layout 下表格行有两种形态：(1) 数值单元格主导（"Batch Size
+    16 16 16 32" 数值 token 占比高）；(2) 单值单元格（"LoRA α 8"、
+    "Max Seq. Len. 512"）靠长空白做多列对齐。句子行（含句末标点）不受影响，
+    保证正文里的真实参数（r=8、α=16、dropout=0.05 所在句）仍可抽取。
+    """
+    s = raw.strip()
+    if not s or len(s) < 3:
+        return False
+    if re.search(r"[.!?。！？;；:]$", s):
+        return False
+    toks = re.split(r"\s+", s)
+    numish = sum(1 for t in toks if re.search(r"\d", t))
+    if len(toks) >= 3 and numish >= 2 and numish / len(toks) >= 0.4:
+        return True
+    if re.search(r"\S\s{4,}\S", s) and numish >= 1:
+        return True
+    return False
+
+
+# 数据集名/版本捕获的停用词：capture 到这些词说明关键词后面是介词/动词，
+# 不是实体名（"dataset of context-target pairs" → 不能把 "of" 当数据集名）。
+_NAME_STOPWORDS = {
+    "of", "is", "a", "an", "the", "for", "and", "as", "with", "to", "at",
+    "by", "in", "on", "are", "was", "were", "available", "consists",
+    "described", "released", "under", "new", "combinations", "details",
+}
+
+
+def _clean_name_token(tok):
+    """数据集名/版本 token 清洗：去掉标点，排除停用词与单字母。"""
+    t = str(tok or "").strip().strip(".,;:()[]")
+    if not t or len(t) == 1 or t.lower() in _NAME_STOPWORDS:
+        return None
+    return t
+
+
+# 基线方法名（论文正文对照段的实体名）→ baseline 事实，支撑 baseline 要素覆盖。
+_BASELINE_METHOD_RE = re.compile(
+    r"\b(?:Fine-Tune|Fine-Tuning|FTTop2|AdapterH|AdapterL|AdapterDrop|"
+    r"AdptH|AdptL|AdptP|BitFit|PrefixEmbed|PrefixLayer|Prefix-Embedding|"
+    r"Prefix-Layer|PrefixEmbedding|PrefixTuning|prefix-tuning)\b", re.I)
+
+# 节标题形状：编号（可带字母前缀，如 D.1）+ 长空白 + 大写字母开头
+# （"5.2   RO BERTA BASE / LARGE"、"D.4   GPT-3"）。用于 PDF 按节跟踪模型上下文。
+_HEADING_SHAPE_RE = re.compile(r"^\s*[A-Z]?\.?\d+(?:\.\d+)?\s{2,}[A-Z]", re.I)
+
+
+def _model_scope_hint(*texts):
+    """从一段文本（一行或多行片段）推断模型上下文 → gpt3/gpt2/roberta/deberta/""。
+
+    PDF 论文跨模型叙述：D.1 RoBERTa 的 sequence length 128、D.3 GPT-2 的
+    5 epochs、GPT-2 medium 延迟实验的 RTX8000 等属于各自模型的作用域，
+    不能与 GPT-3 章节的取值互报冲突。字母间可有单空格（RO BERTA 排版）。
+    """
+    joined = " ".join(t for t in texts if t)
+    if re.search(r"GPT[-\s]?3|175\s*B", joined, re.I):
+        return "gpt3"
+    if re.search(r"GPT[-\s]?2", joined, re.I):
+        return "gpt2"
+    if re.search(r"R\s?O\s?B\s?E\s?R\s?T\s?A", joined, re.I):
+        return "roberta"
+    if re.search(r"D\s?E\s?B\s?E\s?R\s?T\s?A", joined, re.I):
+        return "deberta"
+    return ""
+
+
+def _pdf_heading_model_hint(s):
+    """形如「5.2   RO BERTA BASE / LARGE」「D.4   GPT-3」的节标题里的模型上下文。
+
+    返回 (hint, is_heading)：is_heading=True 时该行是节标题——标题无模型名则
+    上下文重置为空（新节不再沿用上一节的模型）。脚注行（"5  For GPT-3 175B, ..."
+    长行）与标题形状相近但长度超标，不算标题。
+    """
+    if len(s) > 60 or not _HEADING_SHAPE_RE.match(s):
+        return "", False
+    return _model_scope_hint(s), True
+
+# GB/MB 存储/显存值：350GB / 35MB / 1.2TB / 16GiB
+_STORAGE_UNIT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(" + NUM_RE.pattern + r")[ \t]*(GB|MB|KB|TB|GiB|MiB|TiB)\b", re.I)
+# ×-fold 缩减：10,000× / 10000x / 3 times / 减少约 10,000 倍。
+# [x×] 后不能紧跟数字（"1.5x10^20" 是科学计数，不是倍率）。
+_FOLD_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(" + NUM_RE.pattern + r")[ \t]*(?:[x×](?![ \t]*\d)|倍|times|fold)\b", re.I)
+# 百万参数量：18M 参数预算（非 PDF 来源；PDF 里 3.2M/4.7M/37.7M 是不同方法的
+# 参数预算枚举，抽进来会互报冲突，正文也不引用它们）。
+_MILLION_PARAM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(" + NUM_RE.pattern + r")[ \t]*[mM]\b")
+
+
+def _extract_unit_value_facts(raw, F, rel, ln, is_pdf=False, ctx_head=""):
+    """一行文本的 GB/MB 存储/显存值与 ×-fold 缩减 → storage/gpu_memory/ratio 事实。
+
+    - 存储/显存：只保留「从 X 降到 Y」迁移对（合并为 "X→Y" 一条事实，两个
+      数值都可回映射）或单值静态声明（如 "checkpoints are 35MB"）；多值算式行
+      （350GB + 35MB * 100 ≈ 354GB）不抽取，避免 350/35/354 假冲突。PDF 只发
+      迁移对：论文正文的「from 1.2TB to 350GB」常跨行，单值会与笔记里的迁移对
+      互报冲突。
+    - ×-fold：10,000×/3 times/10000x → ratio，按上下文给 params/memory 作用域，
+      防止「参数减少 10,000×」与「显存降低 3×」两个不同对象互报冲突；
+      "8 x NVIDIA Tesla V100" 是硬件数量，不是倍率，跳过。
+    - 18M 参数预算 → trainable_params（仅非 PDF 来源）。
+    """
+    by_key = {}
+    for mm in _STORAGE_UNIT_RE.finditer(raw):
+        tok = mm.group(1)
+        unit = mm.group(2).upper()
+        # 先看数值前的近邻上下文再看之后：显存/检查点语境各归其位，
+        # 避免「检查点 350GB 降到 35MB，VRAM 1.2TB」一行里前后语境互相污染；
+        # ctx_head 是上一行尾部（换行折断的句子），补足跨行语境。
+        before = (ctx_head[-60:] + raw[max(0, mm.start() - 45):mm.start()]).lower()
+        after = raw[mm.end():mm.end() + 45].lower()
+        if re.search(r"vram|显存|gpu\s*memory|video\s*memory", before):
+            key = "gpu_memory"
+        elif re.search(r"checkpoint|检查点|存储|storage", before):
+            key = "storage"
+        elif re.search(r"vram|显存|gpu\s*memory|video\s*memory", after):
+            key = "gpu_memory"
+        elif re.search(r"checkpoint|检查点|存储|storage", after):
+            key = "storage"
+        else:
+            continue
+        by_key.setdefault(key, []).append((tok, unit, mm.start()))
+    for key, vals in by_key.items():
+        if len(vals) == 2 and re.search(r"从|->|→|降到|减至|reduced|down\s+to",
+                                         raw[vals[0][2]:vals[1][2]], re.I):
+            F.add(rel, ln, "data", key, f"{vals[0][0]}{vals[0][1]}→{vals[1][0]}{vals[1][1]}",
+                  quote=raw)
+        elif len(vals) == 1 and not is_pdf:
+            F.add(rel, ln, "data", key, f"{vals[0][0]}{vals[0][1]}", quote=raw)
+    for mm in _FOLD_RE.finditer(raw):
+        # "8 x NVIDIA Tesla V100" 这类硬件数量不是倍率。
+        if _gpu_mentions(raw[mm.end():mm.end() + 30]):
+            continue
+        tok = mm.group(1)
+        pv = parse_num_full(tok)
+        if pv is None or pv[0] == 0:
+            continue
+        # 先看本行近邻上下文，再看上一行尾部（换行折断的句子）：
+        # "GPU memory requirement by 3 times" 的 memory 在本行，不能因为
+        # 上一行的 "trainable parameters by 10,000 times" 把 3× 错标成 params。
+        line_before = raw[max(0, mm.start() - 80):mm.start()].lower()
+        if re.search(r"param|trainable|参数|权重|weight", line_before):
+            scope = "params"
+        elif re.search(r"memory|显存|vram|gpu|hardware|硬件", line_before):
+            scope = "memory"
+        elif re.search(r"param|trainable|参数|权重|weight", ctx_head[-80:].lower()):
+            scope = "params"
+        elif re.search(r"memory|显存|vram|gpu|hardware|硬件", ctx_head[-80:].lower()):
+            scope = "memory"
+        else:
+            scope = "general"
+        val = int(pv[0]) if float(pv[0]).is_integer() and abs(pv[0]) < 1e15 else pv[0]
+        F.add(rel, ln, "data", "ratio", f"{val}x", quote=raw, scope=scope)
+    if is_pdf:
+        return
+    for mm in _MILLION_PARAM_RE.finditer(raw):
+        tok = mm.group(1)
+        window = raw[max(0, mm.start() - 30):mm.end() + 30].lower()
+        if not re.search(r"参数|params?|parameters|预算|trainable", window):
+            continue
+        # "base 65M 参数，big 213M 参数" 是模型变体各自规模，打变体作用域，
+        # 不与同键的其他变体互报冲突。
+        scope = _variant_scope(raw, mm.start()) or ""
+        F.add(rel, ln, "data", "trainable_params", f"{tok}M", quote=raw, scope=scope)
+
+
+def extract_doc(rel, text, F, is_pdf=False):
+    """数据说明/笔记/旧稿：数字、数据集名、版本、参数、表格、命令、比例。
+
+    is_pdf=True（PDF 文本层）时：参数/数据集/统计/比例等只从正文句子行抽取，
+    跳过纯表格单元格行（数值单元格主导或多列对齐的行），避免把 RoBERTa/DeBERTa
+    超参数表里的 batch size/epochs/α 等跨模型数值混入事实库制造噪声冲突；
+    GPU/硬件与步骤抽取不受此限制（N02 回映射需要表格里的硬件同样是来源）。
+    """
     lines = text.splitlines()
     in_code = False
+    model_ctx = ""  # PDF 论文当前节所属模型（gpt3/gpt2/roberta/deberta/""）
     for ln, raw in enumerate(lines, 1):
         s = raw.strip()
         if s.startswith("```"):
@@ -755,6 +939,19 @@ def extract_doc(rel, text, F):
             continue
         if not s or s.startswith("#"):
             continue
+        prev_tail = lines[ln - 2][-80:] if ln > 1 else ""
+        if is_pdf:
+            heading_hint, is_heading = _pdf_heading_model_hint(s)
+            if is_heading:
+                model_ctx = heading_hint  # 无模型名的标题 → 重置上下文
+            else:
+                # 正文句也跟踪模型名（"latency study on GPT-2 medium" 这类
+                # 叙述的模型上下文，供后续 GPU/参数行使用）。
+                line_model = _model_scope_hint(s)
+                if line_model:
+                    model_ctx = line_model
+        line_ctx = _model_scope_hint(raw, prev_tail) if is_pdf else ""
+        table_line = is_pdf and _is_table_cell_line(raw)
         # 有序/无序列表项 = 可执行步骤（写入 steps 要素，不打断后续数据抽取）
         if re.match(r"^\s*(?:\d+[.)、]|[-*+])\s+\S", raw):
             F.add(rel, ln, "step", f"step_l{ln}", raw.strip(), quote=raw)
@@ -762,13 +959,38 @@ def extract_doc(rel, text, F):
         if re.match(r"^(?:python(?:3)?|pip(?:3)?|conda|git|srun|mpirun|mpiexec|lmp)\b", s):
             F.add(rel, ln, "command", "command", s, quote=raw)
             F.add(rel, ln, "step", f"step_l{ln}", s, quote=raw, path="command")
+        # GPU / 硬件（8 NVIDIA P100 GPUs / TPU v3）→ 硬件事实：setup 要素覆盖 +
+        # N02 回映射。表格行同样抽取：表格里列出的硬件也是合法来源。
+        # PDF 论文给硬件打模型作用域（RTX8000 属 GPT-2、V100 属 GPT-3），
+        # 避免跨模型用卡差异被误报为冲突。
+        gscope = (model_ctx or line_ctx) if is_pdf else ""
+        for name in _gpu_mentions(raw):
+            F.add(rel, ln, "hardware", "gpu", name, quote=raw, scope=gscope or "")
+        for mm in GPU_COUNT_RE.finditer(raw):
+            F.add(rel, ln, "hardware", "gpus", int(mm.group(1)), quote=raw, scope=gscope or "")
+        if table_line:
+            # PDF 表格单元格行：跳过参数/数据集/统计/比例等跨模型噪声抽取。
+            continue
+        # 基线方法名（Fine-Tuning/AdapterH/BitFit 等）→ baseline 事实：
+        # 论文正文对照段的基线实体名是 baseline 要素的覆盖来源。
+        for mm in _BASELINE_METHOD_RE.finditer(raw):
+            F.add(rel, ln, "baseline", "baseline", mm.group(0), quote=raw)
         # 数据集名 / 版本。ASCII 标签必须有词边界：PDFCorpus splits 描述的是
         # 加载步骤，不能把 Corpus 后缀后的 splits 当成语料名；HoldoutCorpus 2.3.4
         # 中的版本号同理不能借 Corpus 后缀生成 corpus=2.3.4。
         for mm in re.finditer(r"(\bdataset\b|\bcorpus\b|\bbenchmark\b|数据(?:集)?)[：:\s]+([A-Za-z0-9_\-\./]+)", raw, re.I):
-            F.add(rel, ln, "dataset", mm.group(1).lower(), mm.group(2), quote=raw)
+            name = _clean_name_token(mm.group(2))
+            if name:
+                F.add(rel, ln, "dataset", mm.group(1).lower(), name, quote=raw)
         for mm in re.finditer(r"(version|版本|v\d+\.\d+)[：:\s]+([A-Za-z0-9_\-\.]+)", raw, re.I):
-            F.add(rel, ln, "dataset", "version", mm.group(2), quote=raw)
+            val = mm.group(2).strip().strip(".,;:()[]")
+            if not val:
+                continue
+            if is_pdf and re.fullmatch(r"\d+", val):
+                continue  # "(Version 2)" 之类的纯数字是论文版本号，不是数据集版本
+            name = _clean_name_token(val)
+            if name:
+                F.add(rel, ln, "dataset", "version", name, quote=raw)
         # 软件与版本（Python 3.10 / PyTorch 2.0.1 / lme4 (1.1-30) / CUDA 11.8）
         for mm in _SW_VERSION_RE.finditer(raw):
             pkg = mm.group("pkg").strip().lower()
@@ -803,11 +1025,9 @@ def extract_doc(rel, text, F):
                 F.add(rel, ln, "metric", "std", _scalar(mm.group("std")), quote=raw)
                 if mm.group("mean"):
                     F.add(rel, ln, "metric", "mean", _scalar(mm.group("mean")), quote=raw)
-        # GPU / 硬件（8 NVIDIA P100 GPUs / TPU v3）→ 硬件事实：setup 要素覆盖 + N02 回映射
-        for name in _gpu_mentions(raw):
-            F.add(rel, ln, "hardware", "gpu", name, quote=raw)
-        for mm in GPU_COUNT_RE.finditer(raw):
-            F.add(rel, ln, "hardware", "gpus", int(mm.group(1)), quote=raw)
+        # GB/MB 存储/显存值与 ×-fold 缩减（10,000× / 350GB / 35MB / 18M）→
+        # storage/gpu_memory/ratio/trainable_params 数值事实（正文可回溯）。
+        _extract_unit_value_facts(raw, F, rel, ln, is_pdf=is_pdf, ctx_head=prev_tail)
         # 通用：数字 + 单位/计数（100 ps / 1 ns / 1 fs / 500 ps / 4096 个）。
         # 数字用 NUM_RE 千分位解析：100,000 steps → 100000（不能拆成 000）。
         # 「重复 3 次」「训练 5 轮」是 setup 计数，不能把量词本身当参数名。
@@ -838,8 +1058,12 @@ def extract_doc(rel, text, F):
         # 散文参数（无标准配置格式时依然可抽取）：「学习率为 2e-5」「batch size 取 32」
         # 「训练 5 个 epoch」「learning rate of 2e-5」「batch size 32」→ 归入 parameters 类。
         for pm in _prose_param_matches(raw):
-            F.add(rel, ln, "parameter", pm["key"], pm["value"], quote=raw,
-                  scope=_scope_from_context(raw, pm["pos"]) or "")
+            scope = _scope_from_context(raw, pm["pos"]) or ""
+            # PDF 论文跨模型章节：RoBERTa/GPT-2 节的参数打模型作用域，
+            # 不与 GPT-3 章节同键参数互报冲突。
+            if is_pdf and not scope and (model_ctx or line_ctx):
+                scope = model_ctx or line_ctx
+            F.add(rel, ln, "parameter", pm["key"], pm["value"], quote=raw, scope=scope or "")
     # Markdown 参数表（| 参数 | 取值 | ... |）：按列头识别参数名/取值。
     for row in _parse_md_param_rows(lines):
         F.add(rel, row["line"], "parameter", _canon_key(row["key"]),
@@ -1011,9 +1235,12 @@ _PROSE_PARAM_NAMES = {
     "训练随机种子": "seed", "训练种子": "seed", "随机种子": "seed", "种子": "seed",
     # 正则化 / 预热 / 长度 / 类别 / 划分
     "dropout": "dropout", "dropout rate": "dropout", "drop rate": "dropout",
+    "dropout probability": "dropout", "dropout prob": "dropout",
+    "dropout 概率": "dropout",
     "丢弃率": "dropout",
     "weight decay": "weight_decay", "weight_decay": "weight_decay", "l2": "weight_decay",
-    "权重衰减": "weight_decay", "权重衰减系数": "weight_decay",
+    "weight decay factor": "weight_decay",
+    "权重衰减": "weight_decay", "权重衰减系数": "weight_decay", "权重衰减因子": "weight_decay",
     "warmup": "warmup_ratio", "warmup ratio": "warmup_ratio", "warmup_ratio": "warmup_ratio",
     "warmup steps": "warmup_steps", "预热": "warmup_ratio", "预热步数": "warmup_steps",
     "max length": "max_length", "max_length": "max_length", "max_len": "max_length",
@@ -1050,10 +1277,15 @@ def _prose_alt(names):
 
 
 _PROSE_NUM = NUM_RE.pattern
-_PROSE_CONN = (r"[ \t]*(?:固定为|定为|为|设为|设置为|取|取为|取值|设|设置|是|等于|＝|：|:|=|"
-               r"\bof\b|\bto\b|\bat\b|\bis\b|\bwas\b|\bwas\s+set\s+to\b|\bwere\s+set\s+to\b|"
-               r"\bset\s+to\b|\btook\b|\bused\b|\bequal\s+to\b|\bequals\b|"
-               r"\babout\b|\bapprox(?:imately)?\b)?[ \t]*")
+# 名称与数值之间的连接语（必需体，供 gap 校验复用：整句连接词 + 符号连接）。
+_PROSE_CONN_BODY = (r"固定为|定为|为|设为|设置为|取|取为|取值|设|设置|是|等于|＝|：|:|=|"
+                    r"\bof\b|\bto\b|\bat\b|\bis\b|\bwas\b|\bwas\s+set\s+to\b|\bwere\s+set\s+to\b|"
+                    r"\bset\s+to\b|\btook\b|\bused\b|\bequal\s+to\b|\bequals\b|"
+                    r"\babout\b|\bapprox(?:imately)?\b")
+_PROSE_CONN = r"[ \t]*(?:" + _PROSE_CONN_BODY + r")?[ \t]*"
+# gap 校验：名称与数值之间只能是空白或连接语；"rank-4" 的 "-"、"| 32 |" 的 "|"
+# 之类不能通过，否则 "rank-4" 会被拆成 rank=-4、表格残片会被当参数。
+_PROSE_GAP_RE = re.compile(r"^(?:[ \t]*(?:" + _PROSE_CONN_BODY + r"))?[ \t]*$", re.I)
 
 # 名称在数值前：学习率为 2e-5 / batch size 取 32 / learning rate of 2e-5 / lr=1e-3
 _PROSE_PARAM_PRE_RE = re.compile(
@@ -1074,12 +1306,20 @@ def _prose_param_matches(line):
     out = []
     seen = set()
     for rx in (_PROSE_PARAM_PRE_RE, _PROSE_PARAM_POST_RE):
+        is_pre = rx is _PROSE_PARAM_PRE_RE
         for m in rx.finditer(line):
             name = m.group("name")
             lookup = name.lower()
             canon = _PROSE_PARAM_NAMES.get(lookup, _PROSE_PARAM_POST_NAMES.get(lookup))
             if not canon:
                 continue
+            # 名称在数值前的匹配要求中间只有空白/连接语；"rank-4" 的 "-"、
+            # "| batch size | 32 |" 的 "|" 是表壳/连字符，不构成参数赋值。
+            # 空 gap（名称与带符号数值直接相贴）说明数值吞掉了连字符，同样拒绝。
+            if is_pre:
+                gap = line[m.end("name"):m.start("val")]
+                if not gap or not _PROSE_GAP_RE.match(gap):
+                    continue
             tok = m.group("val")
             # NUM_RE 的 `\.?\d*` 会吞掉句末标点（"42." / "1,000,"），这里剥掉避免参数表出现脏值。
             while tok.endswith((".", ",")):
@@ -1184,6 +1424,10 @@ def find_conflicts(facts):
         # steps, not alternative values of one scalar parameter.
         if f.get("kind") in ("step", "procedure", "command"):
             continue
+        # 非数值的 baseline 名称事实（Fine-Tuning/AdapterH/BitFit）是实体名集合，
+        # 不是标量参数：不同基线名并存是正常对照设计，不按取值冲突处理。
+        if f.get("kind") == "baseline" and not fact_numbers(f):
+            continue
         quantity = (_fact_category(f), _canon_key(f["key"]))
         by_quantity.setdefault(quantity, []).append(f)
     groups = {}
@@ -1191,9 +1435,20 @@ def find_conflicts(facts):
         general = [f for f in items if _conflict_group_scope(f.get("scope")) == "general"]
         scopes = sorted({_conflict_group_scope(f.get("scope")) for f in items} - {"general"})
         if scopes:
+            canonical_present = any(s in ("train", "val", "test", "baseline") for s in scopes)
             for scope in scopes:
-                groups[(cat, key, scope)] = [f for f in items
-                                             if _conflict_group_scope(f.get("scope")) == scope] + general
+                pool = [f for f in items if _conflict_group_scope(f.get("scope")) == scope]
+                # general 值只对显式阶段（train/val/test/baseline）做兼容归并
+                # （执行的 CLI 值应覆盖并冲突于配置默认）；模型变体（base/big/
+                # gpt2/roberta）与 CSV 行实体作用域不吞 general 值，避免把
+                # GPT-3 章节的未标注值错当成 GPT-2/RoBERTa 的备选取值。
+                if scope in ("train", "val", "test", "baseline"):
+                    pool = pool + general
+                groups[(cat, key, scope)] = pool
+            # 只有变体作用域时，general 值之间仍要互相比对（如 config r=16
+            # 与笔记 r=8 的注入冲突），单独成组避免被变体分组吞掉。
+            if general and not canonical_present:
+                groups[(cat, key, "general")] = general
         else:
             groups[(cat, key, "general")] = general
     conflicts = []
@@ -1517,7 +1772,7 @@ def cmd_extract(in_dir, wk_dir, result):
             if text:
                 material_texts.append((rel, text))
                 if is_pdf:
-                    extract_doc(rel, text, F)
+                    extract_doc(rel, text, F, is_pdf=True)
                 else:
                     extract_any(rel, text, F)
         except Exception as exc:
@@ -1601,6 +1856,14 @@ def cmd_extract(in_dir, wk_dir, result):
 # build 子命令（回映射校验）
 # ---------------------------------------------------------------------------
 
+# 纯章节引用不是数值事实：正文写「7.1 节 / Section 7.1 / 附录 B」时其编号
+# 不参与 N01 溯源（编号不是实验数值，材料里也不会有「节号」事实）。
+_SECTION_REF_BEFORE_RE = re.compile(
+    r"(?:Section|Chapter|Appendix|Subsection|节|章|小节|部分|附录)\s*$", re.I)
+_SECTION_REF_AFTER_RE = re.compile(
+    r"^\s*(?:节|章|小节|部分|section|chapter|appendix|subsection)\b", re.I)
+
+
 def _extract_prose_numbers(text):
     out = []
     in_code = False
@@ -1616,6 +1879,10 @@ def _extract_prose_numbers(text):
         marker_col = len(marker.group(1)) if marker else -1
         for tok, val, pct, start in num_token_spans(line):
             if start == marker_col:
+                continue
+            # 章节引用豁免（7.1 节 / Section 7.1）。
+            if (_SECTION_REF_BEFORE_RE.search(line[max(0, start - 25):start])
+                    or _SECTION_REF_AFTER_RE.match(line[start + len(tok):start + len(tok) + 20])):
                 continue
             out.append({"line": ln, "token": tok, "value": val, "is_percent": pct, "col": start})
     return out
@@ -2669,7 +2936,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.4.2"},
+        "script_versions": {"methods.py": "2.4.3"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -2776,6 +3043,9 @@ def cmd_selftest(wk_dir, result):
              "file": "n.md", "line": 1, "scope": "general"},
             {"id": "F2", "kind": "hardware", "key": "gpus", "value": 8,
              "file": "n.md", "line": 1, "scope": "general"}], "NONE"),
+        ("section_ref_zh_exempt", "实验结果详见 7.1 节。", [], "NONE"),
+        ("section_ref_en_exempt", "See Section 7.1 for details.", [], "NONE"),
+        ("plain_number_still_n01", "学习率为 7.1。", [], "N01"),
     ]
     caught, missed = [], []
     for name, text, facts, expect in cases:
@@ -2875,10 +3145,61 @@ def cmd_selftest(wk_dir, result):
     ]
     extra_caught = [n for n, ok in extra_checks if ok]
     extra_missed = [n for n, ok in extra_checks if not ok]
-    print(json.dumps({"cases": len(cases) + len(extract_checks) + len(extra_checks),
-                      "caught": caught + extract_caught + extra_caught,
-                      "missed": missed + extract_missed + extra_missed,
-                      "caught_count": len(caught) + len(extract_caught) + len(extra_caught)},
+    # v2.4.3 新增抽取级自检：PDF 表格行过滤、GB/MB 与 ×-fold 单位值、
+    # 散文 rank/alpha/dropout 保真、rank-4 连字符与数据集停用词防噪声。
+    F9 = Facts()
+    extract_doc("notes.md", (
+        "模型检查点从 350GB 降到 35MB，训练期间 VRAM 占用从 1.2TB 降到 350GB。\n"
+        "可训练参数量比全量微调减少约 10,000 倍，在 18M 参数预算下。\n"), F9)
+    fd9 = {f["key"]: f for f in F9.to_dict()}
+    F10 = Facts()
+    extract_doc("notes.md", "LoRA can reduce the GPU memory requirement by 3 times.\n", F10)
+    fd10 = {f["key"]: f for f in F10.to_dict()}
+    F11 = Facts()
+    extract_doc("paper.pdf", (
+        "      Batch Size         16       16           16       32\n"
+        " RoBERTa base\n"
+        "      LoRA α                                               8\n"
+        "For all GPT-3 experiments, we train for 2 epochs with a batch size of 128.\n"),
+        F11, is_pdf=True)
+    fd11 = {f["key"]: f for f in F11.to_dict()}
+    F12 = Facts()
+    extract_doc("notes.md", "rank-4 version of ∆W (corresponding to r = 4).\n", F12)
+    F13 = Facts()
+    extract_doc("paper.pdf", "The dataset is released under the BSD license.\n", F13, is_pdf=True)
+    F14 = Facts()
+    extract_doc("notes.md", "- LoRA 的秩 r 设置为 8，缩放因子 α 固定为 16，dropout 概率取 0.05。\n", F14)
+    fd14 = {f["key"]: f for f in F14.to_dict()}
+    F15 = Facts()
+    extract_doc("notes.md", "模型规模：base 65M 参数，big 213M 参数。\n", F15)
+    tp_facts = [f for f in F15.to_dict() if f["key"] == "trainable_params"]
+    new_checks = [
+        ("unit_storage_gb_mb", fd9.get("storage", {}).get("value") == "350GB→35MB"),
+        ("unit_gpu_memory_tb_gb", fd9.get("gpu_memory", {}).get("value") == "1.2TB→350GB"),
+        ("unit_fold_ratio_zh", fd9.get("ratio", {}).get("value") == "10000x"
+         and fd9.get("ratio", {}).get("scope") == "params"),
+        ("unit_trainable_params_m", fd9.get("trainable_params", {}).get("value") == "18M"),
+        ("unit_fold_ratio_en_memory", fd10.get("ratio", {}).get("value") == "3x"
+         and fd10.get("ratio", {}).get("scope") == "memory"),
+        ("pdf_table_lines_skipped", "alpha" not in fd11
+         and fd11.get("batch_size", {}).get("value") == "128"
+         and fd11.get("epochs", {}).get("value") == "2"),
+        ("rank_hyphen_not_r", not any(f["key"] == "r" for f in F12.to_dict())),
+        ("dataset_stopword_skipped", not any(f["key"] == "dataset" for f in F13.to_dict())),
+        ("prose_rank_alpha_dropout_kept", fd14.get("r", {}).get("value") == "8"
+         and fd14.get("alpha", {}).get("value") == "16"
+         and fd14.get("dropout", {}).get("value") == "0.05"),
+        ("trainable_params_variant_scope", len(tp_facts) == 2
+         and sorted({f["scope"] for f in tp_facts}) == ["base", "big"]
+         and not find_conflicts(F15.to_dict())),
+    ]
+    new_caught = [n for n, ok in new_checks if ok]
+    new_missed = [n for n, ok in new_checks if not ok]
+    print(json.dumps({"cases": len(cases) + len(extract_checks) + len(extra_checks) + len(new_checks),
+                      "caught": caught + extract_caught + extra_caught + new_caught,
+                      "missed": missed + extract_missed + extra_missed + new_missed,
+                      "caught_count": (len(caught) + len(extract_caught) + len(extra_caught)
+                                       + len(new_caught))},
                      ensure_ascii=False))
 
 

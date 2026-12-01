@@ -15,22 +15,42 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 # ---------------------------------------------------------------------------
 # Protected span detection
 # ---------------------------------------------------------------------------
 
-# 数字不紧跟在字母/数字之后（避免把 P100、abc123 等 token 的片段误当数字）
-_NUMBER_RE = re.compile(r"(?<![A-Za-z\d])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z])")
+# 数字不紧跟在字母/数字之后（避免把 P100、abc123 等 token 的片段误当数字），
+# 也不后接字母/数字（避免把 110M、2018a 等 token 的数字前缀片段误当数字：
+# 尾部断言挡住回溯产生的 "11"/"34" 这类部分匹配）
+_NUMBER_RE = re.compile(r"(?<![A-Za-z\d])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z\d])")
 _CITE_BRACKET_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
-_CITE_AUTHYEAR_RE = re.compile(r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)?\s*\(\d{4}[a-z]?\)")
+# 作者-年份引用两种写法：(Devlin et al., 2019)（年份带括号）与
+# "(Peters et al., 2018a)" / "Radford et al., 2018)"（整个引用被括号包住，
+# 年份不带括号，允许 "et al.," 后的逗号），把年份+字母后缀整体覆盖进引用 span；
+# 不带括号且无 et al./and 的裸年份（如 "In 2018,"）不算引用，避免误保护
+_CITE_AUTHYEAR_RE = re.compile(
+    r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)?\s*,?\s*\(\s*\d{4}[a-z]?\s*\)"
+    r"|\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)\s*,\s*\d{4}[a-z]?"
+)
 _FORMULA_RE = re.compile(r"\$[^$]+\$|\\\([^)]*\\\)|\\\[[^\]]*\\\]")
 _FIGREF_RE = re.compile(r"\b(?:Figure|Fig\.?|Table|Equation|Eq\.?|Section|Algorithm|Scheme)\s+\d+[a-z]?(?:\s*[-–,]\s*\d+[a-z]?)*", re.IGNORECASE)
+# 单位表达整体注册（含 80.5%、110M 这类附着写法；"M"=百万放在末尾，
+# 不抢占 mM/mL/mW 等多字母单位）。尾部用 (?![A-Za-z\d]) 而非 \b：
+# 百分号等非单词字符后接空格/括号/句号也是合法结尾（"\b" 在两个非单词字符间不成立）。
 _UNIT_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*(?:%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|mol|mM|μM|nM|mL|L|°C|℃|K|Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|GPa|V|mV|A|mA|W|kW|mW|N|J|kJ)\b",
+    r"\b\d+(?:\.\d+)?\s*(?:%|mm|cm|nm|μm|µm|km|s|ms|min|h|kg|g|mg|μg|mol|mM|μM|nM|mL|L|°C|℃|K|Hz|kHz|MHz|GHz|eV|keV|MeV|GeV|Pa|kPa|MPa|GPa|V|mV|A|mA|W|kW|mW|N|J|kJ|M)(?![A-Za-z\d])",
     re.IGNORECASE,
 )
+# 斜杠分隔的数字/单位对（110M/340M、v1.1/v2.0、3/4）：整体注册一次，
+# 绝不把数字 token 从斜杠处拆开（拆开会产生 "11"/"34"、"1"/"0" 这类碎片 span）
+_NUM_PART = r"[A-Za-z]{0,2}\d+(?:\.\d+)?[A-Za-z%µμ°]{0,2}"
+_SLASH_PAIR_RE = re.compile(r"(?<![\w/.])(" + _NUM_PART + r"(?:/\s*" + _NUM_PART + r")+)(?![\w/])")
+# 版本号 token（v1.1、V2.0）：整体注册为 number，数字片段不再单独注册
+_VERSION_RE = re.compile(r"(?<![A-Za-z\d])v\d+(?:\.\d+)+", re.IGNORECASE)
+# 年份+文献字母后缀（如 2018a）：不是单位，避免被 IGNORECASE 下 "A"(安培) 误判为单位
+_YEAR_LETTER_RE = re.compile(r"(?:1[89]|20)\d{2}[a-z]")
 
 _NEGATION_RE = re.compile(r"\b(not|no|neither|nor|never)\b|不|无|非|未|没有|并未|无需|从未", re.IGNORECASE)
 
@@ -41,12 +61,18 @@ _JA_KANA_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff]")
 def find_protected_spans(text: str) -> list:
     """Return list of {span, type} that must be preserved verbatim (deduped).
 
-    引用括号（如 [13]、[35, 2, 5]）与公式整体已是保护 span，其内部的数字
-    不再重复注册为 number，避免同一数字被双重保护、产生重复告警/重复记录。
+    引用括号（如 [13]、[35, 2, 5]）、作者-年份引用（如 Peters et al., 2018a）、
+    公式、图表指向、单位表达式、斜杠数字对（110M/340M）与版本号（v1.1）整体已是
+    保护 span，其内部的数字不再重复注册为 number，避免同一数字被双重保护、
+    产生重复告警/重复记录。
     """
     spans = []
     seen = set()
     covered = []  # 已由外层 span 整体保护的范围 (start, end)
+
+    def _is_covered(start: int, end: int) -> bool:
+        return any(cs <= start and end <= ce for cs, ce in covered)
+
     for m in _FORMULA_RE.finditer(text):
         _add_span(spans, seen, m.group(0), "formula")
         covered.append(m.span())
@@ -59,13 +85,34 @@ def find_protected_spans(text: str) -> list:
     for m in _FIGREF_RE.finditer(text):
         _add_span(spans, seen, m.group(0), "figure_ref")
         covered.append(m.span())
+    # 斜杠数字对：整体一次注册（110M/340M、v1.1/v2.0），禁止拆成碎片
+    for m in _SLASH_PAIR_RE.finditer(text):
+        if _is_covered(m.start(1), m.end(1)):
+            continue
+        s = m.group(1).strip()
+        typ = "number_unit" if re.search(r"\d\s*[A-Za-z%µμ°]", s) else "number"
+        _add_span(spans, seen, s, typ)
+        covered.append(m.span())
+    # 版本号 token：整体注册（v1.1），"1"/"0" 之类的碎片不再单独出现
+    for m in _VERSION_RE.finditer(text):
+        if _is_covered(m.start(), m.end()):
+            continue
+        _add_span(spans, seen, m.group(0), "number")
+        covered.append(m.span())
+    # 单位表达式：数字+单位整体注册（80.5%、10 mg、110M）
     for m in _UNIT_RE.finditer(text):
-        _add_span(spans, seen, m.group(0), "number_unit")
+        if _is_covered(m.start(), m.end()):
+            continue
+        s = m.group(0)
+        if _YEAR_LETTER_RE.fullmatch(s):
+            # 年份+文献字母后缀（2018a）不是单位：按 number 整体注册
+            _add_span(spans, seen, s, "number")
+        else:
+            _add_span(spans, seen, s, "number_unit")
         covered.append(m.span())
     for m in _NUMBER_RE.finditer(text):
-        start, end = m.span()
-        if any(cs <= start and end <= ce for cs, ce in covered):
-            continue  # 引用/公式/图表/单位内部的数字由外层 span 保护，不重复注册
+        if _is_covered(m.start(), m.end()):
+            continue  # 引用/公式/图表/单位/斜杠对/版本号内部的数字由外层 span 保护，不重复注册
         _add_span(spans, seen, m.group(0), "number")
     return spans
 
@@ -91,6 +138,76 @@ def detect_script_mix(text: str) -> list:
     if scripts >= 3:
         notes.append("中/英/日等多文种混排：切句与保护规则以 ASCII 与 CJK 标点为准，其余文种段落按原文保留。")
     return notes
+
+
+# ---------------------------------------------------------------------------
+# Register (语域/目标文体) detection
+# ---------------------------------------------------------------------------
+
+# 任务型语域（最强信号，保持原优先级）
+_REGISTER_TASK_PATTERNS = (
+    ("审稿回复", r"审稿|回复信|response\s*letter|rebuttal|reviewer\s*(comment|response)"),
+    ("基金申请书", r"基金|申请(?:书|材料)|proposal|grant"),
+    ("学位论文", r"学位论文|博士论文|硕士论文|thesis|dissertation"),
+)
+
+# 期刊论文的结构性/内容性信号：作者/venue/期刊字段、章节标题、引用编号或
+# 作者-年份引用、manuscript/journal/期刊/投稿 等字样。这些信号压过标题里
+# 偶然出现的 "abstract" 一词（如 "Polish BERT draft text (introduction and
+# abstract sections)" 仍是期刊论文，而不是英文摘要任务）。
+_JOURNAL_SIGNAL_RE = re.compile(
+    r"\bauthors?\b|\bvenue\b|\bjournal\b|\bmanuscript\b|期刊论文|期刊|投稿|"
+    r"\[\d+(?:\s*[-–,]\s*\d+)*\]|"
+    r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)?\s*,?\s*\d{4}[a-z]?\)|"
+    r"^\s*#{1,6}\s*(?:abstract|introduction|related\s+work|methods?|results?|"
+    r"discussion|conclusion|experiments?|references?)",
+    re.IGNORECASE | re.MULTILINE,
+)
+# 摘要任务的明确信号：中文"摘要/英文摘要"，或 abstract 与写作类动词搭配
+_ABSTRACT_TASK_RE = re.compile(
+    r"英文摘要|摘要|"
+    r"(?:write|generate|create|translate|polish|撰写|写|生成|翻译|润色)[^。\n]{0,15}abstract|"
+    r"abstract[^。\n]{0,10}(?:writing|generation|translation)",
+    re.IGNORECASE,
+)
+_PAPER_WORD_RE = re.compile(r"\b(?:paper|article)\b", re.IGNORECASE)
+
+
+def detect_register(in_dir: Path, case: dict) -> tuple:
+    """从 case.json、task.md 与原稿正文检测目标文体；返回 (register, explicit)。
+
+    判定顺序：审稿回复/基金申请书/学位论文（任务型强信号）→ 期刊论文
+    （作者/venue/章节/引用等结构信号，压过 "abstract" 一词）→ 英文摘要
+    （明确的摘要任务信号）→ paper/article 一词兜底为期刊论文 →
+    孤立 "abstract" 一词 → 默认中性学术语域。
+    """
+    blob = json.dumps(case if isinstance(case, dict) else {}, ensure_ascii=False)
+    disc = C.discover_inputs(in_dir)
+    for rel in disc.get("task_md", []):
+        blob += C.read_text(in_dir / rel)
+    # 原稿正文也参与信号判定（章节标题、引用编号等结构性信号）
+    for rel in disc.get("files", []):
+        p = in_dir / rel
+        low = p.name.lower()
+        if low in ("task.md", "readme.md", "case.json", "readme.txt", "task.txt"):
+            continue
+        if low.startswith("task.") or low.startswith("readme."):
+            continue
+        if low.endswith((".md", ".markdown", ".txt", ".tex", ".latex")):
+            blob += C.read_text(p)
+            break
+    for name, pat in _REGISTER_TASK_PATTERNS:
+        if re.search(pat, blob, re.IGNORECASE):
+            return name, True
+    if _JOURNAL_SIGNAL_RE.search(blob):
+        return "期刊论文", True
+    if _ABSTRACT_TASK_RE.search(blob):
+        return "英文摘要", True
+    if _PAPER_WORD_RE.search(blob):
+        return "期刊论文", True
+    if re.search(r"\babstract\b", blob, re.IGNORECASE):
+        return "英文摘要", True
+    return "期刊论文（默认中性学术语域）", False
 
 
 # ---------------------------------------------------------------------------
@@ -563,6 +680,10 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
         ("cjk_hedge_weakening", "结果证实了该假设。", "结果可能提示该假设。"),
         ("cjk_negation_removal", "结果并不显著。", "结果显著。"),
         ("cjk_number_tampering", "准确率为 95%。", "准确率为 96%。"),
+        # 新增负路径：百分数、斜杠数字对、版本号被篡改必须被拒
+        ("percent_tampering", "The GLUE score is 80.5%.", "The GLUE score is 80.6%."),
+        ("slash_pair_tampering", "Model sizes are 110M/340M.", "Model sizes are 110M/360M."),
+        ("version_tampering", "We benchmark on SQuAD v1.1.", "We benchmark on SQuAD v1.2."),
     ]
     caught, missed = [], []
     for name, orig, pol in cases:
@@ -572,7 +693,78 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
                 problems.append(f"protected_changed={sp['span']}")
         problems.extend(_sentence_checks(orig, pol, weak, strong))
         (caught if problems else missed).append(name)
-    out = {"cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught)}
+    # 检测行为断言：期望 span 必须注册、噪声碎片 span 必须不出现
+    detection_cases = [
+        ("number_unit_percent",
+         "The GLUE score is 80.5%.",
+         {"have": [("80.5%", "number_unit")],
+          "forbid": [("80.5%", "number"), ("5%", "number"), ("5", "number")]}),
+        ("number_unit_suffix",
+         "Total Parameters=110M and 340M.",
+         {"have": [("110M", "number_unit"), ("340M", "number_unit")],
+          "forbid": [("11", "number"), ("34", "number"), ("110", "number"), ("340", "number")]}),
+        ("slash_pair_units",
+         "Model sizes are 110M/340M.",
+         {"have": [("110M/340M", "number_unit")],
+          "forbid": [("11", "number"), ("34", "number"), ("110", "number"), ("340", "number")]}),
+        ("slash_pair_versions",
+         "We use v1.1/v2.0 of the toolkit.",
+         {"have": [("v1.1/v2.0", "number")],
+          "forbid": [("1", "number"), ("0", "number"), ("1.1", "number"), ("2.0", "number")]}),
+        ("version_standalone",
+         "We benchmark on SQuAD v1.1.",
+         {"have": [("v1.1", "number")], "forbid": [("1", "number")]}),
+        ("year_letter_in_citation",
+         "As shown in (Peters et al., 2018a).",
+         {"have": [("Peters et al., 2018a", "citation")],
+          "forbid": [("2018a", "number_unit"), ("2018a", "number"), ("2018", "number")]}),
+    ]
+    det_ok, det_failed = [], []
+    for name, text, spec in detection_cases:
+        got = {(sp["span"], sp["type"]) for sp in find_protected_spans(text)}
+        problems = []
+        for s, t in spec["have"]:
+            if (s, t) not in got:
+                problems.append(f"missing={s}:{t}")
+        for s, t in spec["forbid"]:
+            if (s, t) in got:
+                problems.append(f"noise={s}:{t}")
+        (det_failed if problems else det_ok).append(name)
+    # 语域判定断言：期刊论文信号（作者/venue/章节/引用）压过标题里的 "abstract"
+    genre_cases = [
+        ("genre_journal_outranks_abstract",
+         {"title": "Polish BERT draft text (introduction and abstract sections)",
+          "target_register": "journal paper", "authors": ["J. Devlin"], "venue": "NAACL 2019"},
+         "# Abstract\nWe propose BERT [1].\n\n# Introduction\nBERT (Devlin et al., 2019) pre-trains deep bidirectional representations.\n\n# References\n[1] Devlin et al. BERT.",
+         "期刊论文"),
+        ("genre_abstract_task",
+         {"title": "为中文论文撰写英文摘要", "language": "zh"},
+         "", "英文摘要"),
+        ("genre_abstract_title_word",
+         {"title": "Polish this abstract for grammar", "language": "en"},
+         "", "英文摘要"),
+    ]
+    genre_ok, genre_failed = [], []
+    for name, casedict, body, expect in genre_cases:
+        d = wk_dir / "selftest_genre" / name
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            C.write_json(d / "case.json", casedict)
+            m = d / "manuscript.md"
+            if body:
+                m.write_text(body, encoding="utf-8")
+            elif m.exists():
+                m.unlink()
+            got, _ex = detect_register(d, casedict)
+            (genre_failed if got != expect else genre_ok).append(name)
+        except Exception as exc:  # noqa: BLE001
+            genre_failed.append(f"{name}:{type(exc).__name__}:{exc}")
+    out = {
+        "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
+        "detection_cases": len(detection_cases), "detection_ok": det_ok, "detection_failed": det_failed,
+        "genre_cases": len(genre_cases), "genre_ok": genre_ok, "genre_failed": genre_failed,
+        "all_passed": bool(not missed and not det_failed and not genre_failed),
+    }
     # 自检结果落盘 result.json（merge 进 verification，不覆盖其余字段），
     # 同时写进 work/verification.json，使后续 verify/repair/finalize 都能保留。
     ver = result.setdefault("verification", {})

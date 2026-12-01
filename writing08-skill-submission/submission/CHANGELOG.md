@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.2（2026-12-01）
+
+修复（评审意见 round-2 audit 第 1 项 + renumber 传播）：
+
+- **renumber 自动传播**：删除来源后重编号不再只改正文/claim_map/sources，`gap_response_map`（`source_number`/`source_numbers` 字段，`basis_ids` 保留）、`comparison_matrix`（绑定被删来源的行删除并写入报告）、`sources.json` 的 `source_documents` 键与 `verification.json`（尽力同步）全部自动前移；`change_log.json` 每个移动编号各留一条记录（含被删来源一条），报告新增 `dropped_matrix_rows` / `gap_response_links_with_dropped_basis` / `moved_sources` / `rewritten_files`。
+- **claim.quote 逐字核对被引来源自己的文件**：`_run_checks` 只在该引用来源的原文文件（`text/pdf_text`，规范化 + 连字符容差 `_quote_matches`）中核验引句；被引来源原文文件不在输入中（含只有摘要条目）时如实标 `quote_status=source_not_provided`（记 `claim_N_quote_source_not_provided` 警告），绝不冒充 `found_in_cited_source`；`finalize` 的 uncertainty 保留「转述一致仍需人工复核」诚实说明。
+- `check`/`finalize` 在 `sources.json` 缺 `source_documents` 时用 `material_files` 重建（`_documents_for_sources`），避免引句核验被静默跳过。
+- selftest 新增 `quote_file_fixture`（文件命中/未命中/文件缺失诚实标注）与 `renumber_propagation_fixture`（8 项传播断言 + change_log 逐号留痕）两个夹具。
+- 版本字符串：`intro.py`/`_common.py` 增加 `__version__ = "1.3.2"`，`finalize` 写回 `result.runtime.script_versions`；`result_schema.json` 的 `quote_status` 枚举补 `source_not_provided`。
+
 ## 1.3.1（2026-12-01）
 
 修复（来自真实论文端到端测试）：

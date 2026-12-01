@@ -3,6 +3,8 @@
 import re
 import unicodedata
 
+__version__ = "1.0"
+
 _AUTHOR = r"[^\W\d_][\w’'\-]*"
 _NAMES = rf"{_AUTHOR}(?:\s+(?:et al\.|等)|\s*(?:&|and|和)\s*{_AUTHOR})?"
 _YEAR = r"(?:19|20)\d{2}[a-z]?"

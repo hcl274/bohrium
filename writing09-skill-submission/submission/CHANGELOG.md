@@ -1,6 +1,20 @@
 # CHANGELOG
 
-## 2.4.2（当前）
+## 2.4.3（当前）
+
+针对 LoRA 论文材料（lora.pdf）的噪声冲突与单位值/章节引用缺陷修复：
+
+- **PDF 表格行噪声过滤**：新增 `_is_table_cell_line`（数值单元格主导或长空白多列对齐的行）分类，PDF 文本层只在正文句子行抽取参数/数据集/统计/比例（GPU/硬件与步骤不受限）。RoBERTa/DeBERTa/GPT-2 超参数表里的 batch size 16/32、epochs 10/30、learning rate 5E-04、LoRA α 8/32、CLS Dropout 0.15、Warmup Ratio 0.06 等不再泄漏成跨模型噪声事实；真实值 r=8/16、α=16、dropout=0.05 仍可从笔记散文/config 抽取。
+- **PDF 按节跟踪模型作用域**：节标题（D.1 RO BERTA / D.3 GPT-2 / D.4 GPT-3）与正文模型名跟踪 gpt3/gpt2/roberta/deberta 作用域，参数与 GPU 事实打模型作用域；`find_conflicts` 的 general 值只对显式阶段（train/val/test/baseline）归并。D.1 RoBERTa 的 seq len 128、D.3 GPT-2 的 5 epochs、GPT-2 medium 的 RTX8000 不再与 GPT-3 章节互报冲突；general 值之间仍单独互相比对（config r=16 vs notes r=8 注入冲突照常被 C1 捕获）。
+- **数据集名/版本捕获清洗**：`_clean_name_token` 排除停用词与单字母（dataset of/is/a、corpus for、benchmark and、"Full version available" 不再成噪声事实）；PDF 里 "(Version 2)" 纯数字论文版本号不算数据集版本。
+- **散文参数 gap 校验**：名称与数值之间只允许空白/连接语，"rank-4" 不再拆成 rank=-4、"| 32 |" 表格残片不再当参数；`_PROSE_PARAM_NAMES` 补 dropout 概率/权重衰减因子 等写法。
+- **GB/MB 与 ×-fold 单位值抽取**：`_extract_unit_value_facts` 抽取 350GB→35MB（storage）、1.2TB→350GB（gpu_memory）、10,000×/10000x/3 times（ratio，按 params/memory 上下文分作用域）、18M（trainable_params，base/big 变体分作用域）；"从 X 降到 Y" 合并为一条事实（两个数值都可回映射），多值算式行与 "8 x NVIDIA Tesla V100" 硬件计数不误抽；UNIT_AFTER 补 x/×/times/fold/TB，正文 350GB/35MB/1.2TB/10,000×/3×/18M 均可回映射。
+- **N01 章节引用豁免**：正文纯章节引用（7.1 节 / Section 7.1 / 第 3 章）不再误报无来源数字；普通数值（学习率为 7.1、19 小时）照常抓 N01。
+- **基线名事实**：论文正文对照段的 Fine-Tuning/AdapterH/BitFit 等 → baseline 事实（非数值名称不参与冲突检测），结果表统计噪声过滤后 baseline 要素覆盖不回退。
+- 验证：lora.pdf 材料事实 385 → 147、噪声冲突 14 → 1（仅注入的 r 冲突），六类覆盖 1/1/1/1/1/1、缺口 0；attention.pdf 案例与 2.4.2 基线一致（2 冲突/2 缺口）；selftest 46 → 59 例全过。
+- 版本号 2.4.3（SKILL.md frontmatter / methods.py / script_versions）。
+
+## 2.4.2
 
 针对 LoRA 真实论文材料（lora.pdf + notes.md + config.yaml + train.log）修复：
 

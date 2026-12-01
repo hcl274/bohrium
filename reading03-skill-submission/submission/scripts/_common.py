@@ -326,6 +326,33 @@ def normalize_quote_corpus(text: str) -> str:
     return normalize_quote(text)
 
 
+# ---------------------------------------------------------------------------
+# Letter-spacing normalization (detection only, never stored text)
+# ---------------------------------------------------------------------------
+
+def collapse_letterspacing(text: str) -> str:
+    """Collapse letter-spaced typography for *detection* comparisons.
+
+    PDF 排版常见「字母间隔」标题："R EFERENCES"、"R E F E R E N C E S"、
+    "L OW -R ANK"、"参 考 文 献"。此函数把这些形式折叠成普通词，供标题/
+    参考文献区头检测使用；普通文本原样返回（单字母后跟非全大写词不折叠，
+    如 "A Survey"、"Attention Is All You Need" 不受影响）。
+    """
+    t = text or ""
+    # CJK 单字间隔：参 考 文 献 -> 参考文献
+    t = re.sub(r"([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", r"\1", t)
+    prev = None
+    while prev != t:
+        prev = t
+        # "L OW" / "R EFERENCES"：单字母 + 全大写词（"A Survey" 不受影响）
+        t = re.sub(r"(?<![A-Za-z0-9])([A-Za-z])\s+(?=[A-Z][A-Z]{1,}(?![A-Za-z]))", r"\1", t)
+        # 连续单字母：R E F E R E N C E S -> REFERENCES
+        t = re.sub(r"([A-Za-z])\s+(?=[A-Za-z](?![A-Za-z]))", r"\1", t)
+        # 字母间连字符空格：LOW - RANK / LAN - GUAGE -> LOW-RANK / LAN-GUAGE
+        t = re.sub(r"([A-Za-z])\s*-\s*(?=[A-Za-z])", r"\1-", t)
+    return t
+
+
 def quote_match(quote: str, norm_corpus: str) -> dict:
     """Verify `quote` against a *pre-normalized* corpus (normalize_quote applied),
     tolerant of PDF line-break hyphenation ("Convolu-" + newline + "tional").

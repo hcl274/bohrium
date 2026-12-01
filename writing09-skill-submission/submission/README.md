@@ -61,7 +61,8 @@ python3 scripts/methods.py selftest  # 负例自检
 
 ## 版本
 
-- 2.4.2（当前）：散文参数抽取补 rank r/α（"秩 r 设置为 8""α 固定为 16" → r/alpha，lora_r/lora_rank/lora_alpha 别名归并），LoRA 材料 r/α/dropout 全部带 file:line 抽取、注入冲突被 C1 捕获；selftest 46 例。
+- 2.4.3（当前）：PDF 表格行噪声过滤（数值单元格主导/多列对齐行不抽取参数，RoBERTa/DeBERTa/GPT-2 超参数表不再泄漏 batch size/epochs/α 等跨模型冲突）；PDF 按节跟踪模型作用域（D.1 RoBERTa 的 seq len 128、D.3 GPT-2 的 5 epochs、RTX8000 属 GPT-2），general 值只对 train/val/test/baseline 阶段归并；数据集名/版本捕获排除停用词与纯数字论文版本（"dataset of/is/a"、"Version 2" 不再成噪声）；"rank-4" 连字符不再拆成 rank=-4；GB/MB 单位值抽取（350GB→35MB→storage、1.2TB→350GB→gpu_memory、10,000×/3 times→ratio、18M→trainable_params）；正文纯章节引用（7.1 节/Section 7.1/附录 B）不再误报 N01。selftest 59 例。
+- 2.4.2：散文参数抽取补 rank r/α（"秩 r 设置为 8""α 固定为 16" → r/alpha，lora_r/lora_rank/lora_alpha 别名归并），LoRA 材料 r/α/dropout 全部带 file:line 抽取、注入冲突被 C1 捕获；selftest 46 例。
 - 2.4.1：P100/V100/A100/TPU 等 GPU/硬件型号与数量抽取（硬件事实 → setup 覆盖与 N02 回映射）、千分位数字解析（100,000 steps → 100000）、CSV 行实体作用域与同列同值折叠（结果表不再误报冲突）、PDF 噪声过滤（newstest2014 不拆 test=2014、Pdrop 不当 p 值、TFLOPS 换算行不抽取硬件、warmup 步数独立键）、模型变体作用域（base/big 步数不互报冲突）、selftest 46 例。
 - 2.4.0：D01/D02/D03 章节结构核查、R01 划分比例溯源、Markdown 参数表/软件版本/代码块命令/统计显著性抽取、共享条件句 X01 修正、有序列表序号排除、NaN/Infinity JSON 清洗、契约字段同义表扩充、统计缺口追问、selftest 34 例。
 - 历史变更见 `CHANGELOG.md`。

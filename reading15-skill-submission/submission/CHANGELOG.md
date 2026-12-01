@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.1.2 — 2026-12-01
+
+- 修复 `build_corpus.py` 段落切分：旧版先把整篇文本归一成单行、再按 2500 字符硬切，导致表格行被混入 run-on 文本、页码/章节号被混进段落开头（如 "2 During …"）。现改为在原始文本上按空行/换页切段：
+  - 孤立页码行（"2"）、整数序列行（"6 7 8 9 10 11"）与纯数字行（"0.55"）丢弃；
+  - 表格行（数值单元格 ≥2 且占行内 token 至少一半）合并为独立段落，段落标 `kind="table"`（material.json / primary/secondary-material.json 段落新增 kind 字段，manifest 新增 `table_paragraph_count`），行间短标签（如被 -raw 拆行的 "AdapterL"）与紧邻短表头（如 "# layers # params"）并入表格段，表格行不再混入正文；
+  - 段落起始的页码/章节号伪影（`^\d{1,3}\s+` 后接正常句子，如 "2 During …"）剥除；全大写/编号小标题（"5 EMPIRICAL EXPERIMENTS"、"1. Introduction"）独立成段、不并入下文；
+  - 跨页断词（行尾 "-" + 下页小写词首，如 "lan- / guage"）重新合词；段落文本仍只做空白/连字符归一（与 quote 校验同规则），逐字可核实。
+- `edge_quote_missing_endpoint_name` 警告放宽：仅当**两端实体名称都未出现**在边 quote 中才告警（单句常常无法同时包含两端名称，只含一端不再告警）；规则写入 `resources/conflict_strategy.md`。selftest 新增该规则回归断言（正例只含一端的边不告警、两端均缺的夹具必须告警），负例保持 11/11 + 正例全通过。
+- 文档：SKILL.md/README 同步语料切分规则与警告规则。
+
 ## v1.1.1 — 2026-12-01
 
 - 新增 `scripts/build_corpus.py` 语料构建器 + `graph.py corpus` 子命令（透传）：把用户自己的两份 PDF/TXT 构建成 corpus-manifest.json / primary-material.json / secondary-material.json / material.json（+默认 case.json/task.md），段落逐字保留（空白/连字符归一与 quote 校验同规则），manifest 记录各文件落盘字节的真实 sha256。诚实性：pdftotext 缺失、抽取失败或正文 <200 字符（无文本层）时不伪造段落，写 `corpus-gaps.md` 声明缺口并退出码 1。

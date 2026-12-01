@@ -9,15 +9,15 @@
 
 | 赛题 | 目录 | Skill 版本 | 最近官方出分（仅供参考） |
 |---|---|---|---|
-| 阅读01｜文献文档解析 | `reading01-skill-submission/submission` | 1.10.1 | 60.6667 |
-| 阅读03｜文献翻译 | `reading03-skill-submission/submission` | 1.3.2 | 72.3333（历史最高 76.0） |
-| 阅读10｜文献总结与结构化笔记 | `reading10-skill-submission/submission` | 1.3.2 | 76.3333 |
-| 阅读14｜Nanopublication | `reading14-skill-submission/submission` | 1.1.2 | 66.3333（历史最高 66.3333） |
-| 阅读15｜文献知识图谱构建 | `reading15-skill-submission/submission` | 1.1.1 | 61.0 |
-| 写作02｜学术语言润色 | `writing02-skill-submission/submission` | 1.3.1 | 71.0 |
-| 写作04｜参考文献与引用管理 | `writing04-skill-submission/submission` | 1.4.2 | 64.3333 |
-| 写作08｜引言与相关工作写作 | `writing08-skill-submission/submission` | 1.3.1 | 61.0 |
-| 写作09｜方法与实验章节写作 | `writing09-skill-submission/submission` | 2.4.2 | 56.0 |
+| 阅读01｜文献文档解析 | `reading01-skill-submission/submission` | 1.10.2 | 60.6667 |
+| 阅读03｜文献翻译 | `reading03-skill-submission/submission` | 1.3.3 | 72.3333（历史最高 76.0） |
+| 阅读10｜文献总结与结构化笔记 | `reading10-skill-submission/submission` | 1.3.3 | 76.3333 |
+| 阅读14｜Nanopublication | `reading14-skill-submission/submission` | 1.1.3 | 66.3333（历史最高 66.3333） |
+| 阅读15｜文献知识图谱构建 | `reading15-skill-submission/submission` | 1.1.2 | 61.0 |
+| 写作02｜学术语言润色 | `writing02-skill-submission/submission` | 1.3.2 | 71.0 |
+| 写作04｜参考文献与引用管理 | `writing04-skill-submission/submission` | 1.4.3 | 64.3333 |
+| 写作08｜引言与相关工作写作 | `writing08-skill-submission/submission` | 1.3.2 | 61.0 |
+| 写作09｜方法与实验章节写作 | `writing09-skill-submission/submission` | 2.4.3 | 56.0 |
 | 写作13｜LaTeX 写作与编译 | `writing13-skill-submission/submission` | 1.7.3 | 56.6667 |
 
 ## 说明

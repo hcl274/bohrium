@@ -15,3 +15,11 @@
 - `evidence`：`{quote, source_id, paragraph_id}` 完整记录，quote 必须逐字通过段落级校验。
 
 缺一，check 判 `missing_merge_rationale` / `missing_merge_evidence` 并进入 missing_information。
+
+## 引用质量警告（非阻塞）
+
+- `node_quote_missing_name`：节点 quote 应包含该实体在原文的表述（名称）。
+- `edge_quote_missing_endpoint_name`：**仅当起点与终点实体名称都未出现在边 quote 中时**才触发。
+  单句常常无法同时包含两端实体名称，因此 quote 只要包含任一端点名称（另一端靠节点自身证据锚定）即不告警；
+  两个名称都没有时才提醒「这条边的 quote 没落在任何一端实体上」。
+  该规则只影响 warnings，不改变 pass/fail 判定。

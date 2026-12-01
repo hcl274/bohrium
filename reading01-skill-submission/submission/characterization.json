@@ -1,6 +1,6 @@
 {
   "skill": "scientific-pdf-evidence-extractor",
-  "version": "1.10.1",
+  "version": "1.10.2",
   "purpose": "方法边界与失效模式的机器可读特征记录：覆盖范围、已验证的正例/负例、已知降级与证据工件。用于评审复核，不包含平台正式案例、答案或得分。",
   "envelope": [
     {
@@ -25,8 +25,13 @@
     },
     {
       "axis": "table",
-      "covered": "最完整行模板 + 最近列心分配的网格重建（上限 24 列）：真实论文 Table 1/2/3/4（含 13 列 Model Variations 表）与合成 2 列数值表均重建为等长行列网格；宽标签单元格整格保留并标注 span",
+      "covered": "最完整行模板 + 最近列心分配的网格重建（上限 24 列）：真实论文 Table 1/2/3/4（含 13 列 Model Variations 表）与合成 2 列数值表均重建为等长行列网格；宽标签单元格整格保留并标注 span；跨栏 run 混入邻栏图注/图内标签时按图注侧拆分并重建对侧网格（resnet.pdf 恢复 Table 3/7/8）；题注行与题注续行词不进入 run；同名题注去重（保留行数最多网格）；无题注表格要求真实网格（≥3 行、句末标点占比 ≤20%）",
       "outside": "模板行本身读起来像正文时退回词心聚类；跨行/跨列合并的复杂表头需渲染复核（spans 为几何推断，confidence 相应下调）"
+    },
+    {
+      "axis": "figure",
+      "covered": "表格边框墨迹不再报成无题注图（与表格 bbox 重叠 ≥70% 的 render-ink 组件丢弃）；同一图注上方 150pt 内的多个墨迹片段共用同一题注；正文交叉引用句（\"Fig. 3). When ...\"、\"Fig. 6 (middle) shows ...\"、\"Fig. 4. First, ...\"）不再判为题注；图注上方短坐标轴/图例标签归入 figure_label 页边侧车",
+      "outside": "细线矢量图（如纯折线图）在 72dpi 渲染下可能无墨迹组件，仅保留 caption-only 记录（bbox=null）；图片型图与复杂示意图的精确边界需渲染复核"
     }
   ],
   "failure_modes": [
@@ -69,6 +74,21 @@
       "mode": "页底章节标题 / [n] 引用续行被误判为脚注",
       "impact": "先语义分类后标记页边：heading/ref/caption/formula 结构上排除出脚注；[n] 后接逗号/句号视为正文续行",
       "evidence_artifact": "scripts/parse_pdf.py::mark_chrome + _is_footnote_marker_start"
+    },
+    {
+      "mode": "脚注续行、图注续行编号、列表编号被误判为章节",
+      "impact": "数字+空格开头且以句末标点结尾的长句、\"N.\"+长句且首词为行文词、\"N. Left/Right/...\" 均不判为标题；图注拼接循环吸收 heading 误判续行",
+      "evidence_artifact": "scripts/parse_pdf.py::_is_heading_text + classify_blocks 题注拼接"
+    },
+    {
+      "mode": "图表题注上下皆有时接到上方题注（两张相邻表）",
+      "impact": "距离可比（≤1.5×）时优先取下方 Table 题注，避免上层表格题注误挂下层网格",
+      "evidence_artifact": "scripts/parse_pdf.py::_attach_caption"
+    },
+    {
+      "mode": "首页右侧作者名与图内坐标轴标签混入正文",
+      "impact": "Abstract 之上的作者块归入前置顶流；图注上方短标签标记 figure_label 页边内容进侧车，正文阅读顺序不被碎片打断",
+      "evidence_artifact": "scripts/parse_pdf.py::assign_columns + _mark_figure_labels"
     }
   ],
   "deviations_from_paper": [

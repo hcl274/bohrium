@@ -1,4 +1,4 @@
-# intro-related-work-writing（v1.3.1）
+# intro-related-work-writing（v1.3.2）
 
 基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），引用落在具体论断，交付可复核的来源清单与论断—来源映射。
 
@@ -14,7 +14,7 @@
 6. 引用挂空/编号不一致 → 编号一致性 + 逐句核查引用与对应论断（`citation_occurrence_without_claim`）。
 7. 四段彼此割裂 → 相邻段落尾/头部共享关键词校验（`section_bridge_weak` 警告）+ 钩子句/衔接句式模板。
 8. 引用错配/超范围转述 → 交叉核验（审稿模式）清单，按严重度处置并留痕。
-9. 删除文献后编号错乱 → `renumber N` 统一前移正文/映射/来源库。
+9. 删除文献后编号错乱 → `renumber N` 统一前移正文/claim_map/gap_response_map/comparison_matrix/sources（`source_documents` 键同步、`basis_ids` 保留、被删矩阵行写入报告），`change_log` 每个移动编号各留一条记录。
 10. 预算不可复核 → `tick` 把模型请求数与耗时写回 `result.runtime`。
 
 ## 方法
@@ -23,7 +23,7 @@
 
 `prep` 在有来源且尚无 Agent 稿件时提前输出可续写的 `starter_draft.md`（摘录保留出处，空白与贡献标待确认），`finalize` 的兜底结果为 `partial`；这样即使预算耗尽也有可继续编辑的部分交付。
 
-`prep` 优先按文献记录里的 `text_file` 关联输入文本，也支持唯一的文献键同名文件或文献摘要；PDF 用环境中的 `pdftotext` 按页读取文本层。`check` 与 `finalize` 在指定文献内查找引句并记录文件、页与行号。`evidence[].verified=true` 只表示「论断挂到带引用正文句 + 引句落在被引文献文本中」，语义支撑仍需按审稿模式清单逐条对照。
+`prep` 优先按文献记录里的 `text_file` 关联输入文本，也支持唯一的文献键同名文件或文献摘要；PDF 用环境中的 `pdftotext` 按页读取文本层。`check` 与 `finalize` 在该引用来源自己的文件（text/pdf_text，规范化 + 连字符容差）中查找引句并记录文件、页与行号；被引来源的原文文件不在输入中时如实标 `quote_status=source_not_provided`，不冒充已核验。`evidence[].verified=true` 只表示「论断挂到带引用正文句 + 引句落在被引文献文件中」，语义支撑仍需按审稿模式清单逐条对照。
 
 ## 依赖
 
@@ -59,7 +59,7 @@ python3 scripts/intro.py selftest   # 正/负例夹具验证校验器本身
 - 只用素材，不编造；引用查不到原文标 `unknown`，写 `pending_human`。
 - 素材缺失/文献库空：写 degradation 且 `status=failed`。
 - 校验器只做可机械核验的部分（结构/引用/分组信号/锚点/映射/承接/引句定位）；语义层面的"转述是否与原文一致、引用是否支撑论断"按审稿模式清单对照原文完成，缺原文时如实标 `pending_human`。
-- `renumber` 后 `gap_response_map` / `comparison_matrix` 中的编号需人工复查。
+- `renumber` 会把重编号传播到正文/claim_map/gap_response_map/comparison_matrix/sources/verification，`change_log` 每个移动编号各留一条记录；绑定被删来源的比较矩阵行会被删除并写入报告，引用这些行的 `gap_response_map.basis_ids` 需按报告补写。
 
 ## 示例
 

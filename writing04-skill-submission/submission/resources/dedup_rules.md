@@ -13,6 +13,8 @@
 
 3. **作者 + 年份 + 题名前 8 词** 三者归一后均匹配 → 候选，需人工确认；在 `dedup_report.md` 列出，`action` 记为候选。
 
+> **1.4.3**：已被强判据（DOI 相同 / 题名归一相同）合并的条目对**不再重复列为候选**，也不写入 `pending_human`；只有未被强判据决定、仍需人工确认的对才进候选。
+
 ## 不合并（保留为独立条目）
 
 - 同名作者的不同文献（题名不同）→ 不得合并。
@@ -21,4 +23,4 @@
 
 ## 合并记录
 
-每条合并写入 `dedup.json`：`{kept_key, merged_keys[], basis, evidence:[{key,title,doi}]}`；同时更新 `bibliography.json`（合并后条目）与 `ledger.csv`（`action=merge`）。合并后保留 `kept_key` 的元数据，缺失字段从 `merged_keys` 补齐，绝不编造。
+每条合并写入 `dedup.json`：`{kept_key, merged_keys[], basis, evidence:[{key,title,doi}]}`；同时更新 `bibliography.json`（合并后条目）与 `ledger.csv`（`action=merge`）。合并后保留 `kept_key` 的元数据，缺失字段从 `merged_keys` 补齐，绝不编造。`dedup_report.md` 每组写明合并判据的中文+英文表述：`DOI 完全相同（identical DOI）` / `题名归一化后完全相同（identical normalized title）` / `作者+年份+题名前缀相同（same author + year + title prefix）`（1.4.3）。
