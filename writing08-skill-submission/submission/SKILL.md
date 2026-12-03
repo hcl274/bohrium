@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.4.3
+version: 1.4.4
 license: MIT
 ---
 

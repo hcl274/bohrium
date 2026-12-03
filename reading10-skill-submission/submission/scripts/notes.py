@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.9）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.10）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.9"
+_VERSION = "1.3.10"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -51,6 +51,27 @@ _FLOAT_REF_RE = re.compile(
     r"Eq(?:uation)?\.?\s*\d+[a-z]?|[图表]\s*S?\d+[a-z]?)\b",
     re.IGNORECASE,
 )
+# 小数点前的空格（PDF 转换 artifact："90 .7"、"75 .2"、"α = 0 .2"）按真实小数折叠，
+# 使 C5 数值保真检查能按数值相等匹配（回归 1.3.10，mixup 表格小数）。
+_DECIMAL_SPACE_RE = re.compile(r"(?<=\d)\s+\.\s*(?=\d)")
+
+
+def _collapse_decimal_spaces(text: str) -> str:
+    return _DECIMAL_SPACE_RE.sub(".", text or "")
+
+
+def _float_key(raw: str) -> str:
+    """图表/公式引用键规范化：Fig./Figure、Eq./Equation 视为同一引用。
+    原文 "Figure 1" 与锚点 "Fig. 1" 都归一为 "fig1"，避免锚点被判 not_found
+    （回归 1.3.10，mixup 原文用全称 Figure、笔记锚点用缩写 Fig.）。"""
+    k = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", (raw or "").lower())
+    if k.startswith("figure"):
+        k = "fig" + k[len("figure"):]
+    elif k.startswith("equation"):
+        k = "eq" + k[len("equation"):]
+    return k
+
+
 _NUM_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_])([+-]?\d+(?:,\d{3})*(?:\.\d+)?%?)(?![A-Za-z0-9_])"
 )
@@ -1054,7 +1075,8 @@ def _sections_from_text(text: str) -> list:
 
 _TITLE_BAD_RE = re.compile(
     r"arxiv|http|www\.|doi|©|\(c\)|@|permission|journalistic|conference on|"
-    r"proceedings|∗|\*|granted|license|reproduce|[†‡✝]|equal\s+contribut",
+    r"conference paper|published as a conference|proceedings|∗|\*|granted|"
+    r"license|reproduce|[†‡✝]|equal\s+contribut",
     re.IGNORECASE,
 )
 
@@ -1350,16 +1372,29 @@ def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
     return cands[:8]
 
 
+def _lowercase_brand_title_ok(t: str) -> bool:
+    """小写品牌词标题（回归 1.3.10，mixup 标题 "mixup : B EYOND …" 首词小写）：
+    "brand: Rest Of Title" / "brand : ALL-CAPS TITLE" 形态，冒号后须是
+    Title Case 或全大写的 ≥2 词短语，防止普通小写句段被误当标题。"""
+    m = re.match(r"^([A-Za-z][A-Za-z0-9-]*)\s*:\s*(.+)$", (t or "").strip())
+    if not m:
+        return False
+    rest = _collapse_letterspacing(m.group(2).strip())
+    return _title_case_ok(rest, max_words=12, min_words=2)
+
+
 def _title_basic_ok(t: str) -> bool:
     """文本回退路径的标题形态过滤（与 _title_line_score 同口径的宽松版）。
     字母间隔折叠后是摘要类标题行或单词的行（"A Bstract"→"ABSTRACT"）不作标题。
     Markdown 标题行（`# Batch Normalization: …`）先剥掉 `#` 再判标题形态
-    （回归 1.3.8）。"""
+    （回归 1.3.8）；小写品牌词标题（"mixup: Beyond …"）按品牌词+冒号规则放行
+    （回归 1.3.10）。"""
     t = (t or "").strip()
     t = re.sub(r"^#{1,6}[ \t]+", "", t)
     if not t or not (4 <= len(t) <= 200):
         return False
-    if not (t[0].isupper() or re.search(r"[\u4e00-\u9fff]", t[0])):
+    if not (t[0].isupper() or re.search(r"[\u4e00-\u9fff]", t[0])
+            or _lowercase_brand_title_ok(t)):
         return False
     if t[-1] in ".。;；,，:：!！?":
         return False
@@ -1467,8 +1502,7 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     # 图表/公式引用（Fig. 2 / Table 1 / Eq. 3 / 图2 / 表3）
     float_refs = {}
     for m in _FLOAT_REF_RE.finditer(full_text):
-        key = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", m.group(0).lower())
-        float_refs.setdefault(key, m.start())
+        float_refs.setdefault(_float_key(m.group(0)), m.start())
     # 每节数值 token（C5 数值保真检查用）；文档级全集：数值排序、不去重遗漏、
     # 不设 40 项上限（表格多的节此前被截断，导致真实脚注值如 6.0/9.5 误报）。
     def _num_sort_key(raw: str):
@@ -1476,9 +1510,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
             return (0, float(raw.replace(",", "")))
         except ValueError:
             return (1, raw)
-    doc_nums = sorted(set(_NUM_TOKEN_RE.findall(full_text)), key=_num_sort_key)
+    doc_nums = sorted(set(_NUM_TOKEN_RE.findall(_collapse_decimal_spaces(full_text))),
+                      key=_num_sort_key)
     for s in sections:
-        nums = _NUM_TOKEN_RE.findall(s.get("text", ""))
+        nums = _NUM_TOKEN_RE.findall(_collapse_decimal_spaces(s.get("text", "")))
         s["numbers"] = sorted(set(nums), key=_num_sort_key)
 
     # task.md 摘录：任务问题边界是完成度的基准，写入索引供 show 呈现
@@ -1664,7 +1699,7 @@ def _anchor_state(anchor: str, sections: list, full_text: str,
             r"Eq(?:uation)?\.?\s*\d+[a-z]?|[图表]\s*S?\d+[a-z]?)\b",
             anchor, re.IGNORECASE)
         if m3:
-            key = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", m3.group(0).lower())
+            key = _float_key(m3.group(0))
             fr = index.get("float_refs") or []
             return "verified_loose" if key in fr else "not_found"
     # §Heading ¶N form：标题词全命中才算（去编号后逐词匹配）
@@ -1854,7 +1889,7 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
     for kp in knowledge:
         note_fields.append(str(kp.get("definition") or ""))
     note_text = " ".join(note_fields)
-    note_nums = _NUM_TOKEN_RE.findall(note_text)
+    note_nums = _NUM_TOKEN_RE.findall(_collapse_decimal_spaces(note_text))
     # 笔记侧词形展开（"175 billion"）：其展开值命中原文数值集也算核对通过
     note_scaled = _word_scaled_values(note_text)
     seen_warn = set()
@@ -3090,6 +3125,44 @@ def cmd_selftest() -> None:
                 for w in w_word3),
             "thousand_equivalence": _word_scaled_values(
                 "3.5 thousand samples") == {"3.5": [3500.0]},
+        }
+
+        # --- 图表键规范化：Figure/Fig、Equation/Eq 视为同一引用（回归 1.3.10）---
+        results["float_key_canonical"] = {
+            "figure_fig_equal": _float_key("Figure 1") == _float_key("Fig. 1") == "fig1",
+            "equation_eq_equal": _float_key("Equation 3") == _float_key("Eq. 3") == "eq3",
+            "table_unchanged": _float_key("Table 1") == "table1",
+        }
+        _fig_idx = {"anchor_map": {}, "float_refs": [_float_key("Figure 1"), "table2"]}
+        results["fig_anchor_abbrev"] = {
+            "fig_abbrev_anchor_verified": _anchor_state("Fig. 1", [], "", [1], _fig_idx) == "verified_loose",
+            "figure_full_anchor_verified": _anchor_state("Figure 1", [], "", [1], _fig_idx) == "verified_loose",
+            "missing_float_not_found": _anchor_state("Fig. 9", [], "", [1], _fig_idx) == "not_found",
+        }
+
+        # --- 小数点前空格折叠（回归 1.3.10，mixup 表格 "90 .7"/"75 .2"）---
+        results["decimal_space_numeric"] = {
+            "collapse_907": _collapse_decimal_spaces("90 .7 and 75 .2") == "90.7 and 75.2",
+            "no_collapse_list": _collapse_decimal_spaces("1 . Introduction and 10 6 params") ==
+                "1 . Introduction and 10 6 params",
+        }
+        w_sp = _advisory_warnings({"findings": "mixup top-1 90.7 / 75.2"}, [], [], [],
+                                  _NUM_TOKEN_RE.findall(_collapse_decimal_spaces("90 .7 75 .2 5.72")))
+        w_sp_typo = _advisory_warnings({"findings": "mixup top-1 95.7"}, [], [], [],
+                                       _NUM_TOKEN_RE.findall(_collapse_decimal_spaces("90 .7 75 .2 5.72")))
+        results["c5_decimal_space"] = {
+            "no_false_positive": w_sp == [],
+            "typo_still_warned": any(
+                w.get("note_value") == "95.7" for w in w_sp_typo),
+        }
+
+        # --- 小写品牌词标题与会议横幅过滤（回归 1.3.10，mixup）---
+        results["lowercase_brand_title"] = {
+            "mixup_title_ok": _title_basic_ok("# mixup : B EYOND EMPIRICAL RISK MINIMIZATION"),
+            "venue_banner_rejected": not _title_basic_ok(
+                "Published as a conference paper at ICLR 2018"),
+            "plain_lowercase_rejected": not _title_basic_ok("we propose a simple method"),
+            "lowercase_colon_sentence_rejected": not _title_basic_ok("note: this is a sentence"),
         }
     finally:
         for k, v in env_backup.items():

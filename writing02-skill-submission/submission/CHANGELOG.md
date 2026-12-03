@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.4 — 2026-12-03
+
+- 第 5 轮新论文自测（RoBERTa 摘要 + 引言真实文本，`w02-roberta-abstract-intro-001`）：prepare→verify→repair→finalize 全链路跑通，未改原文 0 fail；确认数字 span（88.5/88.4/4/9 与列表编号整体注册不拆碎片）、相似度阈值（整句重写 `rewrite_not_edit`/`type_mismatch` 必报、正常 grammar/punctuation 修改不误报）、否定辖域/同义黑名单对照不误报、作者-年份引用（`Devlin et al., 2019`、`Yang et al. (2019)`、`Lample and Conneau, 2019`）整体注册为 citation 且篡改必报、no-change 行（13 句 + 4 段覆盖度证据）均通过。
+- 本轮未发现需改动的功能性缺陷（保守原则：不做无依据的行为变更）；仅版本号与文档同步。
+- selftest 保持 39/39 负路径全命中、对照/检测/语域/repair/change/no-change/glossary 断言全通过（`all_passed=true`）。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.4.4。
+
 ## 1.4.3 — 2026-12-03
 
 - 修复（locked 术语缺失不计入 fail，VGG 真实论文文本自测发现）：`status=locked` 术语在原文出现、改文缺失时，`verify` 此前只把 `locked_term_missing` 写进 `issues`，不生成失败 check，导致 `fail_count=0`、`status` 仍可判 `ok`。现为术语失败单独生成 `glossary` check 计入 `fail_count`（`locked_term_missing` 需人工按术语表改回后重跑 verify，`repair` 不做机械回退）。

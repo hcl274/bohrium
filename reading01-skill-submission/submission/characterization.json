@@ -1,6 +1,6 @@
 {
   "skill": "scientific-pdf-evidence-extractor",
-  "version": "1.10.9",
+  "version": "1.10.10",
   "purpose": "方法边界与失效模式的机器可读特征记录：覆盖范围、已验证的正例/负例、已知降级与证据工件。用于评审复核，不包含平台正式案例、答案或得分。",
   "envelope": [
     {

@@ -39,7 +39,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -391,11 +391,20 @@ def _flex_re(name: str):
     return re.compile(r"\s*".join(re.escape(t) for t in toks))
 
 
+_ABBREV_PERIOD_RE = re.compile(
+    r"(?i)(?:\bet\s+al|\be\.g|\bi\.e|\betc|\bcf|\bvs|\bfig|\beq|\bref|\bapprox)\.$"
+)
+
+
 def _sentence_spans(text: str) -> list:
-    """按 [.!?] + 空白切句，返回原文上的 (start, end) 区间列表。"""
+    """按 [.!?] + 空白切句（跳过 et al./e.g./i.e./Eq. 等缩写句点），返回原文区间。"""
     spans, start = [], 0
     for m in re.finditer(r"[.!?](?:\s+|$)", text):
         seg_end = m.start() + 1
+        # 缩写句点（"Jin et al. in 2014"、"e.g."、"i.e."、"Eq." 等）不是句边界，
+        # 否则整句 quote 会在 "et al." 后截断成碎片（如 quote 只剩 "in 2014 [8] and Wang et al."）。
+        if text[m.start()] == "." and _ABBREV_PERIOD_RE.search(text[:seg_end]):
+            continue
         if text[start:seg_end].strip():
             spans.append((start, seg_end))
         start = m.end()
@@ -1146,11 +1155,19 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
                          for c in checks_n)
     endpoint_rule_ok = warn_relaxed_ok and neither_failed
 
+    # v1.2.5 缩写句点回归：整句切分不得在 "et al."/"e.g."/"i.e."/"Eq." 处截断，
+    # 否则节点/边 quote 会碎成 "in 2014 [8] and Wang et al." 之类的不完整片段。
+    abbrev_text = ("Jin et al. in 2014 [8] and Wang et al. in 2016 [24] also did related "
+                   "work using separable convolutions. The model uses e.g. depthwise "
+                   "separable convolutions. See Eq. (1) and i.e. the depthwise form.")
+    abbrev_ok = len(_sentence_spans(abbrev_text)) == 3
+
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "positive_case_pass": positive_ok,
         "edge_quote_endpoint_rule_ok": endpoint_rule_ok,
-        "passed": len(missed) == 0 and positive_ok and endpoint_rule_ok,
+        "abbrev_period_rule_ok": abbrev_ok,
+        "passed": len(missed) == 0 and positive_ok and endpoint_rule_ok and abbrev_ok,
     }, ensure_ascii=False))
 
 

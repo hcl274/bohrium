@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.5.4 — 2026-12-03
+
+修复（DenseNet 真实论文第五轮全流程自测发现，`skill-tests3/writing04/input-r5`，case `w04-densenet-refs-005`，43 条文献 + 76 处引用 + Sect./Fig./Table/Eq. 非引用数字）：
+
+- **contradicts 否定冲突误判（关键修复）**：`_negation_contradiction` 原按「同一从句内否定词与条目内容词相距 ≤40 字符」**双向**匹配，导致否定词修饰的其实是别的成分、条目内容词出现在否定词**之前**时也被判 `contradicts`（硬失败退出码 1）。真实回归：DenseNet 稿中「Nesterov momentum [39] … **without dampening**」（`without` 修饰 dampening，内容词 `momentum` 在否定词之前）与「…(**without data augmentation**) … 引 FractalNet: … networks **without residuals**」（两个 `without` 短语语义无关）被误判为 2 处 `claim_entry_mismatch`。1.5.4 起改为**方向化**：只有条目内容词出现在否定词**之后**、且相距 ≤24 字符（约 3 词）才判为否定该内容的冲突信号（否定语义修饰其后成分）；自测 `five_tier_support_status` 的「does not use attention → contradicts」仍通过。
+- **版本号 1.5.3→1.5.4**。
+
 ## 1.5.3 — 2026-12-03
 
 修复（VGG 真实论文第四轮全流程自测发现，`skill-tests3/writing04/input-r4`，case `w04-vgg-refs-004`，34 条文献 + 93 处引用 + Sect./Table/Appendix 非引用数字）：

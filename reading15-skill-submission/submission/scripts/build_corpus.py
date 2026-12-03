@@ -44,7 +44,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 
 MIN_TEXT_CHARS_DEFAULT = 200
 

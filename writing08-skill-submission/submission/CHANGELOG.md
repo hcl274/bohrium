@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.4（2026-12-03）
+
+修复（skill-tests3/writing08 第五轮新论文自测，RoBERTa / DistilBERT / ULMFiT 真实全文素材诊断的 1 个引句极性误拒）：
+
+- **否定缩略形式不再被误判极性翻转**：`_QUOTE_TOKEN` 允许内部撇号（`doesn't`/`can't` 保持为单个 token），`_NEG_TOKENS` 补齐常见否定缩略形式（`don't`/`doesn't`/`didn't`/`isn't`/`aren't`/`wasn't`/`weren't`/`hasn't`/`haven't`/`hadn't`/`can't`/`couldn't`/`shouldn't`/`wouldn't`/`won't`/`mustn't`/`needn't`/`shan't`/`ain't`）。此前 `doesn't` 被拆成 `["doesn","t"]`，否定极性丢失，诚实转述「source: does not → quote: doesn't」会被误判 `claim_N_quote_polarity_flip` 直接拒绝；现在缩略转述判 `found_in_cited_source`，只有真正把否定改成肯定（`does` ↔ `doesn't`）才拦。
+- selftest 新增 `contraction_negation_accepted` / `contraction_negation_flip_flagged` 两个断言，锁住该行为。
+- 版本字符串：`intro.py`/`_common.py` `__version__ = "1.4.4"`；SKILL.md `version`、README 标题同步。
+
 ## 1.4.3（2026-12-03）
 
 修复（skill-tests3/writing08 第四轮全新自测，Word2Vec / Paragraph Vector / ELMo 真实全文素材诊断的 1 个 renumber 误伤）：

@@ -1,7 +1,7 @@
 ---
 name: latex-writing-compilation
 description: 把稿件（Markdown/纯文本/章节稿/PDF）与模板（.cls/.sty）整理成可编译、可维护的 LaTeX 源码，交付 .tex + .bib + BUILD.md + diff/change log + 可复核日志与构建收据；支持单命令 run、全工程 lint、真实编译、日志根因定位（file:line + 宏包映射 + 级联假设）、引擎回退链（latexmk→直引擎→tectonic，失败标 superseded）、repair 与 repair --safe 逐规则验证的 fix 规则库、verify/rollback、fact guard、evidence/sources 映射、句级引用审计（cites）、PDF 页面渲染预览与目检记录（preview/visual_check）、模板文件改动告警、解包预检（文件名大小写冲突/GBK·GB18030 编码探测与转码/缺字检测）、同源码树重复构建字节一致性弱证据、源码/PDF 新鲜度校验、check --require 任务必填项错误级检查。无编译器时诚实声明 unverified；finalize 的 status 由「契约必填字段 + 编译/lint + 源码新鲜度」共同决定，自动播种的题目台账不单独否决交付。当任务涉及 LaTeX 写作、编译、公式、表格、交叉引用、模板适配、编译报错、缺宏包/字体/子文件时使用。触发词：LaTeX、tex、编译、公式、表格、交叉引用、pdflatex、xelatex、模板、compile。
-version: 1.8.3
+version: 1.8.4
 license: MIT
 ---
 

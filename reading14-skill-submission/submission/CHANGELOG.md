@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.9（2026-12-03）
+
+修复（Relational inductive biases / graph networks arXiv:1806.01261 全文 md 第 5 轮自测发现）：
+
+- **`quote_may_not_support` 不再对悬空/坏证据误报**：`check` 的 quote 充分性启发式此前对每条 `evidence_ids` 都跑一遍，`evidence_ids` 悬空（`unresolved_evidence`）或 quote 未逐字命中（`bad_quote`）时也会追加一条「quote 未覆盖 subject/object 关键 token」的误导性 warning。现在该警告只在**证据已解析且 quote 逐字命中**时评估；悬空/坏 quote 本身已判 fail，不再叠加 support 警告。
+- selftest 新增回归组 `quote_support_warning_guard`：悬空证据 id 不产生 support 警告、已命中但覆盖不足的 quote 仍正常告警。
+- 版本 1.1.8 → 1.1.9（SKILL.md frontmatter、脚本 docstring/工具版本、README、example_result.json）。
+
+验证：graph networks 全文 md 端到端（extract 752 段 → 8 断言/8 证据 → check fail 0 → finalize status=ok、覆盖率 6/6、missing_information=[]）；断言四态实测（pass / fail=bad_quote+wrong_page+unmapped_predicate+unresolved_evidence / dedup 分组 / quote_too_long 警告）均按预期上报；quote 收缩、原子性、否定/情态/条件保留、谓词方向与弱关系均逐条人工核对；selftest 7/7 + 20 条样例回归 + v1.1.3–v1.1.8 全部回归组 + 新增 1.1.9 组全部通过；demo 合成 20/20 status=ok。
+
 ## 1.1.8（2026-12-03）
 
 修复（Seq2Seq arXiv:1409.3215 全文 md 新论文第 4 轮自测发现）：

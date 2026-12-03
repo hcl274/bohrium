@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.5 — 2026-12-03
+
+- 第 5 轮新论文自测（DenseNet × Xception，两篇预抽取 TXT 经 `corpus` 子命令建语料：40+31 段、8+1 表段）。无 LLM part_*.json，`finalize` 走确定性 AUTO_EXTRACT 兜底：44 节点 / 19 边 / 1 对齐（distinct）/ 3 查询，结构校验 fail 0、覆盖率 6/6、status=partial（AUTO 封顶）。核验通过：无跨篇边、无跨篇 same_as、节点 quote 为整句、边 quote 为句边界区间且覆盖两端、query_results.json 7 模板真实遍历、nodes.csv/edges.csv/graph.trig/coverage.md/annotations.jsonl 等 9 产物齐全。
+- **修复整句 quote 被缩写句点截断**：`_sentence_spans` 用 `[.!?]+\s` 裸切句，把 "et al."/"e.g."/"i.e."/"Eq."/"vs." 等缩写句点误当句边界，导致节点/边 quote 碎成 "in 2014 [8] and Wang et al."、"Jin et al." 之类不完整片段（DenseNet×Xception 上 6 节点 + 4 边受影响）。现切句时跳过常见学术缩写句点，节点 quote 恢复为完整整句，边 quote 恢复为句边界对齐区间。
+- selftest 新增缩写句点回归（`et al./e.g./i.e./Eq.` 不切句），17/17 负例 + 正例 + 新回归全通过，demo 通过。
+- 版本 1.2.4 → 1.2.5（graph.py / build_corpus.py / SKILL.md frontmatter）。
+
 ## v1.2.4 — 2026-12-03
 
 - 第 4 轮新论文自测（MobileNets × EfficientNet，两篇预抽取 TXT 经 `corpus` 子命令建语料：57+67 段、13+15 表段）。无 LLM part_*.json，`finalize` 走确定性 AUTO_EXTRACT 兜底：44 节点 / 1 边 / 1 对齐 / 3 查询，结构校验 fail 0、覆盖率 6/6、status=partial（AUTO 封顶）。selftest 17/17 负例 + 正例全通过，demo 通过。

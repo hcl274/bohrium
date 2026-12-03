@@ -59,7 +59,10 @@ _FORMULA_NUM_RE = re.compile(r"[\(\（]\d+(?:\.\d+)?[\)\）]")
 # --- 保护令牌（必须逐字保留） ----------------------------------------------
 _URL_RE = re.compile(r"https?://[^\s\)\]\},;]+")
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s\)\]\},;]+")
-_EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]{2,}\b")
+_EMAIL_RE = re.compile(
+    r"\b[\w.+-]+@[\w-]+\.[\w.-]{2,}\b"
+    r"|\{[^{}@\s][^{}@]*\}@[\w-]+\.[\w.-]{2,}\b"
+)
 
 # --- 组间数值调换：标签 + 紧随数值（英文标签 + 中文组标签） ---------------------
 _SWAP_LABEL_RE = re.compile(
@@ -77,6 +80,34 @@ _NEG_RE = re.compile(
     r"(不|无|未|非|没|缺乏|失败|无法|不能|难以)",
     re.IGNORECASE,
 )
+
+# 术语出现判定的整词匹配缓存（v1.3.10：避免 "ODE" 子串命中 "models"/"decoders"）。
+_TERM_OCCURRENCE_RE = {}
+
+
+def _term_occurrence_re(source: str):
+    """锁定术语在原文中的「整词」出现模式（允许末词复数 s/es）。
+
+    v1.3.10：S7 术语一致率的出现判定此前用裸子串 `term in text`，
+    短缩写（如 "ODE"）会命中 "models"/"decoders"/"code"/"nodes" 等无关英文词，
+    导致这些段落被要求出现目标译名而误报术语不一致。现在按整词（词边界）匹配：
+    "ODE" 只命中 "ODE"/"ODEs"/"ODE-Net"，不再命中 "models"；多词术语仍支持
+    末词复数（"neural network" → "neural networks"）。
+    """
+    src = (source or "").strip()
+    if src in _TERM_OCCURRENCE_RE:
+        return _TERM_OCCURRENCE_RE[src]
+    words = [re.escape(w) for w in src.split() if w]
+    if not words:
+        pat = re.compile(r"(?!)")
+    else:
+        words[-1] = words[-1] + r"(?:s|es)?"
+        pat = re.compile(
+            r"(?<![A-Za-z0-9])" + r"\s+".join(words) + r"(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
+    _TERM_OCCURRENCE_RE[src] = pat
+    return pat
 
 
 def _num_equal(a: str, b: str) -> bool:
@@ -245,6 +276,7 @@ def check_glossary_consistency(segments: list, tid_map: dict, glossary: list) ->
     for g in locked:
         src_term, tgt = g["source"], g["target"]
         tgt_low = tgt.lower()
+        occur_re = _term_occurrence_re(src_term)
         hits = 0
         consistent_hits = 0
         mismatches = []
@@ -257,7 +289,8 @@ def check_glossary_consistency(segments: list, tid_map: dict, glossary: list) ->
             # 不能计为术语不一致（否则部分翻译的文档会因未译段而全线误报）。
             if not zh or _PLACEHOLDER_NOT_DONE.search(zh):
                 continue
-            if src_term.lower() in s["text"].lower():
+            # v1.3.10：整词匹配，短缩写不再命中无关英文词的内部子串。
+            if occur_re.search(s["text"]):
                 hits += 1
                 # 大小写不敏感：句首 "Machine learning" 与目标 "machine learning" 等价
                 if tgt_low in zh.lower():

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.4 — 2026-12-03
+
+修复（DenseNet / arXiv 1608.06993 CVPR2017 多文件真实工程第五轮自测发现）：
+
+- `repair --safe` 的 `dedup_usepackage` 在整行 `%\usepackage{...}`（注释掉的加载）上也匹配，把 DenseNet main.tex 第 19 行的 `%\usepackage[T1]{fontenc}`（注释）当作「重复加载」删掉，违反「注释/verbatim 不动」的最小修改原则。现在 `dedup_usepackage` 与 `remove_inputenc_unicode_engine` 都先在 `_mask_noncontent` 的注释/verbatim 掩码上匹配，再按对齐索引编辑原文，注释行不再被误改（主动加载的 inputenc 在 unicode 引擎下仍照常移除）。
+- selftest 新增 `commented_usepackage_untouched` 回归夹具（注释掉的 `\usepackage{amsmath}`/`\usepackage[utf8]{inputenc}` 不得被改），与既有 fix 规则夹具一并通过。
+- 验证：DenseNet 源码（main.tex + 8 子 tex + result/ 子表 + figures/*.pdf + cvpr/cvpr_eso/eso-pic + ieee.bst + main.bbl，无 .bib）默认链 latexmk→pdflatex 驱动一次收敛（9 页 PDF、0 未解析引用/文献、随包 main.bbl 由 `\bibliography` 机制自动接入、repair --safe 不再误删注释行）；case.json 指定 pdflatex 直引擎同源两构建 `byte_identical=true`；伪造 latexmk 驱动级失败验证回退链标 superseded→pdflatex 成功；静态 lint 正确报出 intro.tex 一处真实未闭合花括号（第 29 行 `{\emph{...}`），1 字符最小修复后 lint/check --require fail_count=0；selftest（含新增回归夹具）通过。
+
 ## 1.8.3 — 2026-12-03
 
 修复（VGG / arXiv 1409.1556 ICLR2015 真实工程第四轮自测发现）：

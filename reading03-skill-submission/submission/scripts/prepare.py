@@ -899,7 +899,10 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _URL_RE = re.compile(r"https?://[^\s\)\]\},;]+")
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s\)\]\},;]+")
-_EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]{2,}\b")
+_EMAIL_RE = re.compile(
+    r"\b[\w.+-]+@[\w-]+\.[\w.-]{2,}\b"
+    r"|\{[^{}@\s][^{}@]*\}@[\w-]+\.[\w.-]{2,}\b"
+)
 
 
 def detect_language(text: str) -> str:
@@ -1691,6 +1694,39 @@ def cmd_selftest() -> dict:
             "src_hits": gloss_r.get("checked_terms", [{}])[0].get("src_hits"),
             "ok": (gloss_r.get("ratio") == 1.0
                    and gloss_r.get("checked_terms", [{}])[0].get("src_hits") == 1),
+        }
+
+        # --- v1.3.10 回归：S7 短缩写整词匹配（ODE 不命中 models/decoders 的内部子串） ---
+        ode_segs = [
+            {"id": "S0001-001", "page": 1, "type": "text",
+             "text": "These models use an ODE solver for training."},
+            {"id": "S0001-002", "page": 1, "type": "text",
+             "text": "Recurrent decoders build complex transformations."},
+        ]
+        ode_gloss = [{"source": "ODE", "target": "常微分方程（ODE）", "status": "locked",
+                      "evidence": {"quote": "ODE"}}]
+        ode_tid = {
+            "S0001-001": {"id": "S0001-001", "zh": "这些模型使用常微分方程（ODE）求解器进行训练。",
+                          "status": "done", "basis": "按术语表"},
+            "S0001-002": {"id": "S0001-002", "zh": "循环解码器构建复杂的变换。",
+                          "status": "done", "basis": "按术语表"},
+        }
+        ode_r = V.check_glossary_consistency(ode_segs, ode_tid, ode_gloss)
+        results["glossary_acronym_whole_word"] = {
+            "ratio": ode_r.get("ratio"),
+            "src_hits": ode_r.get("checked_terms", [{}])[0].get("src_hits"),
+            "ok": (ode_r.get("ratio") == 1.0
+                   and ode_r.get("checked_terms", [{}])[0].get("src_hits") == 1),
+        }
+
+        # --- v1.3.10 回归：花括号多用户邮箱令牌（{a,b,c}@domain）必须被保护/核验 ---
+        braced_email = "{rtqichen, rubanova, jessebett, duvenaud}@cs.toronto.edu"
+        email_prep = protect_tokens(braced_email)
+        email_verify = V._protected_tokens(braced_email)
+        results["email_braced_protected"] = {
+            "prepare_tokens": email_prep,
+            "verify_tokens": email_verify,
+            "ok": (braced_email in email_prep and braced_email in email_verify),
         }
 
         # --- v1.3.9 回归：S4 数字按多重集守恒（重复数字丢失不得因 set 成员判断漏报） ---

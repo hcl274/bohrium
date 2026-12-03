@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.10 (2026-12-03)
+
+修复（mixup arXiv:1710.09412v2 Markdown 全文第 5 轮自测发现）：
+
+- **图表锚点 Fig./Figure 键不一致被判 not_found**：`_anchor_state` 与 `cmd_extract` 对图表引用键的归一化不一致——原文写全称 "Figure 1" 时 float_refs 记 `figure1`，而笔记锚点缩写 "Fig. 1" 算成 `fig1`，锚点被误判 not_found。新增 `_float_key` 把 Fig./Figure、Eq./Equation 统一归一（`figure→fig`、`equation→eq`），`cmd_extract` 与 `_anchor_state` 共用；"Fig. 1" 与 "Figure 1" 均判 verified_loose。
+- **小数点前空格致 C5 数值误报**：mixup 表格小数被转换器写成 "90 .7"/"75 .2"/"0 .2"，`_NUM_TOKEN_RE` 拆成两个 token，笔记正确写 "90.7"/"75.2" 反而报 `unverified_number`/`possible_digit_transposition`。新增 `_collapse_decimal_spaces`（仅折叠「数字+空格+`.`+数字」）用于数值扫描（doc_nums、每节 numbers 与笔记侧），C5 按数值相等命中，位数颠倒检测保留。
+- **会议横幅行被当论文标题 + 小写品牌词标题被拒**：mixup 首页元数据行 "Published as a conference paper at ICLR 2018" 被 `_extract_title` 误当标题（`_TITLE_BAD_RE` 只挡 "conference on"），而真实标题 "mixup : B EYOND EMPIRICAL RISK MINIMIZATION" 因首词小写被 `_title_basic_ok` 拒绝。`_TITLE_BAD_RE` 增补 `conference paper|published as a conference`；新增 `_lowercase_brand_title_ok` 放行「小写品牌词 + 冒号 + Title Case/全大写 ≥2 词」形态，普通小写句段仍拒。mixup 标题恢复为 "mixup : B EYOND EMPIRICAL RISK MINIMIZATION"。
+- 其他：`result.json.runtime.script_versions.notes` 同步 1.3.10；SKILL.md version 同步；selftest 新增 `float_key_canonical`/`fig_anchor_abbrev`/`decimal_space_numeric`/`c5_decimal_space`/`lowercase_brand_title` 五组回归（34 组全部通过）。
+
 ## 1.3.9 (2026-12-03)
 
 修复（Word2Vec arXiv:1301.3781v3 Markdown 全文第 4 轮自测发现）：

@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.8
+版本：1.1.9
 """
 
 from __future__ import annotations
@@ -1002,10 +1002,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.8",
+                                                "version": "1.1.9",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.8",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.9",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -1184,13 +1184,16 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
                     problems.append(f"unresolved_evidence={eid}")
                 elif not ev_quote_ok.get(eid):
                     problems.append(f"bad_quote={eid}")
-                # quote 充分性启发式：关键 token 覆盖不足 → 非致命 warning
-                if eid not in warned_support and _quote_support_missing(a, ev_quote_norm.get(eid, "")):
-                    warnings.append({
-                        "id": eid, "problem": "quote_may_not_support",
-                        "hint": "quote 未覆盖 subject/object 关键 token，请确认该片段能独立支撑断言",
-                    })
-                    warned_support.add(eid)
+                else:
+                    # quote 充分性启发式：仅对「已解析且逐字命中的证据」评估
+                    # 关键 token 覆盖不足 → 非致命 warning；悬空/坏 quote 不再
+                    # 产生误导性的 support 警告。
+                    if eid not in warned_support and _quote_support_missing(a, ev_quote_norm.get(eid, "")):
+                        warnings.append({
+                            "id": eid, "problem": "quote_may_not_support",
+                            "hint": "quote 未覆盖 subject/object 关键 token，请确认该片段能独立支撑断言",
+                        })
+                        warned_support.add(eid)
         loc = a.get("locator") or {}
         pg = loc.get("page")
         if isinstance(pg, int) and (pg < 1 or pg > max_page):
@@ -1602,6 +1605,28 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         and sorted({s["para"] for s in chunk_segs}) == [1]
         and all(s["section"] == "Methods" for s in chunk_segs)
     )
+    # 1.1.9 regression: quote_may_not_support must only fire for evidence whose
+    # quote actually matched the corpus. A dangling evidence id (or a quote that
+    # failed the verbatim check) is already a fail and must not additionally emit
+    # a misleading "support" warning; a matched-but-insufficient quote still warns.
+    warn_probe_assertions = [
+        {"id": "np-9001", "subject": "the graph network framework", "predicate": "uses",
+         "object": "a key capability", "evidence_ids": ["ev-9999"],
+         "locator": {"page": 1, "paragraph": 1}},
+        {"id": "np-9002", "subject": "the graph network framework", "predicate": "uses",
+         "object": "a key capability", "evidence_ids": ["ev-9002"],
+         "locator": {"page": 1, "paragraph": 1}},
+    ]
+    warn_probe_evidence = [
+        {"id": "ev-9002", "quote": "some text in the paper", "locator": {"page": 1, "paragraph": 1}},
+    ]
+    _wp_checks, wp_warnings, _wp_forms = _validate_objects(
+        warn_probe_assertions, warn_probe_evidence, full_text, vocab, max_page)
+    warn_probe_ok = (
+        all(w.get("id") != "ev-9999" for w in wp_warnings)
+        and any(w.get("id") == "ev-9002" and w.get("problem") == "quote_may_not_support"
+                for w in wp_warnings)
+    )
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "demo_20_assertions": {"ok": demo_ok, **demo_detail},
@@ -1619,6 +1644,9 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
                                  "plain_two_line_guard": plain_two_line_ok},
         "text_chunk_segment_ids": {"ok": chunk_seg_ok, "segments": len(chunk_segs),
                                     "unique_ids": len(set(chunk_ids))},
+        "quote_support_warning_guard": {"ok": warn_probe_ok,
+                                         "unresolved_no_warning": all(w.get("id") != "ev-9999" for w in wp_warnings),
+                                         "matched_still_warns": any(w.get("id") == "ev-9002" for w in wp_warnings)},
     }, ensure_ascii=False))
 
 
@@ -1707,12 +1735,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.8", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.9", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.8",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.9",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1872,7 +1900,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.8"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.9"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

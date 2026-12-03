@@ -2402,6 +2402,18 @@ def _selftest_fix_rules() -> dict:
     odd_text, odd_info = _fix_display_math("$$\nx\n")
     results.append({"case": "dollar_odd_pair_untouched", "pass": odd_info == [] and odd_text == "$$\nx\n",
                     "applied_rules": [], "lint_delta": []})
+    # 1.8.4 回归：注释掉的 \usepackage 不得被 dedup_usepackage / remove_inputenc 改动。
+    commented = ("\\usepackage{amsmath}\n%\\usepackage{amsmath}\n"
+                 "\\usepackage[utf8]{inputenc}\n%\\usepackage[utf8]{inputenc}\n"
+                 "\\begin{document}\nx\n\\end{document}\n")
+    c_text, c_info, c_reverted = _apply_safe_fixes(commented, "xelatex", {"loaded": []})
+    c_rules = [i.get("rule") for i in c_info]
+    results.append({"case": "commented_usepackage_untouched",
+                    "pass": ("%\\usepackage{amsmath}" in c_text
+                             and "%\\usepackage[utf8]{inputenc}" in c_text
+                             and c_reverted == [] and "dedup_usepackage" not in c_rules),
+                    "applied_rules": c_rules,
+                    "lint_delta": sorted(set(_lint_text(c_text)) - set(_lint_text(commented)))})
     return {"pass": all(r["pass"] for r in results), "cases": results}
 
 
@@ -4011,11 +4023,14 @@ def _fix_float_h(text: str):
 def _fix_dup_usepackage(text: str):
     r"""重复 \usepackage 去重：保留首次加载（含选项），删除后续同选项/无选项的重复。
 
-    后续出现携带不同选项时保守保留（可能是有意覆盖；option clash 由日志分类处理）。"""
+    后续出现携带不同选项时保守保留（可能是有意覆盖；option clash 由日志分类处理）。
+    只在注释/verbatim 之外匹配：`%\usepackage{...}` 是注释掉的加载，不算重复。"""
+    masked = _mask_noncontent(text)
     lines = text.splitlines(keepends=True)
+    masked_lines = masked.splitlines(keepends=True)
     seen, applied = {}, []
-    for i, ln in enumerate(lines):
-        m = re.search(r"\\usepackage(?:\[([^\]]*)\])?\{([^{}]+)\}", ln)
+    for i, (ln, mln) in enumerate(zip(lines, masked_lines)):
+        m = re.search(r"\\usepackage(?:\[([^\]]*)\])?\{([^{}]+)\}", mln)
         if not m:
             continue
         opts = (m.group(1) or "").strip()
@@ -4070,12 +4085,16 @@ def _fix_inputenc_xelatex(text: str, engine: str, project: dict):
     if engine not in ("xelatex", "lualatex") and not unicode_markers:
         return text, []
     # 只删单独加载 inputenc 的行；与其它宏包合写在一行时保守保留（避免误删同行宏包）。
+    # 在注释/verbatim 掩码上匹配，避免把 `%\usepackage[utf8]{inputenc}` 这种注释掉的行误删。
     pat = re.compile(r"[ \t]*\\usepackage(?:\[[^\]]*\])?\{[ \t]*inputenc[ \t]*\}[ \t]*\r?\n?")
-    hits = pat.findall(text)
+    hits = list(pat.finditer(_mask_noncontent(text)))
     if not hits:
         return text, []
-    return pat.sub("", text), [{"action": "remove_inputenc",
-                                "detail": f"unicode 引擎下移除 {len(hits)} 处 inputenc 加载"}]
+    out = text
+    for m in reversed(hits):
+        out = out[:m.start()] + out[m.end():]
+    return out, [{"action": "remove_inputenc",
+                  "detail": f"unicode 引擎下移除 {len(hits)} 处 inputenc 加载"}]
 
 
 def _fix_display_math(text: str):

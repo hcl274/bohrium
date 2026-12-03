@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.4.3"
+__version__ = "1.4.4"
 
 import _common as C
 from citation_style import resolve_author_year
@@ -456,14 +456,19 @@ def _quote_locations(entries, quote):
     return hits
 
 
-_QUOTE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*|[\u4e00-\u9fff]")
+# 引句 token：允许内部撇号（doesn't/can't）与小数点（e.g./95.6），使否定缩略形式
+# 保持为单个 token，避免 "doesn't" 被拆成 ["doesn","t"] 后丢失否定极性。
+_QUOTE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:[.'][A-Za-z0-9]+)*|[\u4e00-\u9fff]")
 _NUMBER_TOKEN = re.compile(r"\d+(?:\.\d+)*")
 # 正文引用标记 [N]/[N,M]/[N-M] 不是引句内容；进入 token 级模糊匹配前统一剔除，
 # 避免窗口里出现 [48] 这类引用编号被误当「数字篡改」。
 _CITE_MARK = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 _NEG_TOKENS = {
-    "not", "no", "never", "without", "cannot", "can't", "cant", "none", "nothing",
+    "not", "no", "never", "without", "cannot", "cant", "none", "nothing",
     "absent", "lack", "lacks", "lacking", "fail", "fails", "failed", "non",
+    "can't", "don't", "doesn't", "didn't", "isn't", "aren't", "wasn't", "weren't",
+    "hasn't", "haven't", "hadn't", "couldn't", "shouldn't", "wouldn't", "won't",
+    "mustn't", "needn't", "shan't", "ain't",
     "不", "无", "非", "未", "没", "没有", "无法", "不能", "从未", "缺乏", "缺少", "并未",
 }
 
@@ -1375,6 +1380,24 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                                           "quote": "The method does require labels for training."}]},
                              "", polarity_docs)
     polarity_tamper_ok = any("claim_1_quote_polarity_flip" in x for x in q_polarity["issues"])
+    # 否定缩略形式（doesn't）不得因分词丢失撇号而被误判极性翻转：诚实缩略转述须
+    # found_in_cited_source；把 does not 写成 doesn't 仍为否定，不误拒。
+    contract_docs = {
+        "1": [{"file": "evidence/a.txt", "access": "text",
+               "text": "The method does not require labels for training."}],
+    }
+    q_contract = _run_checks(srcs, {"text": good_text},
+                             {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                          "quote": "The method doesn't require labels for training."}]},
+                             "", contract_docs)
+    contract_accept_ok = (q_contract["evidence_checks"][0]["quote_status"] == "found_in_cited_source"
+                          and not any("polarity" in x for x in q_contract["issues"]))
+    q_contract_flip = _run_checks(srcs, {"text": good_text},
+                                  {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                               "quote": "The method doesn't require labels for training."}]},
+                                  "", {"1": [{"file": "evidence/a.txt", "access": "text",
+                                              "text": "The method does require labels for training."}]})
+    contract_flip_ok = any("claim_1_quote_polarity_flip" in x for x in q_contract_flip["issues"])
     # 非逐字但数字一致、极性一致 → 模糊命中（≥0.85 强命中），不误报篡改
     fuzzy_docs = {
         "1": [{"file": "evidence/a.txt", "access": "text",
@@ -1674,6 +1697,8 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                                  "english_vague_flagged": vague_en_ok},
         "quote_tamper_fixture": {"number_mismatch_flagged": number_tamper_ok,
                                  "polarity_flip_flagged": polarity_tamper_ok,
+                                 "contraction_negation_accepted": contract_accept_ok,
+                                 "contraction_negation_flip_flagged": contract_flip_ok,
                                  "fuzzy_consistent_accepted": fuzzy_accept_ok,
                                  "extra_number_in_source_accepted": extra_num_ok},
         "access_fixture": {"direct_on_second_hand_flagged": direct_bad_ok,
@@ -1711,8 +1736,9 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                               and file_hit_ok and file_miss_ok and file_absent_ok
                               and gap_vote_ok and gap_lex_ok and gap_matrix_ok
                               and overclaim_ok and placeholder_ok and vague_en_ok
-                              and number_tamper_ok and polarity_tamper_ok and fuzzy_accept_ok
-                              and extra_num_ok
+                              and number_tamper_ok and polarity_tamper_ok
+                              and contract_accept_ok and contract_flip_ok
+                              and fuzzy_accept_ok and extra_num_ok
                               and direct_bad_ok and direct_ok_pass and verb_mismatch_ok
                               and bridge_flagged and bridge_kept
                               and gap_stop_neg_ok and gap_stop_pos_ok

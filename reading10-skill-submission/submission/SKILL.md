@@ -1,7 +1,7 @@
 ---
 name: paper-to-structured-notes
 description: 把科研文献（PDF/TXT/MD/DOCX/TEX/HTML 或 case.json 内嵌正文）整理成与论文自身章节对齐、字段齐备、可回链复核、可继续复用的结构化笔记（论文卡片六字段 + 分节笔记 + 知识点清单 + 逐字证据锚点）。提供段落级锚点 P页-S节-Para段、图表锚点 Fig./Table/Eq、双栏阅读顺序纠正、数值保真与出处归属机械预警、output_contract 合规门禁。当任务涉及文献总结、结构化笔记、论文卡片、章节摘要、知识点提取、来源回链时使用。触发词：总结、笔记、结构化笔记、论文卡片、章节摘要、知识点、summarize、notes。
-version: 1.3.9
+version: 1.3.10
 license: MIT
 ---
 

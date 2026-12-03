@@ -53,7 +53,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.5.3"
+_VERSION = "1.5.4"
 
 # ---------------------------------------------------------------------------
 # Bibliography parsing
@@ -2001,7 +2001,8 @@ def _title_similarity(a: str, b: str) -> float:
 #                    Units），或数值完全对齐
 #   2. partial       锚句内容词重叠 1-2 个（弱信号），或作者姓氏+年份辅判据命中
 #   3. background    锚句零重叠，但整段上下文内容词重叠 ≥2（引文支撑背景而非该句）
-#   4. contradicts   否定词与条目题名/关键词内容词同句同从句（±40 字符）——论断方向
+#   4. contradicts   否定词之后短窗口（≤24 字符，约 3 词）内出现条目题名/关键词
+#                     内容词——论断方向与文献内容冲突（1.5.4 起方向化，防误判）
 #                    与文献内容冲突，硬失败（claim_entry_mismatch=True）
 #   5. unverified    无任何离线证据（无重叠、无作者年份、无上下文信号）→ 待人工复核，
 #                    只进 pending_human，不判失败、不冒充已核验
@@ -2147,7 +2148,14 @@ def _acronym_match(sentence: str, title: str) -> bool:
 
 
 def _negation_contradiction(sentence: str, meta_tokens: set) -> bool:
-    """contradicts 信号：否定词与条目题名/关键词的内容词出现在同一从句且相距 ≤40 字符。"""
+    """contradicts 信号：否定词**之后**短窗口内出现条目题名/关键词的内容词。
+
+    1.5.4 修复：原实现按「同从句且 |内容词位置 - 否定词位置| ≤ 40」双向匹配，
+    把「Nesterov momentum ... without dampening」（否定修饰 dampening、内容词
+    momentum 在否定词之前）与「(without data augmentation) ... 引
+    FractalNet: ... without residuals」误判为 contradicts（真实 DenseNet 论文
+    第五轮自测：2 处硬失败）。否定语义修饰其后成分，故改为：内容词必须出现在
+    否定词之后、且相距 ≤24 字符（约 3 词），才判为否定该内容的冲突信号。"""
     norm = C.normalize_quote(sentence or "").lower()
     if not _NEGATION_WORD_RE.search(norm):
         return False
@@ -2160,7 +2168,7 @@ def _negation_contradiction(sentence: str, meta_tokens: set) -> bool:
                 continue
             for mt in re.finditer(r"\b" + re.escape(etok) + r"\b", clause):
                 for ng in negs:
-                    if abs(mt.start() - ng.start()) <= 40:
+                    if mt.start() > ng.start() and mt.start() - ng.end() <= 24:
                         return True
     return False
 

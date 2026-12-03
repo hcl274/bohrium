@@ -1,6 +1,14 @@
 # CHANGELOG
 
-## 2.6.3（当前）
+## 2.6.4（当前）
+
+针对 Label Smoothing 论文（Müller, Kornblith & Hinton, NeurIPS 2019, arXiv:1906.02629v3）第 5 轮新论文自测（skill-tests3/writing09/input-r5：config.yaml〔α=0.1/温度 T=1.9/1.4/1.13/lr=0.1/batch=128/iterations=64000/epochs=100/CIFAR-10/ImageNet 等〕+ notes.md〔第 3/4 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build→finalize）发现并保守修复：
+
+- **β（beta）散文参数缺失**：`_PROSE_PARAM_NAMES` 认 α/γ/π/σ 但不认 β，正文「β = 1」会按数值 1 误映射到梯度裁剪 `grad_clip_norm=1.0` 或 GPU 数等无关事实，fact_map/参数表溯源失真（无 N01 报错，但来源错误）。补 `beta/β` 规范键，与 α/γ/π/σ 同级。
+
+验证（label-smoothing-methods-r5-001）：51 事实/0 冲突/0 缺口；W01/humanize 引文行豁免（`>` 行 approximately/several/in order to/robust and reliable 不动，自写句 In order to → To 自动去除）、N01 标识符豁免（CIFAR-10/CIFAR-100/ImageNet/α/β/Temperature/arXiv:1906.02629v3/DOI 10.48550/arXiv.1906.02629/2020-06-10）均通过；quote 逐字 51/51 命中；coverage.files_read=config.yaml/notes.md/train.log；selftest 全过（新增 prose_beta_distillation/beta_semantic_not_grad_clip 2 例，88→90）。
+
+## 2.6.3
 
 针对 Focal Loss / RetinaNet 论文（Lin et al., ICCV 2017, arXiv:1708.02002）全新自测（skill-tests3/writing09/input-r4：config.yaml〔α=0.25/γ=2/lr=0.01/90k 迭代/COCO 等〕+ notes.md〔第 4/5 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build 两轮→finalize）发现并保守修复：
 

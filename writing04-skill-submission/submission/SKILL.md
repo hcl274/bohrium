@@ -1,7 +1,7 @@
 ---
 name: citation-management
 description: 从稿件与文献库（BibTeX/RIS/JSON）出发，完成引用提取（数值 [N]、LaTeX \cite{key}、著者—出版年、脚注，并排除方程号等非引用数字）、确定性去重、事务式编号同步（base_sha256 + 预期文本核验 + 一次性 old→new 映射 + before/after 审计快照，失败非零退出不写主稿）、论断级引用重定位（把段末整段引用落到具体论断句并产出 citation_placement 映射）、论断支持五档核验（direct/partial/background/contradicts/unverified + evidence_depth，按主体—条件—方法—方向/数值—适用范围拆句核对）、DOI 三态核验（解析成功但题名不符=mismatch、解析失败=uncertainty，保留原始 DOI 并记录字段级修正）、计划式编辑锚点（零宽插入 + anchor 定位防草稿漂移）、格式转换（GB/T 7714 / 著者-出版年制 / APA）与正文—文献一致性核验，交付可继续编辑的稿件与同步文献表（manuscript.md / bibliography.csv / bibliography.bib / bibliography.ris / ledger.csv / dedup_report.md / citation_placement.json）。当任务涉及参考文献、引用管理、编号更新、文献去重、格式转换、引用核验时使用。触发词：参考文献、引用、citation、reference、bibliography、去重、编号、重定位、核验、GB/T 7714、APA。不适用：纯写作/润色；联网核验仅在 WEEKLY_ALLOW_NETWORK=1 时按需启用（本 Skill 默认离线，不承诺联网核验）。
-version: 1.5.3
+version: 1.5.4
 license: MIT
 ---
 
@@ -14,7 +14,7 @@ license: MIT
 - **挂得对**：引用插到真正需要来源支撑的论断句；`cite.py place` 用确定性规则把「段末整段引用」重定位到具体论断句，并逐条产出「引用标记 → 条目 → 论断句 quote + 原文位置」的 `citation_placement` 映射（不确定标 `needs_review`，不硬搬）。
 - **编得顺**：插入/删除/调序后，正文编号与文末列表同步、连续、样式一致（数值制 `[N]` 按首次出现重排，连续编号压缩为区间 `[1-3,5]`；LaTeX `\cite{key}` 按首次出现同步文末列表并校验 key 存在；去重合并后按合并后条目位置编号）。**renumber 为事务式更新（1.5.0）**：重编号前对稿件算 `base_sha256`，逐条 old→new 映射经**预期文本核验**后**一次性应用**（禁连续全局替换防编号碰撞），应用后核验每个新标记落在预期偏移处，生成 before/after 审计快照 `work/citation_audit.json`（+历史 `citation_audit.jsonl`）；任一步失败**非零退出且不写主稿**。**未被正文引用的条目不删除**：保留并移至文末列表末尾（在被引条目之后），在 `verification.uncited_entries`/`uncited_entry_keys`、`coverage.uncited`、warnings、`ledger.csv`（note 标注）与 `pending_human` 中如实报告，**不计为硬失败**（未引用条目不是稿件缺陷，删除反而丢信息，由人工决定补引或删除）。
 - **收得净**：同一文献的中英文题名/预印本与正式版/不同数据库导出合并成一条并给依据；DOI 相同/题名归一相同为强判据自动合并，作者+年份+题名前缀（中文题名按前 8 字符）仅候选，不自动合并；已被强判据合并的条目对不再重复列为候选（1.4.3）。
-- **对得上**：每条引用可回文献库条目，DOI 格式校验，缺失字段标 `unknown`，不编造；`cite.py verify` 用**论断支持五档**（1.5.0：direct/partial/background/contradicts/unverified + evidence_depth metadata/abstract/fulltext，离线仅前两者）核验每条引用：按「主体—条件—方法—方向/数值—适用范围」拆句，内容词重叠（带轻量前缀容错、排除 task/model 等通用词）+ 首字母缩写对齐（GELU↔Gaussian Error Linear Units）+ 数值对齐 + 否定词冲突检测分级判定；`contradicts`（否定词与条目内容词同句同从句）判 `claim_entry_mismatch` 硬失败并退出码 1，`unverified`（无任何离线证据）只进 `pending_human` 待人工复核、不判失败，元数据-only 条目跳过不判；`WEEKLY_ALLOW_NETWORK=1` 时追加 CrossRef DOI **三态核验**（verified/mismatch/uncertainty，单条 8 秒超时，保留原始 DOI 字符串与字段级修正记录，任何失败降级离线并记入 `degradations`）。离线判据只能检出疑似问题、不能证明匹配，逐句判定以人工复核为准——无法核验的引用在产物中标 `[CITATION NEEDED]`。
+- **对得上**：每条引用可回文献库条目，DOI 格式校验，缺失字段标 `unknown`，不编造；`cite.py verify` 用**论断支持五档**（1.5.0：direct/partial/background/contradicts/unverified + evidence_depth metadata/abstract/fulltext，离线仅前两者）核验每条引用：按「主体—条件—方法—方向/数值—适用范围」拆句，内容词重叠（带轻量前缀容错、排除 task/model 等通用词）+ 首字母缩写对齐（GELU↔Gaussian Error Linear Units）+ 数值对齐 + 否定词冲突检测分级判定；`contradicts`（否定词之后短窗口内出现条目内容词，1.5.4 起方向化）判 `claim_entry_mismatch` 硬失败并退出码 1，`unverified`（无任何离线证据）只进 `pending_human` 待人工复核、不判失败，元数据-only 条目跳过不判；`WEEKLY_ALLOW_NETWORK=1` 时追加 CrossRef DOI **三态核验**（verified/mismatch/uncertainty，单条 8 秒超时，保留原始 DOI 字符串与字段级修正记录，任何失败降级离线并记入 `degradations`）。离线判据只能检出疑似问题、不能证明匹配，逐句判定以人工复核为准——无法核验的引用在产物中标 `[CITATION NEEDED]`。
 
 ## 每条引用的核验流程（自 1.4.0，1.5.0 起五档判定）
 
@@ -54,7 +54,7 @@ license: MIT
 5. **著者—出版年一致性**：正文 (作者, 年) 的姓氏+年份须能落回文献库条目（否则 `author_year_unmatched=[...]` warning）；脚注计数写入 `verification.footnote_markers`。
 6. **条目内部一致性（warning）**：年份非 4 位数字记 `year_format_anomaly`；缺作者记 `missing_authors`。
 7. **论断级引用核验**：读 `citation_placement.json`，`relocated` 计入 checks、`needs_review` 计入 warnings；重定位后仍无引用的论断句记 `uncited_claim_sentences` warning。
-8. **论断支持五档（verify，1.5.0）**：按「主体—条件—方法—方向/数值—适用范围」拆句核对 → direct（内容词重叠 ≥3，或 2 重叠+方法词命中，或缩写/数值对齐）/ partial（1-2 重叠，或作者姓氏+年份辅判据）/ background（锚句零重叠、整段上下文重叠 ≥2）/ contradicts（否定词与条目内容词同句同从句 → 判 `claim_entry_mismatch`、进 `pending_human`、**退出码 1**）/ unverified（无任何离线证据 → 进 `pending_human` 待人工复核，不判失败）；元数据-only 条目（无题名/摘要/关键词）→ skipped 不判；每条记录 `evidence_depth`（metadata/abstract/fulltext，离线仅前两者）。网络核验失败记 `degradations`，绝不冒充已核验。
+8. **论断支持五档（verify，1.5.0）**：按「主体—条件—方法—方向/数值—适用范围」拆句核对 → direct（内容词重叠 ≥3，或 2 重叠+方法词命中，或缩写/数值对齐）/ partial（1-2 重叠，或作者姓氏+年份辅判据）/ background（锚句零重叠、整段上下文重叠 ≥2）/ contradicts（否定词之后短窗口内出现条目内容词 → 判 `claim_entry_mismatch`、进 `pending_human`、**退出码 1**）/ unverified（无任何离线证据 → 进 `pending_human` 待人工复核，不判失败）；元数据-only 条目（无题名/摘要/关键词）→ skipped 不判；每条记录 `evidence_depth`（metadata/abstract/fulltext，离线仅前两者）。网络核验失败记 `degradations`，绝不冒充已核验。
 9. **必填字段自洽（finalize）**：`case_id`（不得 `unknown`）、`summary`、`artifacts`（含 `bibliography.csv`，有稿件时含 `manuscript.md`）、`primary_result.document`、`primary_result.bibliography`、`coverage`、`verification`、`sources` 任一缺失 → 写入 `missing_information[{field,reason}]` 并把 `status` 降 `partial`/`failed`。
 10. **未引用条目（1.4.2）**：`check` 把从未被正文引用的条目记 `uncited_entries=[keys]` warning 并写入 `verification.uncited_entries`/`uncited_entry_keys`；`renumber` 已把它们移至文末列表末尾（`ledger.csv` note 标注），`finalize` 在 summary 与 `pending_human` 中报告。**不删除、不计硬失败**——未引用条目不是稿件缺陷，由人工决定补引或删除。
 11. **output_contract 真实回填（1.4.2）**：`manuscript`→实际 manuscript.md 路径（不存在则 null+missing）、`bibliography_count`→合并后条目数、`citation_analysis`→引用分析计数对象（引用标记/被引条目/未引用/合并/重定位/fail/warn/mismatch（contradicts）/unverified/skipped/五档计数/DOI 三态计数 + ledger.csv 路径）；计算值优先于合同默认字符串。
@@ -70,7 +70,7 @@ license: MIT
 | 重复条目未合并 | check 报 `duplicate_entries` → `dedup` 强判据合并并记 `basis+evidence`；作者+年份+题名前缀相同只进 `pending_human` |
 | 段末整段引用 `[1,2,3]` 该落到论断句 | `place` 按同句优先/关键词最近邻/位置兜底重定位并再重排；无目标/多句一引/引用多于论断句标 `needs_review` 保持原位 |
 | 正文著者—出版年引用无对应条目 | check 报 `author_year_unmatched` warning，逐条人工核对 |
-| 正文引用与所引文献疑似不匹配 | verify 五档：direct/partial/background 判有支撑；contradicts（否定词与条目内容词同句同从句）判 `claim_entry_mismatch` 退出码 1、进 `pending_human`；unverified（离线证据不足）进 `pending_human` 待人工复核；元数据-only 条目 skipped 不判；离线判据不证明匹配，标 `[CITATION NEEDED]` |
+| 正文引用与所引文献疑似不匹配 | verify 五档：direct/partial/background 判有支撑；contradicts（否定词之后短窗口内出现条目内容词）判 `claim_entry_mismatch` 退出码 1、进 `pending_human`；unverified（离线证据不足）进 `pending_human` 待人工复核；元数据-only 条目 skipped 不判；离线判据不证明匹配，标 `[CITATION NEEDED]` |
 | renumber 事务护栏失败（预期文本不符/编号碰撞/并发改写） | `renumber` 退出码 1、不写主稿，`work/citation_audit.json` 记 `aborted` + 错误原因；修复输入后重跑 |
 | 文献库有条目但正文从未引用 | 不删除：移至文末列表末尾（ledger note 标注），check 报 `uncited_entries` warning、finalize 进 `pending_human`，**不计硬失败**；由人工决定补引或删除 |
 | 字段缺失（DOI/卷期页/年份） | 标 `unknown`，不靠“常见值”补齐，绝不编造 DOI；DOI 非法只 warning；DOI 三态核验里解析失败记 `uncertainty`（保留原始 DOI 字符串） |

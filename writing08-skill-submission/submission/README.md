@@ -1,4 +1,4 @@
-# intro-related-work-writing（v1.4.3）
+# intro-related-work-writing（v1.4.4）
 
 基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），引用落在具体论断，交付可复核的来源清单与论断—来源映射。
 

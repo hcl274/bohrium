@@ -829,6 +829,28 @@ def mark_chrome(blocks: list, page_dims: dict, margin_ratio: float = 0.08,
         if re.fullmatch(r"[0-9]{1,4}", t) and t == str(b["page"]):
             kinds[idx] = "page_number"
 
+    # A centred bottom page number can sit well above the 8% band when the PDF
+    # has an unusually tall bottom margin (WGAN: y0=689 of a 792pt page, ~12.5%
+    # from the bottom).  Requiring the text to equal the physical page number
+    # and the block to be horizontally centred keeps this from eating centred
+    # equation numbers or numeric list fragments.
+    for idx, b in enumerate(blocks):
+        if idx in kinds:
+            continue
+        w, h = page_dims.get(b["page"], (0, 0))
+        if h <= 0 or w <= 0:
+            continue
+        cy = (b["y0"] + b["y1"]) / 2.0
+        if cy < h * 0.80:
+            continue
+        t = b["text"].strip()
+        if not re.fullmatch(r"[0-9]{1,4}", t) or t != str(b["page"]):
+            continue
+        cx = (b["x0"] + b["x1"]) / 2.0
+        if abs(cx - w / 2.0) > 0.15 * w:
+            continue
+        kinds[idx] = "page_number"
+
     # footnotes: lower band, short, footnote marker.  Blocks already classified
     # as headings/references/captions/formulas cannot be footnotes.
     for idx, b in enumerate(blocks):
@@ -1108,7 +1130,7 @@ _HEADING_RE = re.compile(
 # title words and a larger-than-body font, so TOC listings and sentences
 # like "A New York Times article" never qualify.
 _APPENDIX_HEADING_RE = re.compile(
-    r"^[A-H]\s+[A-Z][A-Za-z]*(?:\s+[A-Za-z0-9][A-Za-z0-9'’\-]*){0,11}$"
+    r"^[A-H]\s+[A-Z][A-Za-z]*(?:[-'’][A-Za-z]+)*(?:\s+[A-Za-z0-9][A-Za-z0-9'’\-]*){0,11}$"
 )
 
 # Caption numbers may be dotted ("Table 6.2") or appendix-lettered
@@ -1169,6 +1191,11 @@ def _collapse_appendix(text: str) -> str:
 
 def _is_heading_text(text: str) -> bool:
     if not _HEADING_RE.match(text):
+        return False
+    # A wrapped prose line that opens with the tail of a value ("... → 0.
+    # Finally, we conclude") is never a section heading; section 0 does not
+    # exist.  "0.97 accuracy" is already excluded by _HEADING_RE.
+    if re.match(r"^0[\.\)]\s", text):
         return False
     # Display-equation fragments that happen to start with a number
     # ("1 X −k log p(w |w , ..., w )") are not section headings: a math call,
@@ -1309,7 +1336,7 @@ def _is_caption_text(text: str) -> bool:
     rest_norm = re.sub(r"^[.,;:)\s]+", "", rest)
     rest_norm = re.sub(r"^\((?:middle|left|right|top|bottom|centre|center)\)\s*",
                        "", rest_norm, flags=re.I)
-    return not re.match(r"(?:is|are|was|were|and|shows?|reports?|introduces?|"
+    return not re.match(r"(?:is|are|was|were|and|shows?|plots?|reports?|introduces?|"
                         r"summarizes?|remains?|contains?|lists?|presents?|"
                         r"describes?|compares?|illustrates?|"
                         r"First|Second|Third|Finally|Moreover|Furthermore|However|"
@@ -1525,7 +1552,10 @@ def _lettered_appendix_heading(b: dict, blocks: list, toc_numbers: dict,
     single_word_title = (len(words) == 1 and bool(words)
                          and (re.search(r"[a-z][A-Z]", words[0])
                               or (words[0].isupper() and len(words[0]) >= 2)))
-    if len(cap_words) < 2 and not single_word_title:
+    # A single capitalised first title word ("Assumption definitions",
+    # "Proofs of things") is enough when the font is clearly display-size; the
+    # font/TOC guards below keep ordinary prose ("A recent study") out.
+    if not cap_words and not single_word_title:
         return False
     for other in toc_numbers.get(b["page"], []):
         if (abs((other["y0"] + other["y1"]) - (b["y0"] + b["y1"])) <= 8
@@ -1572,6 +1602,42 @@ def classify_blocks(blocks: list) -> list:
                 break
     if dropped_ids:
         blocks = [b for b in blocks if b["id"] not in dropped_ids]
+    # Stitch a lone section-number/appendix-letter prefix back to its title when
+    # pdftotext split "2 Different Distances" / "A Why Wasserstein ..." across a
+    # display-type gap on the same visual baseline.  Without this the pair never
+    # reads as a numbered/lettered heading, so numbered sections go missing and a
+    # lettered appendix heading cannot close the reference section (WGAN: 98 refs
+    # with the whole appendix swallowed; sections 2/3/4 absent).
+    dropped_prefix_ids = set()
+    for b in blocks:
+        if b["id"] in dropped_prefix_ids or b.get("chrome"):
+            continue
+        t = b["text"].strip()
+        if not re.fullmatch(r"\d{1,2}\.?|[A-H]", t):
+            continue
+        for other in blocks:
+            if (other is b or other["id"] in dropped_prefix_ids
+                    or other["page"] != b["page"] or other.get("chrome")):
+                continue
+            ot = other["text"].strip()
+            if not ot or not ot[0].isupper():
+                continue
+            dy = abs((other["y0"] + other["y1"]) - (b["y0"] + b["y1"])) / 2.0
+            gap = other["x0"] - b["x1"]
+            if dy > 4 or gap < -3 or gap > 60:
+                continue
+            combined = (t + " " + ot).strip()
+            if not (_is_heading_text(combined) or _APPENDIX_HEADING_RE.match(combined)):
+                continue
+            b["text"] = combined
+            b["x0"] = min(b["x0"], other["x0"])
+            b["y0"] = min(b["y0"], other["y0"])
+            b["x1"] = max(b["x1"], other["x1"])
+            b["y1"] = max(b["y1"], other["y1"])
+            dropped_prefix_ids.add(other["id"])
+            break
+    if dropped_prefix_ids:
+        blocks = [b for b in blocks if b["id"] not in dropped_prefix_ids]
     # Right-aligned bare numbers that sit on the same visual line as a
     # letter+title line mark a TOC listing (see _lettered_appendix_heading).
     toc_numbers = {}
@@ -1594,7 +1660,12 @@ def classify_blocks(blocks: list) -> list:
         for b in blocks:
             if b is number_block or b.get("chrome") or b["page"] != number_block["page"]:
                 continue
-            if b.get("formula_group_parent") or not _FORMULA_HINT_RE.search(b["text"]) or b["x1"] > number_block["x0"]:
+            # A maximisation with no '=' ("max Ex~Pr[...] − Ez~p(z)[...]",
+            # WGAN eq. 3) still has minus/tilde glyphs; the equation number is
+            # the strong proof, geometry keeps out full-width prose lines.
+            mathy = (_FORMULA_HINT_RE.search(b["text"])
+                     or re.search(r"[−∼~×÷≤≥]", b["text"]))
+            if b.get("formula_group_parent") or not mathy or b["x1"] > number_block["x0"]:
                 continue
             dy = abs((b["y0"] + b["y1"]) - (number_block["y0"] + number_block["y1"])) / 2
             if dy <= 10:
@@ -3211,7 +3282,10 @@ def _extract_formulas(blocks: list) -> list:
     out = []
     for i, b in enumerate(formulas, start=1):
         num = b.get("equation_number")
-        m = re.search(r"[\(\[](\d+[a-z]?)[\)\]]\s*$", b["text"])
+        # A trailing "(N)" is an equation number only when it stands alone;
+        # "log(3)" at the end of a broken math fragment is a function call and
+        # must not become equation number 3 (WGAN appendix).
+        m = re.search(r"(?<![A-Za-z0-9])[\(\[](\d+[a-z]?)[\)\]]\s*$", b["text"])
         if m:
             num = m.group(1)
         raw_blocks = [b]
@@ -3676,6 +3750,18 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
                     and (b["x1"] - b["x0"]) > 0):
                 start = b
                 break
+        # A paper whose body opens with a numbered section right after the title
+        # band ("1 Introduction", WGAN) has no abstract in this PDF variant.  The
+        # section number is a bare "1" text block here, and the title block is a
+        # heading; neither may be treated as the abstract's first paragraph.
+        if start is not None and re.fullmatch(r"\d{1,2}\.?|[A-H]", start["text"].strip()):
+            start = None
+        if start is not None:
+            for b in page1:
+                if (b.get("type") == "heading"
+                        and meta_bottom - 2 <= b["y0"] < start["y0"]):
+                    start = None
+                    break
         if start is not None:
             edge = start["x0"]
             for b in page1:

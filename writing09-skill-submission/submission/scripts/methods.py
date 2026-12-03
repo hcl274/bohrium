@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.6.3)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.6.4)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
 自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
@@ -1284,6 +1284,10 @@ _PROSE_PARAM_NAMES = {
     "gamma": "gamma", "γ": "gamma",
     "prior": "prior", "π": "prior",
     "sigma": "sigma", "σ": "sigma",
+    # Label Smoothing / 知识蒸馏超参：β 是蒸馏损失里的 teacher 权重（β=1 时
+    # 目标仅取教师输出），与 γ 同级；否则正文「β = 1」会按数值 1 误映射到
+    # 梯度裁剪/GPU 数等无关事实，fact_map 溯源失真。
+    "beta": "beta", "β": "beta",
 }
 
 # 只允许「数值在前、名称在后」的计数型写法（如「训练 5 个 epoch」「5 epochs」）。
@@ -3362,7 +3366,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.6.3"},
+        "script_versions": {"methods.py": "2.6.4"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -3686,6 +3690,22 @@ def cmd_selftest(wk_dir, result):
             quote="optimizer: SGD", path="optimization.optimizer")
     F20.add("notes.md", 1, "parameter", "optimizer", "Adam",
             quote="optimizer: Adam", path="optimizer")
+    # v2.6.4 回归：Label Smoothing / 知识蒸馏的 β（beta）散文参数。此前 β 未
+    # 入 _PROSE_PARAM_NAMES，正文「β = 1」按数值 1 误映射到 grad_clip_norm 等
+    # 无关事实，fact_map 溯源失真；补 beta/β 后按语义映射到 beta 事实。
+    F21 = Facts()
+    extract_doc("notes.md", "for all distillation experiments, we consider only the case where β = 1.\n", F21)
+    fd21 = {f["key"]: f for f in F21.to_dict()}
+    beta_facts = [
+        {"id": "F1", "kind": "config", "key": "grad_clip_norm", "value": 1.0,
+         "file": "c.yaml", "line": 1, "scope": "train"},
+        {"id": "F2", "kind": "config", "key": "beta", "value": 1,
+         "file": "c.yaml", "line": 2, "scope": "general"},
+        {"id": "F3", "kind": "hardware", "key": "gpus", "value": 1,
+         "file": "l.log", "line": 1, "scope": "train"},
+    ]
+    _b_issues, _b_fm, _b_st = analyze_draft("Distillation used β = 1.", beta_facts, [], [], check_sections=False)
+    beta_mapped = next((e for e in _b_fm if e.get("type") == "number"), {})
     new_checks = [
         ("unit_storage_gb_mb", fd9.get("storage", {}).get("value") == "350GB→35MB"),
         ("unit_gpu_memory_tb_gb", fd9.get("gpu_memory", {}).get("value") == "1.2TB→350GB"),
@@ -3712,6 +3732,8 @@ def cmd_selftest(wk_dir, result):
          and fd18.get("prior", {}).get("value") == ".01"),
         ("identifier_spelling_not_conflict", not find_conflicts(F19.to_dict())),
         ("distinct_optimizer_conflict_kept", len(find_conflicts(F20.to_dict())) == 1),
+        ("prose_beta_distillation", fd21.get("beta", {}).get("value") == "1"),
+        ("beta_semantic_not_grad_clip", beta_mapped.get("fact") == "F2"),
     ]
     new_caught = [n for n, ok in new_checks if ok]
     new_missed = [n for n, ok in new_checks if not ok]

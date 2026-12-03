@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 1.3.10
+
+- S7 术语一致率的「术语出现」判定改为整词匹配（verify.py，`_term_occurrence_re`）：此前用裸子串 `term in text`，短缩写会被无关英文词的内部子串命中——Neural ODE 自测中锁定术语 `ODE` 命中 `models`/`decoders`，导致这些不含 ODE 概念的段落被要求出现「常微分方程（ODE）」而误报术语不一致（一致率被压到 0.941）。现在按词边界整词匹配、末词允许复数 `s/es`：`ODE` 只命中 `ODE`/`ODEs`/`ODE-Net`，不再命中 `models`/`decoders`；多词术语仍支持复数（`neural network`→`neural networks`）。新增 selftest 夹具 `glossary_acronym_whole_word`。
+- 邮箱保护令牌支持花括号多用户邮箱（prepare.py + verify.py）：`{rtqichen, rubanova, jessebett, duvenaud}@cs.toronto.edu` 这类 arXiv 常见写法此前不被 `_EMAIL_RE` 识别，`segments[].protected` 为空、S6b 也不会核验，邮箱被改动/丢失都不会报 `protected_token_missing`。现在 `_EMAIL_RE` 增加 `\{[^{}@\s][^{}@]*\}@…` 分支，prepare 落 `protected`、verify S6b 强制逐字核验。新增 selftest 夹具 `email_braced_protected`。
+- 版本 1.3.9 → 1.3.10（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.9
 
 - S4 数字核验改为**多重集**守恒（_common.py，`missing_number_tokens`）：此前用 `set` 成员判断，原文同一数字出现两次（如 ELMo 引言 "Peters et al., 2017; McCann et al., 2017" 的两个 2017）而译文只保留一次时不会判缺失；现在精确匹配与量级缩放匹配都会把命中的译文候选标记为已消费，重复数字必须逐一找到未消费的候选，否则计 `numbers_missing`。新增 selftest 夹具 `numbers_multiset_duplicate`（重复数字丢失必须捕获、两个都在不误报、10,000↔10000 写法差异不误报）；原全部 selftest 保持通过。

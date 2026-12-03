@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.10.10 (2026-12-03)
+
+新论文自测修复（wgan.pdf，Wasserstein GAN，arXiv:1701.07875v3，32 页单栏 LaTeX 版式、大量编号公式）：
+
+- **编号/字母章节标题与主体被 pdftotext 拆成两块**：`classify_blocks` 新增同基线前缀缝合——裸节号（"2"/"3"/"4"）或附录字母（"A"–"H"）与紧随的同基线 Title-Case 标题块合并为 "2 Different Distances"/"A Why Wasserstein is indeed weak"。编号章节 2/3/4 与 A–F 附录全部恢复；此前 "A" 被拆开后 `_lettered_appendix_heading` 无法结束参考文献区，导致附录整段被吞成 ref（references 98、Figure 8–14 图注混入），现 references=25、附录公式 (5)(6)(7) 回到 formulas。
+- **附录标题正则/大写词规则放宽**：`_APPENDIX_HEADING_RE` 允许首词连字符/撇号（"Energy-based"、"Generator's"）；`_lettered_appendix_heading` 单大写首词即够（"Assumption definitions"、"Proofs of things"、"Sheets of samples"），字体 1.08× 与 TOC 伴生守卫仍挡普通散文。
+- **无 Abstract 标题页的摘要回退不再吞节号/正文**：`_extract_title_meta` 回退段排除裸节号/字母块，且元数据带与首个正文块之间若已有 heading 则不提取摘要。wgan 无摘要（标题带后直接 "1 Introduction"），abstract 由 "1" 修正为 ""。
+- **底部居中页码漏进正文**：`mark_chrome` 新增下带居中页码判定（文本=物理页号 + 水平居中 + y 中心 ≥0.80h）；wgan 页码 y0=689/792pt（约 12.5% 离底）全部入 `extracted_chrome.md`，正文不再混入 1–29 独立行（30–32 为整页图样张，文本层无页码）。
+- **编号公式两项修正**：`_extract_formulas` 行尾 "(N)" 判定加 `(?<![A-Za-z0-9])` 负向断言，`log(3)` 不再冒充公式 (3)；式号配对接受无等号的最大化式（含 −/∼ 字形）——式 (3) `max E x∼P r [f w (x)] − E z∼p(z) [f w (g θ (z)]` 恢复，编号公式 (1)–(7) 全量。
+- **交叉引用句不再成图注**：`_is_caption_text` 的动词语排除加 `plots?`，"Figure 3 plots the evolution…" 不再输出为 caption-only 图，figures 15→14。
+- **"0." 行首伪标题**：`_is_heading_text` 拒绝 `^0[.)]\s`（"…→ 0. Finally, we conclude" 的断行续句），sections 去掉伪标题 "0. Finally, we conclude"。
+
+验证：wgan.pdf 全量重跑 title "Wasserstein GAN"/3 作者/摘要空（原文无摘要）/17 章节（1–6+4.1–4.3+Acknowledgments+References+A–F）/编号公式 (1)–(7)/25 参考文献/14 图/0 表/页码 1–29 入侧车逐项对照 wgan.txt；`--pages 1-3` 冒烟通过（page_scope=[1,2,3]、total_pages=32、title 不变）。selftest 合成 PDF `two_column_reading_order` 仍为 false（既有限制，见 1.10.7），其余检查无回归。
+
 ## 1.10.9 (2026-12-03)
 
 新论文自测修复（glove.pdf，Paragraph Vector，arXiv:1405.4053v2，9 页双栏 ICML 版式）：
