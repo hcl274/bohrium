@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.1）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.2）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -1094,6 +1094,30 @@ def _detect_engine(tex_text: str, requested: str | None) -> tuple:
     return _pick("latexmk", "xelatex", "pdflatex", "lualatex", "tectonic")
 
 
+def _latexmk_sub_engine(tex_text: str) -> str | None:
+    """Choose which engine latexmk should drive when latexmk is the selected driver.
+
+    latexmk does not pick a sensible engine on its own: a site-wide latexmkrc
+    (e.g. `$pdf_mode = 4`) can force lualatex, which then fails on pdfTeX-specific
+    documents (`\\pdfpagewidth`, `\\pdfcolorstack`, ...) while still producing a
+    .log — so the existing "driver produced no log" fallback never fires. Pin the
+    sub-engine with the same rules as the direct-engine chain:
+      * unicode/CJK needs → xelatex → lualatex;
+      * otherwise → pdflatex → xelatex → lualatex.
+    Returns None when no usable sub-engine is installed (the caller then keeps the
+    latexmk default and lets the existing fallback logic deal with the outcome).
+    """
+    t = tex_text or ""
+    if _UNICODE_ENGINE_RE.search(t) or _CJK_CHAR_RE.search(_strip_latex_noncontent(t)):
+        preferred = ("xelatex", "lualatex")
+    else:
+        preferred = ("pdflatex", "xelatex", "lualatex")
+    for name in preferred:
+        if C.find_tool(name):
+            return name
+    return None
+
+
 _FLE_RE = re.compile(r"^\.?[./]*(.+?\.(?:tex|ltx|sty|cls|bbl|aux|bib|def|cfg|clo|tikz|toc|lof|lot|fd)):(\d+): (.*)$")
 
 
@@ -1487,7 +1511,8 @@ def _copy_tree(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst)
 
 
-def _engine_args(engine_name: str, main_name: str, trailer_id: str | None = None) -> list:
+def _engine_args(engine_name: str, main_name: str, trailer_id: str | None = None,
+                 latexmk_sub: str | None = None) -> list:
     """Per-engine invocation args (mirrors what a human would run).
 
     * xelatex: `-output-comment` 去掉 XDV 里的分钟戳注释（reproducible-builds 约定，
@@ -1497,6 +1522,10 @@ def _engine_args(engine_name: str, main_name: str, trailer_id: str | None = None
     * 其余（pdflatex/lualatex/latexmk）：latexmk 会把未知参数原样转发给底层引擎
       （实测 Running 'lualatex -interaction=nonstopmode -file-line-error
       -no-shell-escape -recorder ...'），故共用同一组参数。
+    * latexmk 是驱动：必须显式指定底层引擎（-pdf/-xelatex/-lualatex），否则
+      站点级 latexmkrc（如 `$pdf_mode = 4`）会替它选 lualatex，遇 pdfTeX 专用
+      命令（\\pdfpagewidth 等）产生 .log 却失败，无法被「引擎未产生日志」的
+      驱动级回退捕获。
     * 字节可复现（LuaTeX）：LuaTeX 的 PDF trailer /ID 由输出文件路径参与生成，
       同一源码树在 build/001 与 build/002 两个目录构建必然字节不同。trailer_id
       存在时用 `\\pdfvariable trailerid {32hex}` 固定该值（lualatex 直引擎用
@@ -1510,7 +1539,14 @@ def _engine_args(engine_name: str, main_name: str, trailer_id: str | None = None
     if engine_name == "tectonic":
         return ["--keep-logs", main_name]
     if engine_name == "latexmk":
-        args = ["-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape"]
+        args = []
+        if latexmk_sub == "xelatex":
+            args.append("-xelatex")
+        elif latexmk_sub == "lualatex":
+            args.append("-lualatex")
+        elif latexmk_sub == "pdflatex":
+            args.append("-pdf")
+        args += ["-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape"]
         if pretex:
             args.append(f"-usepretex={pretex}")
         return args + [main_name]
@@ -1524,9 +1560,9 @@ def _engine_args(engine_name: str, main_name: str, trailer_id: str | None = None
 
 
 def _run_engine(engine_path: str, engine_name: str, main_name: str, cwd: Path, env: dict,
-                trailer_id: str | None = None):
+                trailer_id: str | None = None, latexmk_sub: str | None = None):
     return subprocess.run(
-        [engine_path] + _engine_args(engine_name, main_name, trailer_id),
+        [engine_path] + _engine_args(engine_name, main_name, trailer_id, latexmk_sub),
         cwd=str(cwd), capture_output=True, text=True, timeout=180, env=env)
 
 
@@ -1563,7 +1599,7 @@ def _key_log_lines(stdout: str, stderr: str, limit: int = 40) -> list:
 def _build_sequence(build_dir: Path, main_dir: Path, main_name: str, jobname: str,
                     engine_path: str, engine_name: str, bibtool: str | None,
                     bibtool_path: str | None, rounds: list, env: dict,
-                    trailer_id: str | None = None):
+                    trailer_id: str | None = None, latexmk_sub: str | None = None):
     """Run engine/bib rounds in an isolated dir; return (log_text, exit_code, steps).
 
     * engine runs from `main_dir` (the root file's directory), so \\input/\\include/
@@ -1574,7 +1610,7 @@ def _build_sequence(build_dir: Path, main_dir: Path, main_name: str, jobname: st
     * every step's command, exit code and key log lines are recorded; later steps are
       marked skipped when an engine pass fails.
     """
-    engine_args = _engine_args(engine_name, main_name, trailer_id)
+    engine_args = _engine_args(engine_name, main_name, trailer_id, latexmk_sub)
     steps, log_parts, exit_code = [], [], None
     for idx, step in enumerate(rounds):
         if step == "bib":
@@ -1582,7 +1618,7 @@ def _build_sequence(build_dir: Path, main_dir: Path, main_name: str, jobname: st
             proc = _run_bibtool(bibtool_path, jobname, main_dir, env)
         else:
             cmd = [engine_path] + engine_args
-            proc = _run_engine(engine_path, engine_name, main_name, main_dir, env, trailer_id)
+            proc = _run_engine(engine_path, engine_name, main_name, main_dir, env, trailer_id, latexmk_sub)
         rc = proc.returncode
         key_lines = _key_log_lines(proc.stdout or "", proc.stderr or "")
         steps.append({"step": step, "command": " ".join(cmd), "exit_code": rc,
@@ -1731,6 +1767,9 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
         return {"status": "unverified", "root_causes": []}
     tex_text = C.read_text(main_tex) or ""
     engine, engine_path = _detect_engine(tex_text, proj.get("engine"))
+    # latexmk 是驱动：把底层引擎钉到与直引擎链一致的引擎，避免站点 latexmkrc
+    # （$pdf_mode=4）擅自选 lualatex 导致 pdfTeX 专用文档失败却留下 .log。
+    latexmk_sub = _latexmk_sub_engine(tex_text) if engine == "latexmk" else None
     if not engine or not engine_path:
         reason = ("引擎回退链 latexmk→xelatex→pdflatex→lualatex→tectonic 均未在 PATH 找到可用引擎；"
                   "未做真实编译，产物标注 unverified，绝不谎报编译成功。")
@@ -1862,7 +1901,7 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
             rounds = rounds_direct
         log_text, exit_code, steps = _build_sequence(
             build_dir, main_dir, main_name, jobname, engine_path, engine, bibtool, bibtool_path,
-            rounds, env, trailer_id)
+            rounds, env, trailer_id, latexmk_sub)
         final_attempt_log = log_text
         if engine == "latexmk":
             # latexmk 的 stdout 是所有轮次的拼接输出：最终状态判定（未解析 ref/cite、
@@ -1890,11 +1929,20 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
                              and (not tex_log_probe.exists() or tex_log_probe.stat().st_size == 0))
             if driver_failed:
                 fallback = None
-                for cand in ("xelatex", "pdflatex", "lualatex"):
-                    fp = C.find_tool(cand)
+                # 回退直引擎同样遵循「unicode/CJK → xelatex；否则 → pdflatex」的偏好，
+                # 不要机械地把 xelatex 排在最前：pdfTeX 专用文档（\pdfpagewidth 等）
+                # 会被 xelatex 打回，而 pdflatex 本可直接编译成功。
+                preferred = _latexmk_sub_engine(tex_text)
+                if preferred:
+                    fp = C.find_tool(preferred)
                     if fp:
-                        fallback = (cand, fp)
-                        break
+                        fallback = (preferred, fp)
+                if not fallback:
+                    for cand in ("xelatex", "pdflatex", "lualatex"):
+                        fp = C.find_tool(cand)
+                        if fp:
+                            fallback = (cand, fp)
+                            break
                 if fallback:
                     for s in steps:
                         if not s.get("skipped"):
@@ -1902,7 +1950,7 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
                             s["superseded_reason"] = "latexmk 驱动级失败（引擎未产生日志），按回退链改直引擎重试"
                     log2, exit2, steps2 = _build_sequence(
                         build_dir, main_dir, main_name, jobname, fallback[1], fallback[0],
-                        bibtool, bibtool_path, rounds_direct, env, trailer_id)
+                        bibtool, bibtool_path, rounds_direct, env, trailer_id, None)
                     log_text = log_text + "\n" + log2
                     final_attempt_log = log2
                     (build_dir / "build.log").write_text(log_text, encoding="utf-8")
@@ -2390,7 +2438,12 @@ def _selftest_check_glyph_warning() -> dict:
     """
     tmp = Path(tempfile.mkdtemp(prefix="writing13_glyphwarn_"))
     real_lint, real_preview = cmd_lint, cmd_preview
+    # cmd_check 会把 result.json 写到 C.output_dir()（继承进程 env 的 WEEKLY_OUTPUT_DIR）。
+    # selftest 是诊断命令，绝不能污染调用方正在交付的 output 目录：临时改指到 tmp/output。
+    real_output_env = os.environ.get(C._ENV_OUTPUT)
     try:
+        (tmp / "output").mkdir(parents=True)
+        os.environ[C._ENV_OUTPUT] = str(tmp / "output")
         (tmp / "src").mkdir(parents=True)
         (tmp / "src" / "main.tex").write_text(
             "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n",
@@ -2422,6 +2475,10 @@ def _selftest_check_glyph_warning() -> dict:
     finally:
         globals()["cmd_lint"] = real_lint
         globals()["cmd_preview"] = real_preview
+        if real_output_env is None:
+            os.environ.pop(C._ENV_OUTPUT, None)
+        else:
+            os.environ[C._ENV_OUTPUT] = real_output_env
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -4158,7 +4215,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.8.1", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.8.2", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}

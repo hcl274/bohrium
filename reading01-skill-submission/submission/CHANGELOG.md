@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.8 (2026-12-03)
+
+新论文自测修复（dropout.pdf，arXiv:1207.0580v1，18 页单栏 Science 版式）：
+
+- **"References and Notes" 参考文献章节识别**：`_is_reference_heading` 只接受 "References/参考文献"，Science/arXiv 单栏论文的 "References and Notes"（去空格后 "referencesandnotes"）不识别，references=0 且正文引用误入。现显式接受该变体（及反向 "Notes and References"）；`_REF_MARKER_RE` 增加 `^\d{1,3}\.\s`（Science 式 "1. " 编号条目），20 条参考文献全量恢复。
+- **无 "Abstract" 标题的元数据分段**：本论文首页无 Abstract 标题（摘要即元数据下方首个缩进段），authors 原被摘要正文行污染（"it typically performs…" 等）、abstract 为空。现作者只取首个 affiliation 带之前的行（带后仅接受 ≥2 姓名缩写行），作者词数上限 12→40；无 Abstract 标题时按"元数据下方首个同左缘文本段"回退提取摘要。title/5 位作者/摘要恢复。
+- **附录标题**：单标题附录 "E ImageNet" 原被 `{1,11}` 词数下限漏检（改 `{0,11}` 并加 camelCase/全大写单词语守卫，防止 "A study" 式散文）；`_build_sections` 对字母附录改用 `_collapse_appendix`（"A Experiments on MNIST" 不再被粘成 "AExperiments"）；refs 区内字母附录标题复用 `_lettered_appendix_heading` 判定以正确结束参考文献区（A–H 共 8 个全恢复）。
+- **希腊字母/公式碎片不再成伪标题或伪表格**：`_is_heading_text` 拒绝数字前缀后的非 ASCII 非 CJK 首字符（"1 + α X" 不再成标题）；`_table_grid_has_data` 的 formula_like 加入希腊字母/数学运算符（局部响应归一化公式不再重建为表，tables 1→0）。
+- **页脚页码入侧车**：底部独立页码改按块中心而非 y0 判定 8% 带（本文页码 y0=724.4 vs 0.92×792=728.6，差 4.2pt 漏判），18 个页码全部进 `extracted_chrome.md`，正文 dump 不再混入 "1"–"18" 独立行。
+
+验证：dropout.pdf 全量重跑 title/5 作者/摘要/20 参考文献/8 附录章节/7 图/0 表逐项核对，`--pages 1-4` 冒烟通过（page_scope=[1,2,3,4]、title_meta 不变）。公式仍为启发式碎片化（4 条：动量式、t≥T、∂E、∂w_i；LRN 大括号分数被 bbox 拆成碎片），属已知质量限制，不强改。selftest 合成 PDF `two_column_reading_order` 仍为 false（既有限制，见 1.10.7 说明），其余检查无回归。
+
 ## 1.10.7 (2026-12-03)
 
 新论文自测修复（faster-rcnn.pdf，arXiv:1506.01497v3，14 页双栏）：

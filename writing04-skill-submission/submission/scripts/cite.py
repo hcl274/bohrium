@@ -53,7 +53,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.5.1"
+_VERSION = "1.5.2"
 
 # ---------------------------------------------------------------------------
 # Bibliography parsing
@@ -85,20 +85,38 @@ def _parse_bib_fields(body: str) -> dict:
             j += 1
         if j < n and body[j] in "{\"":
             open_ch = body[j]
-            close_ch = "}" if open_ch == "{" else "\""
-            depth = 0
             k = j + 1
             val = []
-            while k < n:
-                ch = body[k]
-                if ch == open_ch:
-                    depth += 1
-                elif ch == close_ch:
-                    if depth == 0:
+            if open_ch == "{":
+                # braced value: ends at the matching '}' accounting for nesting.
+                depth = 0
+                while k < n:
+                    ch = body[k]
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        if depth == 0:
+                            break
+                        depth -= 1
+                    val.append(ch)
+                    k += 1
+            else:
+                # quoted value: ends at the first '"' outside a {...} group.
+                # (open_ch == close_ch == '"', so a shared depth counter would treat
+                # the closing quote as another opener and swallow the rest of the
+                # entry; brace_depth keeps quotes inside titles like {BERT} intact.)
+                brace_depth = 0
+                while k < n:
+                    ch = body[k]
+                    if ch == "{":
+                        brace_depth += 1
+                    elif ch == "}":
+                        if brace_depth > 0:
+                            brace_depth -= 1
+                    elif ch == '"' and brace_depth == 0:
                         break
-                    depth -= 1
-                val.append(ch)
-                k += 1
+                    val.append(ch)
+                    k += 1
             fields[name] = "".join(val).strip()
             i = k + 1
         else:

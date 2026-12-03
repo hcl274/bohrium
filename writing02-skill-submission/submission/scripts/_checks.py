@@ -19,7 +19,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 
 # 相似度阈值（difflib.SequenceMatcher.ratio，0–1）：
 # 整句相似度 <0.30 → 该条修改是整句重写冒充最小编辑（rewrite_not_edit，fail）；
@@ -79,8 +79,25 @@ _SLASH_PAIR_RE = re.compile(r"(?<![\w/.])(" + _NUM_PART + r"(?:/\s*" + _NUM_PART
 _VERSION_RE = re.compile(r"(?<![A-Za-z\d])v\d+(?:\.\d+)+", re.IGNORECASE)
 # 年份+文献字母后缀（如 2018a）：不是单位，避免被 IGNORECASE 下 "A"(安培) 误判为单位
 _YEAR_LETTER_RE = re.compile(r"(?:1[89]|20)\d{2}[a-z]")
+# 乘号紧凑数字 token（16x16 / 16×16 / 2 × 2 / 16x16x3）：整体注册为一个 number span，
+# 内部数字不再单独注册。既补 "16x16"（字母 x 两侧都是数字）此前完全不被识别为数字的
+# 盲点，也避免 "16×16"（× 符号）被拆成两个裸 "16" 碎片。要求两侧都必须有数字，
+# 因此 "4× upscaling"、"10,000×" 这类单侧乘号仍按裸数字注册，行为不变。
+_MULTIPLY_NUM_RE = re.compile(
+    r"(?<![A-Za-z\d])\d+(?:\s*[x×]\s*\d+)+(?![A-Za-z\d])", re.IGNORECASE
+)
 
-_NEGATION_RE = re.compile(r"\b(not|no|neither|nor|never)\b|不|无|非|未|没有|并未|无需|从未", re.IGNORECASE)
+# 否定标记：除原始 not/no/neither/nor/never 与中文否定词外，补充常见形态否定
+# （unnecessary/unable/impossible/insufficient 等）、none 族、without/cannot 与
+# n't 缩写，使 "is not necessary"→"is unnecessary" 这类保留否定的合法改写不误报。
+_NEGATION_RE = re.compile(
+    r"\b(?:not|no|neither|nor|never|none|nothing|nobody|nowhere|without|cannot)\b"
+    r"|\b\w+n['’]t\b"
+    r"|\b(?:unnecessary|unneeded|unable|unclear|unknown|unrelated|unavailable|unlikely|"
+    r"impossible|insufficient|insufficiently|nonsignificant|nonexistent)\b"
+    r"|不|无|非|未|没有|并未|无需|从未",
+    re.IGNORECASE,
+)
 
 # 多文种混排检测（可靠体验：中英日混排等异常输入识别）
 _JA_KANA_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff]")
@@ -125,6 +142,12 @@ def find_protected_spans(text: str) -> list:
         covered.append(m.span())
     # 版本号 token：整体注册（v1.1），"1"/"0" 之类的碎片不再单独出现
     for m in _VERSION_RE.finditer(text):
+        if _is_covered(m.start(), m.end()):
+            continue
+        _add_span(spans, seen, m.group(0), "number")
+        covered.append(m.span())
+    # 乘号紧凑数字 token（16x16 / 16×16）：整体一次注册，内部数字不再单独注册
+    for m in _MULTIPLY_NUM_RE.finditer(text):
         if _is_covered(m.start(), m.end()):
             continue
         _add_span(spans, seen, m.group(0), "number")
@@ -1105,6 +1128,11 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
          "We super-resolve with 8× upscaling [49, 33, 5]."),
         ("hedge_masked_by_second_will", "We will focus on A and will not discuss B.",
          "We may focus on A and will not discuss B."),
+        # v1.4.2 新增负路径：乘号紧凑数字（16x16）被改必须被拒；cannot 否定被删必须被拒
+        ("multiply_token_tampering", "Patch size is 16x16 pixels.",
+         "Patch size is 14x16 pixels."),
+        ("cannot_negation_removal", "This cannot be done with current hardware.",
+         "This can be done with current hardware."),
     ]
     caught, missed = [], []
     for name, orig, pol in cases:
@@ -1130,6 +1158,9 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
          "We focus on A and will report B."),
         ("control_ladder_same_level_show_observe", "We show that the method works.",
          "We observe that the method works."),
+        # v1.4.2 新增对照：形态否定改写（not necessary→unnecessary）保留否定，不得误报
+        ("control_negation_merged_unnecessary", "This reliance on CNNs is not necessary.",
+         "This reliance on CNNs is unnecessary."),
     ]
     control_ok, control_failed = [], []
     for name, orig, pol in control_cases:
@@ -1177,6 +1208,11 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
          "The GPU has 12,288 cores and 10,000× speedup.",
          {"have": [("12,288", "number"), ("10,000", "number")],
           "forbid": [("12", "number"), ("288", "number"), ("10", "number"), ("000", "number")]}),
+        # v1.4.2 断言：乘号紧凑数字整体注册为 number，不拆碎片、不落裸数字
+        ("number_multiply_token",
+         "Patch size is 16x16 and 2×2 and 3 × 3.",
+         {"have": [("16x16", "number"), ("2×2", "number"), ("3 × 3", "number")],
+          "forbid": [("16", "number"), ("2", "number"), ("3", "number")]}),
     ]
     det_ok, det_failed = [], []
     for name, text, spec in detection_cases:

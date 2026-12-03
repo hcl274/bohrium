@@ -236,7 +236,9 @@ def discover_inputs(root: Path) -> dict:
     """Recursively list input files and classify them.
 
     Returns {"files": [...], "pdfs": [...], "case_json": [...], "task_md": [...]}
-    Never raises.
+    Paths are returned relative to `root` so callers can join them back onto the
+    input dir without double-prefixing (a relative input dir used to leak its
+    own prefix into every returned path). Never raises.
     """
     out = {"files": [], "pdfs": [], "case_json": [], "task_md": []}
     try:
@@ -248,7 +250,10 @@ def discover_inputs(root: Path) -> dict:
                 continue
             if path.name in (".DS_Store",) or "__pycache__" in str(path):
                 continue
-            rel = str(path)
+            try:
+                rel = str(path.relative_to(root))
+            except ValueError:
+                rel = str(path)
             out["files"].append(rel)
             name = path.name.lower()
             if name == "case.json" or name.endswith(".case.json"):

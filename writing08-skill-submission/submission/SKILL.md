@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
 description: 基于给定素材（论文/摘要/文献库）写出可直接进论文的引言与相关工作四段式（研究背景/相关工作/研究空白/贡献），引用落在具体论断、相关工作按问题/方法/数据分组比较、空白由已引文献缺口推出、贡献有正文锚点，交付可复核的来源清单与论断—来源映射。当任务涉及引言写作、相关工作、研究背景、研究空白、贡献表述、综述草稿时使用。触发词：引言、相关工作、研究背景、研究空白、贡献、related work、introduction、literature review。
-version: 1.4.1
+version: 1.4.2
 license: MIT
 ---
 
@@ -36,7 +36,7 @@ license: MIT
 4. **可选预检**：`python3 <skill_root>/scripts/intro.py check`。校验四段齐全且按序、每条 `[N]` 可回来源、相关工作有分组比较、空白两票制+词面交集（每个带引用空白句 ≥2 篇已引工作且每篇有非空 limitation，措辞与 limitation 共享 ≥2 个实词）、贡献有锚点+动词强度匹配、论断可映射、无空转/夸大/占位（四组双语容差正则）。
 5. **只改 fail 项**：读 `work/verification.json` 的 `issues[]`，补引用/补分组/删空转/补锚点/补映射，重跑 check，直到 `fail_count=0` 且 `missing_information=[]`。
 5a. **限制研究空白的范围**：写明已审阅文献、具体设定或未覆盖场景，逐条核对依据。用已引文献支持针对该文献集合的陈述，避免推成整个领域没有研究。
-6. **审稿模式交叉核验（定稿前）**：对每条带引用的论述，逐条确认引用确实支撑该论断（见 resources/prompts.md「交叉核验（审稿模式）」）：引用贡献错位/摘要不足以支撑/文献主题不匹配按严重度处置；`claim.quote` 由脚本逐字核对该引用来源自己的原文文件（规范化 + 连字符容差），逐字未命中时做模糊匹配（token 相似度 0.85/0.70），数字 token 集合不一致或否定极性相反直接拒绝（`claim_N_quote_number_mismatch` / `claim_N_quote_polarity_flip`），命中只证明文本存在，仍需读上下文判断语义支撑；原文文件缺失时脚本如实标 `source_not_provided`（不冒充已核验），转述一致仍需人工复核。
+6. **审稿模式交叉核验（定稿前）**：对每条带引用的论述，逐条确认引用确实支撑该论断（见 resources/prompts.md「交叉核验（审稿模式）」）：引用贡献错位/摘要不足以支撑/文献主题不匹配按严重度处置；`claim.quote` 由脚本逐字核对该引用来源自己的原文文件（规范化 + 连字符容差），逐字未命中时做模糊匹配（token 相似度 0.85/0.70），引句出现源窗口没有的数字或否定极性相反直接拒绝（`claim_N_quote_number_mismatch` / `claim_N_quote_polarity_flip`），命中只证明文本存在，仍需读上下文判断语义支撑；原文文件缺失时脚本如实标 `source_not_provided`（不冒充已核验），转述一致仍需人工复核。
 7. **收尾并核验终稿**：`python3 <skill_root>/scripts/intro.py finalize`。组装 `manuscript.md` + `sources_used.md` + `claim_source_map.md` + `change_log.md` + `result.json`（`evidence` 由 claim_map 自动生成，`missing_information` 列出空必填字段，`status` 由字段算）。
 
 案例明确在 `required_sections` 或任务的「必写章节」中指定部分章节时，仅检查这些章节是否齐全。全文任务仍检查四段。没有必须单独运行 `check` 的依赖，`finalize` 会读取并核验当前稿件。仅被引用的来源缺元数据时记为缺口。原文不可获得时保留告警，有原文但引句错误或引用无对应论断仍须修正。
@@ -149,7 +149,7 @@ license: MIT
 5. **空白两票制 + 词面交集**：研究空白段无任何引用 → `gap_without_citation`；每个带引用的空白句须 ≥2 篇已引工作支撑，且每篇有非空 limitation（来自 comparison_matrix 行的 `limitation`、gap_response_map 链接的 `supporting_limitations` 或 sources.json 来源记录上的 `limitation` 字段），不足两票 → `gap_under_supported=[n/2]`；空白措辞与支撑文献 limitation 的词面交集须 ≥2 个实词（CJK 二字词或 ≥3 字符拉丁词），否则判「推不出来」→ `gap_not_derived`。
 6. **贡献有锚点**：贡献条目必须含 图/表/节/§/Fig/Table/Eq/实验/结果/数据 等锚点（`contributions_missing_anchor`）。
 7. **贡献动词强度校准**：贡献句动词按 8 类强度表定级（提及/采用/改进/达到/提出/论证/解决/首创），强度超过其论断映射（claim 文本或原文引句）支持的强度 ≥2 级 → `contribution_verb_strength_mismatch`（"证据只支持改进、贡献写成解决"即拦）。
-8. **论断映射完整 + 逐字可核 + 篡改拦截**：每条 claim 必须有 `source_numbers` 与 `anchor`；有原文文件时对自称逐字引句的 `claim.quote` 在该引用来源自己的文件（text/pdf_text，规范化 + 连字符容差）中做子串核对，未命中须更正或留空并说明（`claim_N_quote_not_found` / `wrong_source`）；逐字未命中时做模糊匹配（token 相似度阈值 0.85/0.70），模糊命中中数字 token 集合不一致 → `claim_N_quote_number_mismatch`、否定极性相反 → `claim_N_quote_polarity_flip`，二者直接拒绝（数值篡改/极性翻转拦截）；被引来源的原文文件不在输入中时如实标 `quote_status=source_not_provided`（记 `claim_N_quote_source_not_provided` 警告，不冒充已核验），转述一致仍需人工复核。`evidence[].verified=true` 只表示「论断挂到带引用正文句 + 引句落在被引文献文件中（逐字或 ≥0.70 模糊命中且通过数字/极性两关）」，不代表语义支撑已确认。
+8. **论断映射完整 + 逐字可核 + 篡改拦截**：每条 claim 必须有 `source_numbers` 与 `anchor`；有原文文件时对自称逐字引句的 `claim.quote` 在该引用来源自己的文件（text/pdf_text，规范化 + 连字符容差）中做子串核对，未命中须更正或留空并说明（`claim_N_quote_not_found` / `wrong_source`）；逐字未命中时做模糊匹配（token 相似度阈值 0.85/0.70），模糊命中中引句出现源窗口没有的数字 → `claim_N_quote_number_mismatch`、否定极性相反 → `claim_N_quote_polarity_flip`，二者直接拒绝（数值篡改/极性翻转拦截；诚实转述省略表号/图号等邻近数字不误拒）；被引来源的原文文件不在输入中时如实标 `quote_status=source_not_provided`（记 `claim_N_quote_source_not_provided` 警告，不冒充已核验），转述一致仍需人工复核。`evidence[].verified=true` 只表示「论断挂到带引用正文句 + 引句落在被引文献文件中（逐字或 ≥0.70 模糊命中且通过数字/极性两关）」，不代表语义支撑已确认。
 9. **access 分级与 support 纪律**：sources.json 每个来源带 `access` 字段（full_text / relevant_excerpt / abstract_only / metadata_only / second_hand / unreadable），prep 自动分级（可读正文但标注「该文献自身全文不在输入中/并非来源论文自身文本」等二手摘录标记 → second_hand）；`claim.support=direct` 仅当全部被引来源 access ≥ abstract_only，否则 `claim_N_direct_support_unavailable`（metadata_only/second_hand/unreadable 及未知等级禁标 direct）。
 10. **必填字段自洽**：`finalize` 额外生成 `missing_information`（四段内容非空、每来源 title/authors/year 非空、claims 非空），`status=ok` 仅当 `fail_count=0` 且 `missing_information=[]`。
 11. **段落承接（告警级）**：相邻两段（背景→相关工作→空白→贡献）尾/头部无共享关键词时记 `section_bridge_weak=a->b` 警告，提示补过渡句；短段自动跳过，不判 fail。
@@ -185,7 +185,7 @@ license: MIT
 | 贡献夸大 / 占位符 | `contribution_overclaim_in=*` / `placeholder_in=*` | 删除"彻底解决/outperforms all"类绝对化表述；补写 TODO/待补引 占位处 |
 | 段落断裂 | `section_bridge_weak=a->b` | 在前段末尾或后段开头补共享关键词/过渡句 |
 | 空白过度断言 | `gap_overclaims_literature` | 把「尚无研究」限定为「所引/所审阅文献范围内未覆盖」，或补能支撑的引用 |
-| 引句数字被改 | `claim_N_quote_number_mismatch` | 把 claim.quote 数字改回与被引文献原文一致（模糊匹配拦截） |
+| 引句数字被改 | `claim_N_quote_number_mismatch` | 把 claim.quote 数字改回与被引文献原文一致（模糊匹配拦截：引句不得出现源窗口没有的数字） |
 | 引句极性翻转 | `claim_N_quote_polarity_flip` | 核对原文否定词（not/不/未…），引句不得反向转述 |
 | 弱来源标 direct | `claim_N_direct_support_unavailable` | 把 support 改为 indirect/summary，或补该来源 full_text/relevant_excerpt/abstract_only 级别材料 |
 | 删除文献后编号错乱 | 手工删来源 | 用 `renumber N` 统一前移正文/claim_map/gap_response_map/comparison_matrix/sources（change_log 逐号留痕），按报告补写被删矩阵行的 `basis_ids`，重跑 check |

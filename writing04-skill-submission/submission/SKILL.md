@@ -1,7 +1,7 @@
 ---
 name: citation-management
 description: 从稿件与文献库（BibTeX/RIS/JSON）出发，完成引用提取（数值 [N]、LaTeX \cite{key}、著者—出版年、脚注，并排除方程号等非引用数字）、确定性去重、事务式编号同步（base_sha256 + 预期文本核验 + 一次性 old→new 映射 + before/after 审计快照，失败非零退出不写主稿）、论断级引用重定位（把段末整段引用落到具体论断句并产出 citation_placement 映射）、论断支持五档核验（direct/partial/background/contradicts/unverified + evidence_depth，按主体—条件—方法—方向/数值—适用范围拆句核对）、DOI 三态核验（解析成功但题名不符=mismatch、解析失败=uncertainty，保留原始 DOI 并记录字段级修正）、计划式编辑锚点（零宽插入 + anchor 定位防草稿漂移）、格式转换（GB/T 7714 / 著者-出版年制 / APA）与正文—文献一致性核验，交付可继续编辑的稿件与同步文献表（manuscript.md / bibliography.csv / bibliography.bib / bibliography.ris / ledger.csv / dedup_report.md / citation_placement.json）。当任务涉及参考文献、引用管理、编号更新、文献去重、格式转换、引用核验时使用。触发词：参考文献、引用、citation、reference、bibliography、去重、编号、重定位、核验、GB/T 7714、APA。不适用：纯写作/润色；联网核验仅在 WEEKLY_ALLOW_NETWORK=1 时按需启用（本 Skill 默认离线，不承诺联网核验）。
-version: 1.5.1
+version: 1.5.2
 license: MIT
 ---
 

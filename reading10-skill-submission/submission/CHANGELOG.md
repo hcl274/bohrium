@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.8 (2026-12-03)
+
+修复（BatchNorm arXiv:1502.03167v3 Markdown 全文端到端首测发现）：
+
+- **无空行 Markdown 标题切章失败**：`_sections_from_text` 此前只按空行分段，标题行必须独占一段；转换器产出的 MD（标题行 `#`/`##` 后无空行）会整篇坍缩为单节（1 节 Front matter）。现在分段前先为行首 `#` 的 ATX 标题行补空行，再走原有空行分段逻辑，使 "Abstract/1 Introduction/3.1 …/5 Conclusion" 等标题在无空行文档中也正确切章；TXT/TeX 等无 `#` 标题的输入行为不变。
+- **Markdown 标题无法作为 document.title**：`_title_basic_ok` 此前要求首字符大写/中文，`#` 标题行（如 "# Batch Normalization: …"）被判非标题；且无 Front matter 时 `_extract_title` 直接回退到首个非 Front matter 章节标题（拿到文件名 "1502.03167v3.pdf"）。现在 `_title_basic_ok` 先剥掉行首 `#` 再判标题形态，`_extract_title` 在无 Front matter 时也扫描首节正文，标题恢复为 "Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift"。
+- 其他：`result.json.runtime.script_versions.notes` 同步 1.3.8；selftest 27 组回归保持通过。
+
 ## 1.3.7 (2026-12-01)
 
 修复（bert.pdf 端到端测试发现）：

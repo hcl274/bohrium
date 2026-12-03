@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.6
+版本：1.1.7
 """
 
 from __future__ import annotations
@@ -830,7 +830,13 @@ def _find_material(in_dir: Path):
     disc = C.discover_inputs(in_dir)
     if disc["pdfs"]:
         return "pdf", in_dir / disc["pdfs"][0], ""
+    # case.json / task.md are control files, not research material. Without this
+    # guard a text-only input dir (paper.md + task.md) picks task.md first in
+    # sorted order and parses the task description instead of the paper.
+    control = set(disc["case_json"]) | set(disc["task_md"])
     for rel in disc["files"]:
+        if rel in control:
+            continue
         p = in_dir / rel
         low = p.name.lower()
         if low.endswith((".txt", ".md", ".markdown")):
@@ -838,6 +844,8 @@ def _find_material(in_dir: Path):
         if low.endswith((".html", ".htm")):
             return "text", p, re.sub(r"<[^>]+>", " ", C.read_text(p))
     for rel in disc["files"]:
+        if rel in control:
+            continue
         p = in_dir / rel
         if p.name.lower().endswith(".docx"):
             text = _docx_text(p)
@@ -898,6 +906,16 @@ def _segments_from_text(text: str) -> list:
     matching still succeeds for long paragraphs.
     """
     paras = re.split(r"\n\s*\n", text)
+    # Compact PDF→MD dumps often put each paragraph/heading on its own line
+    # with no blank lines. Blank-line splitting then yields one mega-paragraph
+    # and the leading-h1 guard below would swallow the whole body. Detect that
+    # case (a lone multi-line paragraph carrying markdown heading/blockquote
+    # markers) and split per line so the title line can be dropped without
+    # losing body text, and heading lines keep tracking sections.
+    nonempty = [p for p in paras if p.strip()]
+    if (len(nonempty) == 1 and nonempty[0].count("\n") >= 1
+            and re.search(r"(?m)^(?:#{1,6}\s+|\s*>)", nonempty[0])):
+        paras = nonempty[0].split("\n")
     segments = []
     cur_section = "Front matter"
     para_counter = 1
@@ -906,10 +924,17 @@ def _segments_from_text(text: str) -> list:
         p = p.strip()
         if not p:
             continue
-        if first and re.match(r"^#\s+\S", p):
-            first = False  # leading markdown h1 = paper title, not a body paragraph
-            continue
-        first = False
+        if first:
+            first = False
+            # Drop only the leading markdown h1 title line; keep any body text
+            # that follows on subsequent lines of the same paragraph (a wrapped
+            # multi-line first paragraph must not be swallowed whole).
+            lines = p.split("\n")
+            if lines and re.match(r"^#\s+\S", lines[0].strip()):
+                rest = "\n".join(lines[1:]).strip()
+                if not rest:
+                    continue
+                p = rest
         title = _heading_title(p)
         if title:
             cur_section = title
@@ -971,10 +996,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.6",
+                                                "version": "1.1.7",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.6",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.7",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -1036,7 +1061,11 @@ def _dedup_check(assertions: list) -> dict:
     seen = {}
     dups = []
     for a in assertions:
-        key = C.normalize_quote(f"{a.get('subject','')}|{a.get('predicate','')}|{a.get('object','')}")
+        # dedup_rules.md rule 3: 不同 conditions 不合并 — two assertions with the
+        # same subject+predicate+object but different conditions (e.g. different
+        # datasets) are distinct claims, so the dedup key must include conditions.
+        key = C.normalize_quote(
+            f"{a.get('subject','')}|{a.get('predicate','')}|{a.get('object','')}|{a.get('conditions','')}")
         if key and key in seen:
             dups.append([seen[key], a.get("id")])
         elif key:
@@ -1600,6 +1629,16 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
     real_assertions = os.environ.get("NANOPUB_DEMO_ASSERTIONS", "").strip()
     wk_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Purge stale assertion drafts up front (BOTH demo modes): demo is a sample
+    # self-test whose output must reflect only its own demo assertions. Without
+    # this, reusing a work dir that already holds part_*.json / assertions.json
+    # (e.g. from a previous real case run) makes the synthetic demo silently
+    # "inherit" those assertions and report a wrong count / fail set.
+    for stale in list(wk_dir.glob("part_*.json")) + [wk_dir / "assertions.json"]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
 
     if real_pdf:
         pdf_path = Path(real_pdf).expanduser()
@@ -1609,16 +1648,6 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
             C.write_result(result)
             print(json.dumps({"status": "failed", "error": f"not a readable PDF: {real_pdf}"}))
             return
-        # BUGFIX (test round): purge stale assertion drafts so a previous run's
-        # part_*.json / assertions.json cannot leak into this real-PDF demo run.
-        # Without this, running the synthetic demo first in the same work dir
-        # made the real-PDF run "inherit" the 20 synthetic sample assertions,
-        # contradicting the README guarantee of 0 assertions in this mode.
-        for stale in list(wk_dir.glob("part_*.json")) + [wk_dir / "assertions.json"]:
-            try:
-                stale.unlink()
-            except OSError:
-                pass
         demo_in = wk_dir / "demo_input"
         if demo_in.exists():
             shutil.rmtree(demo_in, ignore_errors=True)
@@ -1658,12 +1687,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.6", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.7", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.6",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.7",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1823,7 +1852,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.6"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.7"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

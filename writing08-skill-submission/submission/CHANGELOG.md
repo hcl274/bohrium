@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2（2026-12-03）
+
+修复（skill-tests3/writing08 第三轮全新自测，ViT / U-Net / Dropout 真实全文素材诊断的 1 个误拒）：
+
+- **quote 数值拦截不再误拒诚实省略**：模糊命中中的数字检查由「数字 token 集合不一致即拒」收窄为「引句出现源窗口没有的数字才拒」（子集方向）。诚实转述省略源句中的表号/图号或邻近指标数字（如 "Table 1"）时不再被误判为 `claim_N_quote_number_mismatch`；引句里出现原文没有的数字（数值篡改/编造）仍照拦。selftest 的 `quote_tamper_fixture` 新增 `extra_number_in_source_accepted` 断言锁住该行为。
+- 版本字符串：`intro.py`/`_common.py` `__version__ = "1.4.2"`；SKILL.md `version`、README 标题及数字拦截措辞同步（Validation / failure modes 保留「引句出现源窗口没有的数字」口径）。
+
 ## 1.4.1（2026-12-03）
 
 修复（skill-tests3/writing08 新论文自测，DCGAN/SRGAN/Faster R-CNN 真实素材诊断的 4 个问题）：

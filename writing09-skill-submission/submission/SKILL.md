@@ -1,7 +1,7 @@
 ---
 name: methods-experiments-writing
 description: 把散落的实验材料（配置/日志/代码/CSV/LAMMPS/SLURM/笔记/PDF 文本层）自动抽取成带 file:line 的事实库与六段写作 brief，Agent 写自然正文，脚本自动把正文数字/版本/命令/划分比例/统计显著性回映射到材料，抓无来源数值版本比例(N01/V01/R01)、串条件(X01/T02)、捏造命令(P02)、占位符(M01)、冲突值(C1)、缺节/节空(D01/D02/D03)、含糊词(W01)，N01 对模型名/数据集名(ResNet-50/CIFAR-10)/DOI/arXiv/日期/图表号/Algorithm 编号豁免降误报，build 先对自写句去模板化(humanize，> 引文行不动)，> 引文行也不参与数值/版本/比例溯源（材料原文逐字保留），再逐字校验事实 quote 为材料原文连续片段(Q01，找回失败退回 file:line 重取或标 uncertainty)，交付 methods.md+参数表(name/value/unit/object/scope/source/quote/status)+fact_map+问题清单+result.json 契约校验（docx/PDF 预览可选，默认关闭），status 由字段值与证据校验共同决定，NaN/Inf 已清洗保证 JSON 合法。用于方法章节、实验章节、复现、参数对齐、实验设置、对照实验、可复现性任务。触发词：方法章节、实验章节、方法、实验设置、参数、复现、baseline、methods、experiments、reproducibility。
-version: 2.6.1
+version: 2.6.2
 license: MIT
 ---
 

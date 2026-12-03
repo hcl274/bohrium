@@ -37,7 +37,7 @@
 
 同一 `check` 函数在包内 selftest 覆盖的 v1.4 新增拦截（2026-12-03 运行全过）：
 
-- **quote 数值篡改**：引句 "achieves **94** percent accuracy" vs 原文 "achieves **95** percent accuracy" → 模糊匹配相似度 0.875（≥0.70）但数字 token 集合不一致 → `claim_1_quote_number_mismatch`。
+- **quote 数值篡改**：引句 "achieves **94** percent accuracy" vs 原文 "achieves **95** percent accuracy" → 模糊匹配相似度 0.875（≥0.70）但引句数字 94 未出现在源窗口 → `claim_1_quote_number_mismatch`。
 - **quote 否定极性翻转**：引句 "does require labels" vs 原文 "does **not** require labels" → 极性相反 → `claim_1_quote_polarity_flip`。
 - **一致的非逐字引句**："95% accuracy" vs 原文 "95 percent accuracy" → 数字一致、极性一致 → 模糊命中接受（`match=fuzzy_weak`），不误报。
 - **空白两票制**：单票 `[1]` → `gap_under_supported`；双票但词面零交集 → `gap_not_derived`；经 comparison_matrix 行取 limitation 的两票正例通过。

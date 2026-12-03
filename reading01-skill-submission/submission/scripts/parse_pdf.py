@@ -807,7 +807,11 @@ def mark_chrome(blocks: list, page_dims: dict, margin_ratio: float = 0.08,
         if idx in kinds:
             continue
         _, h = page_dims.get(b["page"], (0, 0))
-        if h <= 0 or b["y0"] < h * (1.0 - margin_ratio):
+        # Judge the block centre, not its top edge: a bottom page number can sit
+        # a few points above the 8% band boundary (this paper: y0=724.4 vs
+        # 0.92*792=728.6) and would otherwise leak into the body-text dump.
+        cy = (b["y0"] + b["y1"]) / 2.0
+        if h <= 0 or cy < h * (1.0 - margin_ratio):
             continue
         if re.fullmatch(r"[0-9]{1,4}|[ivxlcdmIVXLCDM]{1,6}", b["text"].strip()):
             kinds[idx] = "page_number"
@@ -1104,7 +1108,7 @@ _HEADING_RE = re.compile(
 # title words and a larger-than-body font, so TOC listings and sentences
 # like "A New York Times article" never qualify.
 _APPENDIX_HEADING_RE = re.compile(
-    r"^[A-H]\s+[A-Z][A-Za-z]*(?:\s+[A-Za-z0-9][A-Za-z0-9'’\-]*){1,11}$"
+    r"^[A-H]\s+[A-Z][A-Za-z]*(?:\s+[A-Za-z0-9][A-Za-z0-9'’\-]*){0,11}$"
 )
 
 # Caption numbers may be dotted ("Table 6.2") or appendix-lettered
@@ -1120,6 +1124,7 @@ _CAPTION_RE = re.compile(
 
 _REF_MARKER_RE = re.compile(
     r"^\[\d+(?:\s*[-,]\s*\d+)*\]|^\[[A-Z][A-Za-z0-9+.\- ]{0,40}\]"
+    r"|^\d{1,3}\.\s"
 )
 
 
@@ -1181,7 +1186,12 @@ def _is_heading_text(text: str) -> bool:
     first = re.search(r"[^\W\d_]", remainder, re.UNICODE)
     if not first:
         return False
-    if first.group(0).isascii() and not first.group(0).isupper():
+    if first.group(0).isascii():
+        if not first.group(0).isupper():
+            return False
+    elif not re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", first.group(0)):
+        # Non-ASCII, non-CJK letters (Greek "α", Cyrillic, math symbols) mark a
+        # formula fragment such as "1 + α X", never a section heading.
         return False
     # Four-digit years are dates/reference lines, not section numbers.
     if re.match(r"^(?:19|20)\d{2}\.", text):
@@ -1249,8 +1259,13 @@ def _is_reference_heading(text: str) -> bool:
     letters ("R EFERENCES"); normalise before comparing.
     """
     value = re.sub(r"^\d+(?:\.\d+)*[\.\)]?\s*", "", text.strip())
-    value = re.sub(r"\s+", "", value).strip(" .:：")
-    return value.lower() in {"reference", "references", "bibliography", "参考文献"}
+    value = re.sub(r"\s+", "", value).strip(" .:：").lower()
+    if value in {"reference", "references", "bibliography", "参考文献"}:
+        return True
+    # Science/arXiv single-column papers print "References and Notes" (or the
+    # reversed form); accept the space-stripped variants explicitly so the
+    # reference section still opens instead of leaking entries into the body.
+    return value in {"referencesandnotes", "notesandreferences"}
 
 
 def _is_caption_text(text: str) -> bool:
@@ -1496,7 +1511,14 @@ def _lettered_appendix_heading(b: dict, blocks: list, toc_numbers: dict,
             or len(text) > 80 or re.search(r"[.!?。！？]", text)):
         return False
     words = norm.split()[1:]
-    if sum(1 for w in words if w[:1].isupper() and w[:1].isalpha()) < 2:
+    cap_words = [w for w in words if w[:1].isupper() and w[:1].isalpha()]
+    # A single-title appendix ("E ImageNet") has only one capitalised word.
+    # Accept it when the word itself is a camel-case or all-caps token, while
+    # still rejecting prose like "A recent study" (no capitalised word).
+    single_word_title = (len(words) == 1 and bool(words)
+                         and (re.search(r"[a-z][A-Z]", words[0])
+                              or (words[0].isupper() and len(words[0]) >= 2)))
+    if len(cap_words) < 2 and not single_word_title:
         return False
     for other in toc_numbers.get(b["page"], []):
         if (abs((other["y0"] + other["y1"]) - (b["y0"] + b["y1"])) <= 8
@@ -1618,6 +1640,7 @@ def classify_blocks(blocks: list) -> list:
                  and not re.search(r"[.!?。！？]$", text)
                  and not _REF_MARKER_RE.match(text))
                 or bool(_REF_END_APPENDIX_RE.match(norm))
+                or _lettered_appendix_heading(b, blocks, toc_numbers, page_med_h)
                 or _ends_refs_heading(norm, b.get("x0"), refs_base_x0)))
             if ends_refs:
                 # An explicit "Appendix for ..." section header ends the
@@ -1735,7 +1758,16 @@ def _build_sections(blocks: list) -> list:
             # Letterspaced display type extracts as "1 I NTRODUCTION"; collapse
             # it for the heading label (the underlying block keeps the raw text
             # so evidence quotes still match the dump).
-            sections.append({"heading": _collapse_letterspacing(b["text"].strip()),
+            raw = b["text"].strip()
+            # Lettered appendix headings keep their leading letter separated
+            # ("A Experiments on MNIST"); _collapse_letterspacing would glue
+            # the letter to the title ("AExperiments on MNIST").
+            if (_APPENDIX_HEADING_RE.match(raw)
+                    or _APPENDIX_HEADING_RE.match(_collapse_appendix(raw))):
+                label = _collapse_appendix(raw)
+            else:
+                label = _collapse_letterspacing(raw)
+            sections.append({"heading": label,
                              "page": b["page"], "level": level,
                              "block": b["id"]})
     if not sections and blocks:
@@ -2205,7 +2237,9 @@ def _table_grid_has_data(rows: list) -> bool:
     if punct / len(cells) > 0.20:
         return False
     formula_like = sum(1 for cell in cells
-                       if "=" in cell or re.search(r"\b(?:sin|cos|tan|log|lim|sum)\b", cell, re.I))
+                       if ("=" in cell
+                           or re.search(r"\b(?:sin|cos|tan|log|lim|sum|exp|ln)\b", cell, re.I)
+                           or re.search(r"[\u0391-\u03c9\u2200-\u22ff]", cell)))
     return formula_like / len(cells) <= 0.20
 
 
@@ -3474,7 +3508,15 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
         if _AFFIL_KEYWORDS.search(t) or t.startswith("{"):
             affil_lines.append(t)
             affil_blocks.append(b.get("id", ""))
-        elif len(t.split()) <= 12 and not re.search(r"[.!?。！？]\s*$", t):
+            continue
+        if len(t.split()) > 40 or re.search(r"[.!?。！？]\s*$", t):
+            continue
+        # Authors precede the affiliation band; once the band has started,
+        # only a clearly name-like line (two or more initials, e.g.
+        # "G. E. Hinton") counts as a further author.  This keeps the
+        # abstract/body prose of papers without an "Abstract" heading out of
+        # the author list.
+        if not affil_lines or len(re.findall(r"\b[A-Z]\.", t)) >= 2:
             author_lines.append(t)
             author_blocks.append(b.get("id", ""))
         # Long sentence-like lines are abstract/body text, never authors.
@@ -3561,6 +3603,38 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
                 abstract_blocks.append(b.get("id", ""))
                 if len(abstract) > 1800:
                     break
+    if cut is None and not abstract:
+        # Science/arXiv-v1 single-column papers often omit the "Abstract"
+        # heading.  The abstract is then the first indented paragraph below the
+        # title/author/affiliation band; it ends where the left edge shifts to
+        # the body margin (or at the first heading).  Only text blocks sharing
+        # the first paragraph's left edge are taken, so the main body is not
+        # absorbed by accident.
+        meta_ids = set(title_blocks) | set(author_blocks) | set(affil_blocks)
+        meta_bottom = max((b["y1"] for b in page1 if b.get("id") in meta_ids),
+                          default=(title_y1 or 0.0))
+        start = None
+        for b in page1:
+            if (b.get("type") == "text" and b["y0"] >= meta_bottom - 2
+                    and (b["x1"] - b["x0"]) > 0):
+                start = b
+                break
+        if start is not None:
+            edge = start["x0"]
+            for b in page1:
+                if b["y0"] < start["y0"]:
+                    continue
+                if b.get("type") == "heading":
+                    break
+                if b.get("type") != "text":
+                    continue
+                if abs(b["x0"] - edge) > 6.0:
+                    break
+                abstract += b["text"].strip() + " "
+                abstract_blocks.append(b.get("id", ""))
+                if len(abstract) > 1800:
+                    break
+            abstract = abstract.strip()
     locators = {
         "title": {"page": 1 if title else None, "blocks": [b for b in title_blocks if b]},
         "authors": {"page": 1 if authors else None, "blocks": [b for b in author_blocks if b]},

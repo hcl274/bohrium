@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 1.3.8
+
+- 纯文本/HTML 材料发现跳过 task.md（prepare.py）：`find_material` 按字母序扫描目录时，`task.md`（任务说明）会抢在真实材料（`vit.md` 等）之前被当作正文。现在 `discover_inputs` 归类的 `task_md` 一律排除，材料发现只取科研材料文件（ViT 全文首测复现：准备阶段曾把 task.md 切成 3 段、方向误判 zh2en）。
+- S7 术语一致率不再把「未译段」计为术语不一致（verify.py）：`check_glossary_consistency` 只核对有译文的段落，无译文或 `〔待补:〕/〔未译:〕` 占位段跳过。此前部分翻译时，case 自带术语在未译章节出现会被当作 mismatch（BERT 旧案例 8 条术语一致率被压到 0.125；修复后按「术语出现的每段*译文*内出现」口径统计）。
+- 标题块尾巴无作者信号时不再伪造作者（finalize.py）：`_extract_authors_from_tail` 在尾巴里没有 `∗†‡§`/邮箱/花括号机构块时直接返回空。此前 ViT 标题 "An Image is Worth 16x16 Words: Transformers…" 的尾巴被逐词当人名簇，伪造 authors="Words Transformers, Image Recognition, Scale"；现在 authors 置空并诚实标注（title 仍为启发式前缀 "An Image is Worth"，数字内嵌标题的截断为已知限制）。
+- selftest 新增回归：`material_skips_task_md`、`title_embedded_number`、`glossary_skip_untranslated`；原 15+ 组全部保持通过。
+- 版本 1.3.7 → 1.3.8（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.7
 
 - 标题块验收修复（finalize.py，attention.pdf v7 回归）：标题行与 arXiv 前缀合并时（"Attention Is All You Need arXiv:1706.03762v7 [cs.CL] 2 Aug 2023 Ashish Vaswani∗ …"），`_title_run_accepted` 曾因 run 之后是 arXiv/日期类 token 而整行拒收，回退到错误行（title="Conference on Neural Information Processing Systems NIPS"、authors="Long Beach"）。现在 arXiv:…/[cs.CL]/年份/月份/日期与作者标记粘连名（"Vaswani∗"）都视为「可裁剪尾巴」：title 取 run 本身、尾巴交给作者解析（纯数字括号 "[12]" 引用不算尾巴）；run 内混入月份等日期水印时从该 token 处截断。

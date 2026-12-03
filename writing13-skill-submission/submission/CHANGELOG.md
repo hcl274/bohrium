@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.2 — 2026-12-03
+
+修复（ViT / arXiv 2010.11929 ICLR2021 多文件真实工程第三轮自测发现）：
+
+- `latexmk` 作为默认驱动时未指定底层引擎，站点级 `latexmkrc`（实测 `/etc/LatexMk` 含 `$pdf_mode = 4`）会替 latexmk 选择 lualatex；ViT 主文件用 `\usepackage[pdftex]{graphicx}` 且 iclr2021 模板用 `\pdfpagewidth/\pdfcolorstack` 等 pdfTeX 专用原语，lualatex 产生 `.log` 后失败——「引擎未产生日志」的驱动级回退条件不成立，导致默认链误报 50 余条 undefined_cs/undefined_cite 而直接引擎 pdflatex 本可一次编译成功。
+- 新增 `_latexmk_sub_engine`：latexmk 驱动时按直引擎链同规则钉住底层引擎（unicode/CJK → xelatex→lualatex；否则 → pdflatex→xelatex→lualatex），`_engine_args` 对 latexmk 追加 `-pdf`/`-xelatex`/`-lualatex` 显式选引擎；`_build_sequence`/`_run_engine` 透传该选择；latexmk 驱动级失败后的直引擎回退同样按该偏好选引擎（不再机械优先 xelatex）。
+- `selftest` 的缺字夹具 `_selftest_check_glyph_warning` 直接调用 `cmd_check`，后者会把 `result.json` 写到继承自进程 env 的 `WEEKLY_OUTPUT_DIR`——诊断命令会静默覆盖调用方正在交付的 `output/result.json`。现在夹具临时把 `WEEKLY_OUTPUT_DIR` 指到自己的 tmp/output，结束后恢复。
+- 验证：ViT 多文件工程（main.tex + 01~06 节 + math_commands.tex + vtab_table.tex + transvolution.bib + main.bbl + iclr2021 stys + images/）默认链 latexmk→pdflatex 驱动一次收敛（22 页 PDF、0 未解析引用/文献）；case.json 指定 pdflatex 直引擎链 engine→bib→engine×3 同源两构建 `byte_identical=true`；伪造 latexmk 驱动级失败验证回退链标 superseded→pdflatex 成功；selftest（9 夹具 + 缺字回归）与坏工程集 5/5 无回归。
+
 ## 1.8.1 — 2026-12-03
 
 修复（DCGAN / arXiv 1511.06434 ICLR2016 真实工程端到端自测发现）：

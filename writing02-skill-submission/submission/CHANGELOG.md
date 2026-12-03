@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2 — 2026-12-03
+
+- 修复（乘号紧凑数字盲点，ViT 真实论文文本自测发现）：`16x16`（字母 x 两侧都是数字）此前完全不被识别为数字 span，`16x16→14x16` 这类改动 protected_changed 与 number_fabricated 双双漏报；`16×16`（× 符号）也只被拆成两个裸 `16` 碎片。现新增 `_MULTIPLY_NUM_RE`，把 `16x16/16×16/2 × 2/16x16x3` 等紧凑乘号数字整体注册为一个 `number` span（内部数字不再单独注册）；要求两侧都有数字，故 `4× upscaling`、`10,000×` 等单侧乘号仍按裸数字注册，行为不变。
+- 修复（否定移除误报，ViT 真实文本自测发现）：`is not necessary → is unnecessary` 这类保留否定的合法形态改写被误判 `negation_removed` 并被 repair 回退。`_NEGATION_RE` 补充 `cannot/without/none 族/n't 缩写/常见形态否定（unnecessary/unable/impossible/insufficient 等）`，改文仍含否定语义时不再误报；`cannot` 被直接删成肯定句则新增可被拒绝。
+- selftest 扩展：负路径 37 → 39 例（新增 `multiply_token_tampering`、`cannot_negation_removal`），对照 8 → 9 例（新增 `control_negation_merged_unnecessary`），检测断言 8 → 9 例（新增 `number_multiply_token`），`all_passed=true`。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.4.2；SKILL.md 同步否定标记与乘号数字保护说明。
+
 ## 1.4.1 — 2026-12-03
 
 - 修复（保护 span 子串掩盖漏报，SRGAN/CycleGAN 真实论文文本自测发现）：protected_changed 的朴素子串查找会让裸数字 span 被更长数字掩盖——真实用例「`4× upscaling` → `8× upscaling`」与同段引用 `[49, 33, 5]` 并存时，`4` 在 `49` 里被误认为“仍存在”而放行。现按数字边界匹配（span 两侧不得是数字字符），`4` 不再被 `49` 掩盖；图表指向 span 尾部加字母/数字前瞻（`Figure 1` 不被 `Figure 10` 掩盖）；repair 定位与新增数字定位同步使用该匹配，避免回退到错误句子。

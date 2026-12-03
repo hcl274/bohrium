@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.6.1)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.6.2)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
 自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
@@ -2349,7 +2349,7 @@ SECTION_HEADING_KEYWORDS = {
     "setup": ("设置", "环境", "硬件", "种子", "setup", "environment", "hardware", "seed"),
     "parameters": ("参数", "超参", "parameter", "hyperparameter"),
     "baseline": ("基线", "对照", "评价", "指标", "baseline", "comparison", "evaluation", "metric"),
-    "reproducibility": ("复现", "复做", "可复现", "reproducib", "reproduce"),
+    "reproducibility": ("复现", "复做", "可复现", "reproduc"),
     # 限制属于复现与限制要素：正文常单列「限制与待确认」节
 }
 SECTION_HEADING_HINTS = {
@@ -3337,7 +3337,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.6.1"},
+        "script_versions": {"methods.py": "2.6.2"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)

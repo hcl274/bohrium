@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.2.3 — 2026-12-03
+
+- **修复 AUTO_EXTRACT 数值实体（value）正则对百分比的漏报**：`_AUTO_VALUE_RE` 尾部用 `\b` 收口，而 `%` 是非单词字符，`\b` 在 `%` 之后永远无边界，导致 ML 论文中最常见的数值结果（如 "2.86%"/"4.9%"/"15%"/"80.5%"）全部无法命中，`value` 节点、`reports_value` 边与 `values_by_paper` 自动查询随之空转。现改为 `(?![A-Za-z0-9])` 收口（对 F1/BLEU/EM/ppl/points 等单词单位行为不变），百分比数值可正常抽取。AdamW×BatchNorm 第三轮自测 AUTO_EXTRACT 兜底路径复测通过（fail 0，status=partial 按设计封顶）。
+- 版本 1.2.2 → 1.2.3（graph.py / build_corpus.py / SKILL.md frontmatter）。selftest 17/17 负例 + 正例全通过。
+
 ## v1.2.2 — 2026-12-03
 
 - **修复 AUTO_EXTRACT 兜底查询的 results/evidence 越界**：v1.2.1 只给补位查询补了 evidence，但 `results` 仍为全量、`evidence.covers` 只覆盖前 20 条（hub 邻居查询同理只覆盖前 10 条），当孤立节点/邻居超过截断上限时仍会被自家 check 记 `query_evidence_partial_coverage`（DCGAN×SRGAN 兜底实测 fail 1）。现 results 与 evidence 同界截断，并在孤立节点为空时退化为全量节点查询（避免空 results 触发 `missing_results`），AUTO_EXTRACT 基线实测 fail 0。

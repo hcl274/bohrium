@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.5.2 — 2026-12-03
+
+修复（ViT 真实论文第三轮全流程自测发现，`skill-tests3/writing04/input-r3`，case `w04-vit-refs-001`）：
+
+- **BibTeX 引号字段值解析错误（关键修复）**：`_parse_bib_fields` 用同一个 `depth` 计数器处理 `{...}` 与 `"..."` 两种字段值，当 `open_ch == close_ch == '"'` 时，闭合引号先命中 `if ch == open_ch` 分支被当作「再开一层」，`elif` 的终止分支永远到不了，导致引号字段值吞掉条目剩余全部字段。真实影响：`devlin19-bert`/`wang2019-preLN`（题名与作者均为引号值）被解析成 title=整段剩余文本、authors/year/venue 全空（check 报 `missing_authors`），`parkhi2012-pets` 的 author 吞掉 title/year（静默损坏，无警告），`abnar2020quantifying` 的 venue 残留尾部引号。1.5.2 起引号值按「第一个不在 `{...}` 花括号组内的 `"` 为终止」解析（`brace_depth` 单独计数，`{BERT}` 这类题名内花括号不受影响），花括号值逻辑不变。自测/文档同步。
+- **版本号 1.5.1→1.5.2**。
+
 ## 1.5.1 — 2026-12-03
 
 修复（DCGAN 真实论文全流程自测发现，`skill-tests3/writing04/input-new`，case `w04-dcgan-refs-001`）：

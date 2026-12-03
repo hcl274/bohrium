@@ -1001,8 +1001,13 @@ def find_material(in_dir: Path):
     disc = C.discover_inputs(in_dir)
     if disc["pdfs"]:
         return "pdf", in_dir / disc["pdfs"][0], ""
+    # task.md / *.task.md 是任务说明，不是科研材料；纯文本/HTML 材料发现必须跳过，
+    # 否则同一目录下 task.md 会按字母序抢在真实材料（vit.md 等）前面被误当作正文。
+    task_md_rel = set(disc.get("task_md", []))
     # look for plain-text / markdown / docx / html material
     for rel in disc["files"]:
+        if rel in task_md_rel:
+            continue
         p = in_dir / rel
         low = p.name.lower()
         if low.endswith((".txt", ".md", ".markdown")):
@@ -1637,6 +1642,55 @@ def cmd_selftest() -> dict:
             "errors": len(neg.get("errors", [])),
             "title_degradation_recorded": any(
                 d.get("where") == "finalize.title_meta" for d in neg.get("degradations", [])),
+        }
+
+        # --- v1.3.8 回归：纯文本材料发现跳过 task.md（任务说明不是科研材料） ---
+        # 同一目录同时放 task.md 与 paper.txt 时，find_material 必须取 paper.txt
+        # 而非按字母序抢先的 task.md（此前 ViT 全文测试曾把 task.md 当正文）。
+        in_dir7 = base / "in_matpick"; wk7 = base / "work_matpick"; out7 = base / "out_matpick"
+        in_dir7.mkdir(parents=True)
+        (in_dir7 / "case.json").write_text(json.dumps({"case_id": "selftest-matpick"}), encoding="utf-8")
+        (in_dir7 / "task.md").write_text("# Task\n\n这是一段任务说明，不是正文。\n", encoding="utf-8")
+        (in_dir7 / "paper.txt").write_text(
+            "Paper Title\n\nThis is the real material with 42 datasets.\n", encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir7)
+        _os.environ[C._ENV_WORK] = str(wk7)
+        _os.environ[C._ENV_OUTPUT] = str(out7)
+        main(["run"])
+        seg7 = C.read_json(wk7 / "segments.json", {})
+        results["material_skips_task_md"] = {
+            "file": seg7.get("meta", {}).get("file", ""),
+            "ok": (seg7.get("meta", {}).get("file", "").endswith("paper.txt")
+                   and any("real material" in s.get("text", "") for s in seg7.get("segments", []))),
+        }
+
+        # --- v1.3.8 回归：标题内嵌数字不得被误解析为作者簇 ---
+        segs_vit = [{"id": "S0001-001", "page": 1, "col": 0, "type": "text",
+                     "text": "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale"}]
+        vit_meta = F._title_meta(segs_vit)
+        results["title_embedded_number"] = {
+            "title": vit_meta["title"],
+            "authors": vit_meta["authors"],
+            "ok": (vit_meta["authors"] == ""
+                   and "@" not in vit_meta["authors"]
+                   and "Scale" not in vit_meta["authors"]),
+        }
+
+        # --- v1.3.8 回归：S7 术语一致率不把「未译段」计为术语不一致 ---
+        gloss_segs = [
+            {"id": "S0001-001", "page": 1, "type": "text", "text": "Vision Transformer performs well."},
+            {"id": "S0001-002", "page": 1, "type": "text", "text": "Vision Transformer needs data."},
+        ]
+        gloss = [{"source": "Vision Transformer", "target": "视觉Transformer",
+                  "status": "locked", "evidence": {"quote": "Vision Transformer"}}]
+        gloss_tid = {"S0001-001": {"id": "S0001-001", "zh": "视觉Transformer 表现良好。",
+                                   "status": "done", "basis": "按术语表"}}
+        gloss_r = V.check_glossary_consistency(gloss_segs, gloss_tid, gloss)
+        results["glossary_skip_untranslated"] = {
+            "ratio": gloss_r.get("ratio"),
+            "src_hits": gloss_r.get("checked_terms", [{}])[0].get("src_hits"),
+            "ok": (gloss_r.get("ratio") == 1.0
+                   and gloss_r.get("checked_terms", [{}])[0].get("src_hits") == 1),
         }
     finally:
         for k, v in env_backup.items():

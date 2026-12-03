@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.7（2026-12-03）
+
+修复（U-Net 全文 md 新论文首测发现，本轮首测）：
+
+- **相对输入目录不再双前缀**：`discover_inputs` 此前返回「相对 CWD 且自带 root 前缀」的路径，`_find_material`/`_read_case` 再拼 `in_dir / rel` 导致路径重复（`input-r3/input-r3/task.md`），文件读取为空 → 0 段。现在返回相对 `root` 的路径（`path.relative_to(root)`），绝对/相对输入目录均正确。
+- **文本输入不再把 task.md 当材料**：纯文本/HTML/DOCX 材料扫描此前遍历全部文件，`task.md` 按字典序排在 `unet-paper.md` 前被误选为论文正文。现在跳过 `case_json`/`task_md` 控制文件，只从研究材料中选取。
+- **无空行的紧凑 Markdown 不再被标题守卫吞掉正文**：`_segments_from_text` 按空行切段时，一个「每行一段、无空行」的 PDF→MD 转写会把整篇文档并成一个巨段落，首行 `# 标题` 守卫误把整篇正文一起丢弃 → 0 段。现在检测「仅一个多行段落且含 `#`/`>` 标记」的情况按行切分，标题行可被单独丢弃、标题行保留章节跟踪；同时首行 h1 守卫改为只剥标题行、保留后续行（包裹式首段不再整段丢失）。
+- **去重键计入 conditions**：`dedup_rules.md` 规则 3「不同 conditions 不合并」，但 `_dedup_check` 只看 subject+predicate+object，会把同主体同关系、不同数据集/条件的合法断言误报为重复。现在去重键 = subject|predicate|object|conditions，仅真正同条件的条目判重复。
+- **demo 合成模式清理残留断言草稿**：1.1.2 只在真实 PDF 分支清理 `part_*.json`/`assertions.json`；复用同一 work 目录跑合成 demo 时会把上一轮真实案例的草稿混进来（28 断言/8 fail 而非 20/0）。现在两分支都在 demo 开头统一清理残留草稿，demo 输出只反映自身样例断言。
+- 版本 1.1.6 → 1.1.7（SKILL.md frontmatter、脚本工具版本、README、example_result.json）。
+
+验证：U-Net md（72 行无空行）extract 得到 67 段、title/authors/year/venue/doi/url 均来自 case.json；相对/绝对输入目录两条路径 source_file 不再重复前缀；task.md 不再被选为材料；selftest 7/7 + 20 条样例回归 + v1.1.3/1.1.4/1.1.5/1.1.6 回归组全部通过；demo 合成（脏 work 目录复测 20/0、status=ok）与真实 PDF 两路径 exit 0；8 条 U-Net 断言 + 8 证据 check fail 0、finalize status=ok。
+
 ## 1.1.6（2026-12-01）
 
 修复（lora.pdf 真实论文测试发现）：

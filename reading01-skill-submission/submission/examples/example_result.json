@@ -289,9 +289,9 @@
     "requests": 0,
     "elapsed_seconds": 0,
     "script_versions": {
-      "_common": "1.10.7",
-      "parse_pdf": "1.10.7",
-      "finalize": "1.10.7"
+      "_common": "1.10.8",
+      "parse_pdf": "1.10.8",
+      "finalize": "1.10.8"
     }
   },
   "output_contract": {

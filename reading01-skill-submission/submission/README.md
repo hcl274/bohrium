@@ -1,6 +1,6 @@
 # scientific-pdf-evidence-extractor
 
-面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.10.7）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单。本包不含官方案例、答案、得分或反馈；`characterization.json` 是本包自带的可复现自查材料，`docs/usage-gain.md` 给出真实案例的“裸 pdftotext 基线 vs 本包”量化对照。
+面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.10.8）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单。本包不含官方案例、答案、得分或反馈；`characterization.json` 是本包自带的可复现自查材料，`docs/usage-gain.md` 给出真实案例的“裸 pdftotext 基线 vs 本包”量化对照。
 
 ## 安装与依赖
 
@@ -39,6 +39,8 @@ v1.10 新增（真实论文端到端回归修复）：arXiv 首页旋转元数�
 v1.10.3 新增（gpt3.pdf 75 页真实论文回归修复）：作者列表全量保留（31 位作者不再截断，1200 字符宽松上限）；字母编号附录标题 "A Details of …" – "H …" 识别为章节（TOC 同名列靠字号/页码伴随块排除，不重复计数）；≥3 位数字开头的句子式伪标题（"1633. He learned …"）不再误判；表格/图题注支持字母编号（"Table C.1: …"、"Figure G.20: …"），带子编号的交叉引用句（"Table 2.1 shows …"）不再误判为题注而冒号后动词开头的真题注保留；无墨迹的附录文本框图输出 bbox=null 的 caption-only 图条目（`kind` 标注，不虚构图像）；未被认领的 Table 题注经“首单元格短行 run”救援重建网格（Table 6.2 右侧长词表整格保留）。
 
 v1.10.4 新增（lora.pdf 26 页 arXiv:2106.09685v2 真实论文回归修复）：表格行/单元格永不升级为章节（分类前按短单元格垂直 run 标记 `table_run`，"Method" 表头与 "1.7 M" 数据单元格不再成伪标题，正文真标题与字母附录标题受保护）；标题按“最上方最大字号行 + 紧随续行”重建，字母间距链先归一（"L O RA:"→"LORA:"、"L AN -"+"GUAGE …"→"LANGUAGE …"），大小写由正文语料恢复（"LORA"→"LoRA"），首页混合版式两行标题完整合并；作者区以 Abstract 标题为界（"A BSTRUCT" 经同一归一化识别），邮箱/"(Version 2)"/摘要正文不再混入 authors，摘要字段恢复；字母附录标题 "A L ARGE L ANGUAGE M ODELS …" 在参考文献区内正确结束 refs（H "L OW -R ANK" 同样识别，A–H 共 8 个）；多面板图按 "Figure N:" 题注合并为单条（bbox 取并集，panel_count 标注），无题注墨迹碎片不再作为图条目输出，首页右栏图注与左栏正文融合块按宽间距切分（Figure 1 恢复，8 幅图全部带题注）。
+
+v1.10.8 修复（dropout.pdf 自测发现，6 处）：Science 式 "References and Notes" 参考文献章节与 "N. " 编号条目识别（20 条全量）；无 Abstract 标题页的 authors/abstract 分段（5 位作者与摘要恢复，摘要正文不再混入作者）；字母附录 "E ImageNet" 单标题与 "A Experiments on MNIST" 字距粘连修复（A–H 8 个全量）；希腊字母公式碎片不再成伪标题/伪表格（"1 + α X" 标题、LRN 伪表格均去除）；底部页码按块中心入侧车（18 个页码不再混入正文）。
 
 v1.10.7 修复（faster-rcnn.pdf 自测发现，3 处）：① `_is_heading_text` 把 `N. `（数字+句点+空格）开头的长句流脚注一并拒绝为标题（此前只挡 `N ` 空格标记），脚注回到 `footnotes`/`extracted_chrome.md`；② `_record_parse_change` 不再每次丢弃既有 parse.anomaly 条目（改为 `parse()` 开头统一清空、函数内只追加），一次解析的表格/span/公式异常全部进 change_log；③ finalize 章节结构证据改引逐字源块（字母间距标题不再 C1 必失败）。其余同 v1.10.6。
 

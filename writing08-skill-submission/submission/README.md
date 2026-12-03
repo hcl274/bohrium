@@ -1,4 +1,4 @@
-# intro-related-work-writing（v1.4.1）
+# intro-related-work-writing（v1.4.2）
 
 基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），引用落在具体论断，交付可复核的来源清单与论断—来源映射。
 
@@ -6,7 +6,7 @@
 
 基础 Agent 写引言与相关工作的失败模式，本 Skill 用「模板 + 规则 + 机械核验」固定：
 
-1. 编造文献/作者/年份/数字 → 只用素材，缺失标 `unknown`；引句模糊匹配中数字 token 集合不一致或否定极性相反直接拒绝（`claim_N_quote_number_mismatch` / `claim_N_quote_polarity_flip`）。
+1. 编造文献/作者/年份/数字 → 只用素材，缺失标 `unknown`；引句模糊匹配中引句出现源窗口没有的数字或否定极性相反直接拒绝（`claim_N_quote_number_mismatch` / `claim_N_quote_polarity_flip`；诚实转述省略表号/图号等邻近数字不误拒）。
 2. 相关工作按年份逐篇罗列 → 分组矩阵（问题/方法/数据）+ `related_work_no_grouping` 校验。
 3. 空白凭空说"尚未研究" → 空白两票制：每个带引用空白句 ≥2 篇已引工作、每篇有非空 limitation，措辞与 limitation 词面交集 ≥2 个实词（`gap_under_supported` / `gap_not_derived`），并拦截无范围的绝对化空白写法（`gap_overclaims_literature`）。
 4. 贡献无锚点 → 每条贡献必须有 图/表/节/实验/结果/数据 锚点（`contributions_missing_anchor`）；贡献动词强度与论断映射匹配（8 类校准表，`contribution_verb_strength_mismatch`）。

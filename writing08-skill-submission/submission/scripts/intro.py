@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.4.1"
+__version__ = "1.4.2"
 
 import _common as C
 from citation_style import resolve_author_year
@@ -486,10 +486,11 @@ def _negation_polarity(text: str) -> str:
 def _quote_verify(entries, quote):
     """逐字核对优先；未逐字命中时做模糊匹配（token 相似度阈值 0.85/0.70）。
 
-    模糊命中必须同时通过两关：数字 token 集合一致、否定极性一致，
-    否则判「数值篡改/否定极性翻转」拒绝（返回 rejection 原因）；
-    0.85 以上为强模糊命中（match=fuzzy），0.70–0.85 为弱模糊命中
-    （match=fuzzy_weak，只用于定位提示）。纯 CJK 短引句不模糊匹配。
+    模糊命中必须同时通过两关：引句里的每个数字 token 都出现在匹配源窗口
+    （出现源窗口没有的数字 → 数值篡改）、否定极性一致（相反 → 极性翻转），
+    否则拒绝（返回 rejection 原因）；0.85 以上为强模糊命中（match=fuzzy），
+    0.70–0.85 为弱模糊命中（match=fuzzy_weak，只用于定位提示）。
+    纯 CJK 短引句不模糊匹配。
     """
     exact = _quote_locations(entries, quote)
     if exact:
@@ -513,7 +514,10 @@ def _quote_verify(entries, quote):
                 best_sim, best_doc, best_window = sim, doc, " ".join(window)
     if best_sim < 0.70:
         return [], None
-    if _number_tokens(quote_text) != _number_tokens(best_window):
+    # 数值篡改只拦「引句里出现了源窗口没有的数字」：诚实转述省略源句中的
+    # 表号/图号或邻近指标数字（如 "Table 1"）不应被误判为数字篡改。
+    quote_nums = _number_tokens(quote_text)
+    if not set(quote_nums) <= set(_number_tokens(best_window)):
         return [], "number_mismatch"
     if _negation_polarity(quote_text) != _negation_polarity(best_window):
         return [], "polarity_flip"
@@ -1106,7 +1110,7 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
                 # 引句必须逐字核对该引用来源自己的原文文件（text/pdf_text），
                 # 摘要条目不算原文文件；文件缺失时如实标 source_not_provided，
                 # 绝不冒充 found_in_cited_source。逐字未命中时走模糊匹配
-                # （阈值 0.85/0.70），数字 token 集合不一致 → number_mismatch、
+                # （阈值 0.85/0.70），引句出现源窗口没有的数字 → number_mismatch、
                 # 否定极性相反 → polarity_flip，二者直接拒绝（篡改拦截）。
                 cited_file_entries = {
                     number: [entry for entry in source_documents.get(str(number), [])
@@ -1384,6 +1388,19 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                        and q_fuzzy["evidence_checks"][0]["quote_locators"][0].get("match") in ("fuzzy", "fuzzy_weak")
                        and not any("mismatch" in x for x in q_fuzzy["issues"]))
 
+    # 数值拦截不误拒：诚实转述省略源句中的另一项指标数字（源窗口多一个数字），
+    # 只要引句里的每个数字都在源窗口，就应判 found_in_cited_source，而非 number_mismatch。
+    extra_num_docs = {
+        "1": [{"file": "evidence/a.txt", "access": "text",
+               "text": "The method achieves 95 percent accuracy and 42 errors on the test set."}],
+    }
+    q_extra_num = _run_checks(srcs, {"text": good_text},
+                              {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                           "quote": "The method achieves 95 percent accuracy on the test set."}]},
+                              "", extra_num_docs)
+    extra_num_ok = (q_extra_num["evidence_checks"][0]["quote_status"] == "found_in_cited_source"
+                    and not any("number_mismatch" in x for x in q_extra_num["issues"]))
+
     # access 纪律：metadata_only 及以下（second_hand）禁标 support=direct
     direct_bad = _run_checks(srcs, {"text": good_text},
                              {"claims": [{"claim": "规则方法", "source_numbers": [3], "anchor": "a",
@@ -1657,7 +1674,8 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                                  "english_vague_flagged": vague_en_ok},
         "quote_tamper_fixture": {"number_mismatch_flagged": number_tamper_ok,
                                  "polarity_flip_flagged": polarity_tamper_ok,
-                                 "fuzzy_consistent_accepted": fuzzy_accept_ok},
+                                 "fuzzy_consistent_accepted": fuzzy_accept_ok,
+                                 "extra_number_in_source_accepted": extra_num_ok},
         "access_fixture": {"direct_on_second_hand_flagged": direct_bad_ok,
                            "direct_on_excerpt_allowed": direct_ok_pass},
         "verb_strength_fixture": {"mismatch_flagged": verb_mismatch_ok},
@@ -1694,6 +1712,7 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                               and gap_vote_ok and gap_lex_ok and gap_matrix_ok
                               and overclaim_ok and placeholder_ok and vague_en_ok
                               and number_tamper_ok and polarity_tamper_ok and fuzzy_accept_ok
+                              and extra_num_ok
                               and direct_bad_ok and direct_ok_pass and verb_mismatch_ok
                               and bridge_flagged and bridge_kept
                               and gap_stop_neg_ok and gap_stop_pos_ok

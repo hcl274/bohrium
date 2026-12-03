@@ -39,7 +39,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -1210,7 +1210,7 @@ def cmd_demo(skill_root: Path, wk_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 _AUTO_VALUE_RE = re.compile(
-    r"(?<![\w.])([-+]?\d+(?:\.\d+)?\s*(?:%|BLEU|F1|EM|ppl|points?))\b", re.I)
+    r"(?<![\w.])([-+]?\d+(?:\.\d+)?\s*(?:%|BLEU|F1|EM|ppl|points?))(?![A-Za-z0-9])", re.I)
 _AUTO_METHOD_RE = re.compile(
     r"([A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,4})\s+(model|method|architecture|mechanism|attention|layer|network|embedding|objective)\b")
 _AUTO_DATASET_RE = re.compile(

@@ -251,9 +251,14 @@ def check_glossary_consistency(segments: list, tid_map: dict, glossary: list) ->
         for s in segments:
             if s.get("type") in ("formula", "ref"):
                 continue
+            zh = C.translation_text(tid_map.get(s["id"]))
+            # 尚未翻译的段落（无译文或待补/未译占位）不参与术语一致率判定：
+            # S7 语义是「术语出现的每段*译文*内出现」，未译段没有译文可核对，
+            # 不能计为术语不一致（否则部分翻译的文档会因未译段而全线误报）。
+            if not zh or _PLACEHOLDER_NOT_DONE.search(zh):
+                continue
             if src_term.lower() in s["text"].lower():
                 hits += 1
-                zh = C.translation_text(tid_map.get(s["id"]))
                 # 大小写不敏感：句首 "Machine learning" 与目标 "machine learning" 等价
                 if tgt_low in zh.lower():
                     consistent_hits += 1

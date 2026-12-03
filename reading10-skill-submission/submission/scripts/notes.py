@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.7）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.8）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.7"
+_VERSION = "1.3.8"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -946,8 +946,22 @@ def _find_embedded(node, depth=0):
 
 
 def _sections_from_text(text: str) -> list:
-    """Fallback: split plain text by blank lines; detect heading lines."""
-    paras = re.split(r"\n\s*\n", text)
+    """Fallback: split plain text by blank lines; detect heading lines.
+
+    Markdown ATX 标题行（行首 `#`）前后可能没有空行（转换器产出的 MD 常见），
+    先在其两侧补空行再按空行分段，避免无空行全文坍缩为单节（回归 1.3.8）。
+    """
+    _atx = re.compile(r"^#{1,6}[ \t]+\S")
+    _lines = []
+    for _ln in text.split("\n"):
+        if _atx.match(_ln):
+            if _lines and _lines[-1].strip():
+                _lines.append("")
+            _lines.append(_ln)
+            _lines.append("")
+        else:
+            _lines.append(_ln)
+    paras = re.split(r"\n\s*\n", "\n".join(_lines))
     sections = []
     uncertain = []
     seen_uncertain = set()
@@ -1300,7 +1314,11 @@ def _title_candidates_blocks(blocks: list, first_pages: int = 2) -> list:
 
 def _title_basic_ok(t: str) -> bool:
     """文本回退路径的标题形态过滤（与 _title_line_score 同口径的宽松版）。
-    字母间隔折叠后是摘要类标题行或单词的行（"A Bstract"→"ABSTRACT"）不作标题。"""
+    字母间隔折叠后是摘要类标题行或单词的行（"A Bstract"→"ABSTRACT"）不作标题。
+    Markdown 标题行（`# Batch Normalization: …`）先剥掉 `#` 再判标题形态
+    （回归 1.3.8）。"""
+    t = (t or "").strip()
+    t = re.sub(r"^#{1,6}[ \t]+", "", t)
     if not t or not (4 <= len(t) <= 200):
         return False
     if not (t[0].isupper() or re.search(r"[\u4e00-\u9fff]", t[0])):
@@ -1330,12 +1348,15 @@ def _extract_title(sections: list, meta: dict | None = None) -> str:
         t = (meta.get("title") or "").strip()
         if _title_basic_ok(t):
             return t[:200]
-    for s in sections:
-        if s.get("heading") == "Front matter":
-            for line in (s.get("text", "") or "").splitlines():
-                line = line.strip()
-                if _title_basic_ok(line):
-                    return line[:200]
+    front_candidates = [s for s in sections if s.get("heading") == "Front matter"]
+    if not front_candidates and sections:
+        # 无 Front matter（MD 首行即标题/元数据）时也扫首节正文找标题行（回归 1.3.8）。
+        front_candidates = [sections[0]]
+    for s in front_candidates:
+        for line in (s.get("text", "") or "").splitlines():
+            line = line.strip()
+            if _title_basic_ok(line):
+                return re.sub(r"^#{1,6}[ \t]+", "", line)[:200]
     for s in sections:
         if s.get("heading") != "Front matter":
             return s.get("heading", "")[:200]

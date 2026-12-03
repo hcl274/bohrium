@@ -1,6 +1,14 @@
 # CHANGELOG
 
-## 2.6.1（当前）
+## 2.6.2（当前）
+
+针对 AdamW 论文（Loshchilov & Hutter, ICLR 2019, arXiv:1711.05101）全新自测（skill-tests3/writing09/input-r3：config.yaml + notes.md〔第 4/5 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build 两轮→finalize）发现并保守修复：
+
+- **D01 复现章节标题误报**：`SECTION_HEADING_KEYWORDS["reproducibility"]` 的关键词 `reproducib`/`reproduce` 均不是 `Reproduction` 的子串（`reproduction` 第 8 个字符是 t 而非 e/i），导致 SKILL 示例标题「Reproduction and limitations」被判缺节 D01。改为 `reproduc` 前缀，覆盖 reproduce/reproduction/reproducible/reproducibility，不再误报。
+
+验证（adamw-methods-r3-001）：37 事实/0 冲突/0 缺口；终稿 17/17 数值溯源、0 N01/V01/X01/P02/N02/D0x/R01、37/37 quote 逐字命中、coverage.files_read=config.yaml/notes.md/train.log；W01 对 approximately/several 自写句拦截、`>` 引文行豁免验证通过；humanize 只动自写句（It is worth noting that 去除，引文行 in order to/robust and reliable 不动）验证通过；CIFAR-10/ImageNet32x32/arXiv:1711.05101v3/DOI 10.48550/arXiv.1711.05101/日期 2019-01-04 全部不误报。
+
+## 2.6.1
 
 针对 Adam 论文真实材料全新自测（skill-tests3/writing09/input-new：config.yaml + notes.md〔adam.txt 第 6 节逐字摘录〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build 两轮→finalize）发现并修复：
 

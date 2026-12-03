@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.7",
-    "prepare": "1.3.7",
-    "verify": "1.3.7",
-    "finalize": "1.3.7",
+    "_common": "1.3.8",
+    "prepare": "1.3.8",
+    "verify": "1.3.8",
+    "finalize": "1.3.8",
 }
 
 
@@ -309,7 +309,14 @@ def _extract_authors_from_tail(tail_tokens: list) -> str:
     v1.3.7 增强：上标作者标记与名字粘连（attention.pdf v7 的 "Vaswani∗"、
     "Gomez∗†"、"Polosukhin∗‡"）——先剥尾随标记，剥出名字入簇后立即 flush
     （标记 = 该作者簇的结束），不再把 "Ashish" 单独当成作者。
+    v1.3.8 修复：尾巴里没有任何作者信号（∗†‡§ / 邮箱 / 花括号机构块）时直接
+    返回空——标题内嵌数字 "An Image is Worth 16x16 Words: Transformers…" 的
+    尾巴 "16x16 Words: Transformers…" 曾被逐词当成人名簇，伪造出 authors=
+    "Words Transformers, Image Recognition, Scale"。
     """
+    tail_joined = " ".join(tail_tokens)
+    if not (_AUTHOR_MARKER_RE.search(tail_joined) or "@" in tail_joined or "{" in tail_joined):
+        return ""
     authors = []
     cur = []
     affil_mode = False

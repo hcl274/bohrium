@@ -1,7 +1,7 @@
 ---
 name: academic-language-polish
 description: 对学术文本（纯文本/Markdown/LaTeX 片段/章节稿）做逐句最小编辑润色，在保持原意、限定强度、数据、单位、引用编号、公式与图表指向不变的前提下修正语法/搭配/标点/语域，交付改后全文（polished.md）、逐处修改记录（changes.csv）与原文-改文对照（before_after.md）。当任务涉及学术润色、语言润色、语法修正、术语统一、学术语气、中英文表达时使用。触发词：润色、校对、polish、proofread、语法、术语统一、学术语言。不适用：纯内容问答、术语解释、翻译请求（无润色要求时）不应改写原文。
-version: 1.4.1
+version: 1.4.2
 license: MIT
 ---
 
@@ -32,14 +32,14 @@ license: MIT
 4. **机械核验**：`python3 /skills/weekly-skill/scripts/polish.py verify`。跑 `## Validation` 里的全部检查（保护 span/限定阶梯/因果升降格/否定范围与辖域/同义替换黑名单/新增数字溯源/相似度阈值/术语/五要素），写 `work/verification.json` 并回填 `result.verification`/`result.coverage`。
 5. **确定性回退**：`python3 /skills/weekly-skill/scripts/polish.py repair`。把“保护项被改/限定漂移/因果升降格/否定被改/同义替换/新增数字/重写冒充编辑”的句子级回退原文（无法逐句映射才整段回退），删除对应 change，重跑 verify；被回退的编辑显式写入 `verification.rejected_changes` 与 `work/rejected_changes.json`（不静默丢弃）；未命中机械失败的段落/句子不动。
 6. **无条件收尾（状态自洽）**：`python3 /skills/weekly-skill/scripts/polish.py finalize`。组装 `polished.md` + `changes.csv`（真实修改在前、未改句 no-change 覆盖度行附后）+ `before_after.md`，任务要求双语但缺 `bilingual.md` 时自动生成逐段原文/改文并列兜底稿；汇总 `missing_information`，由 `segments_polished/fail_count/missing_information` 算 `ok/partial/failed`，写 `result.json`（含 case_id 回退、语域识别、runtime 真实耗时）。
-7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字/单位/百分数/斜杠数字对/版本号/存储单位（175B/350GB/35MB/1.2TB）/千分位逗号数字（10,000/12,288）篡改、单位大小写（mM↔mm）、限定 L1–L5 阶梯升降、因果升降格、否定移除、否定辖域精确对、同义替换黑名单、凭空新增数字、整句重写冒充 grammar 修改（rewrite_not_edit/type_mismatch）、引用删除、图表指向改动、数学改动、中文限定、中文否定必须被拒；并断言 80.5%→number_unit、110M/340M 与 v1.1/v2.0 整体注册不拆碎片、存储单位与千分位数字整体注册不拆碎片、期刊论文信号压过 "abstract"、篡改存储单位/千分位数字被 verify 拒且 repair 回退原文且 rejected_changes 显式记录、6 例对照不误报（may→might 同级替换、否定改写保留否定、数字换位、普通同义替换等）、未改句生成 no-change 行），结果落盘 `result.verification.selftest`（merge 保留：verify/repair/finalize 均不覆盖，无论 selftest 先后运行都留在最终 result.json）。
+7. **负路径自测**：`python3 /skills/weekly-skill/scripts/polish.py selftest`（数字/单位/百分数/斜杠数字对/版本号/存储单位（175B/350GB/35MB/1.2TB）/千分位逗号数字（10,000/12,288）篡改、单位大小写（mM↔mm）、限定 L1–L5 阶梯升降、因果升降格、否定移除、否定辖域精确对、同义替换黑名单、凭空新增数字、整句重写冒充 grammar 修改（rewrite_not_edit/type_mismatch）、引用删除、图表指向改动、数学改动、中文限定、中文否定、乘号紧凑数字（16x16/16×16）篡改、cannot 否定移除必须被拒；并断言 80.5%→number_unit、110M/340M 与 v1.1/v2.0 整体注册不拆碎片、存储单位与千分位数字整体注册不拆碎片、乘号紧凑数字整体注册不拆碎片、期刊论文信号压过 "abstract"、篡改存储单位/千分位数字被 verify 拒且 repair 回退原文且 rejected_changes 显式记录、对照不误报（may→might 同级替换、否定改写保留否定、数字换位、普通同义替换、not necessary→unnecessary 形态否定保留等）、未改句生成 no-change 行），结果落盘 `result.verification.selftest`（merge 保留：verify/repair/finalize 均不覆盖，无论 selftest 先后运行都留在最终 result.json）。
 
 ## Validation
 
 1. **保护 span 逐字保留（单位大小写不折叠）**：数字、单位、`[12]` 引用编号、`$E=mc^2$` 公式、`Figure 1`/`Table 2` 图表指向必须逐字出现在改文中，否则 `protected_changed=<span>`（fail）。数字/单位 span 按数字边界匹配（两侧不得是数字字符），防止裸数字 span 被更长数字掩盖（如 `4×`→`8×` 时引用 `[49]` 里的 `4` 冒充存在）；图表指向 span 之后不得紧跟字母/数字（防 `Figure 1` 被 `Figure 10` 掩盖）。单位大小写有语义：`10 mM`≠`10 mm`、`10 mg`≠`10 MG`，一律按逐字检查，不折叠大小写。
 2. **限定强度守恒（L1–L5 五级阶梯，双向）**：`resources/hedging_lexicon.json` 的 `hedge_ladder` 给出 L1（最确定：prove/confirm/will/must/证实/证明…）到 L5（最弱：cannot be excluded/unclear/尚待…）的定级；同一句子内出现的最强层级向任何方向漂移都记 `hedge_strengthened`/`hedge_weakened`（fail）。另做次数级漂移检查：同一层级术语次数减少且更弱/更强层级术语新增（单向）也记 fail，防止同句内第二个同级词掩盖单处升降格（如 `will … and will not` 的第一处 `will→may`）。弱→强例子 `may→will`，强→弱例子 `proves→suggests`；同级替换（`may→might`）不报，只删一个强限定词而不加弱词不报。兼容旧的 `weak_hedging`/`strong_definite` 集合双向检查。
 3. **因果升降格（双向）**：`causal_pairs` 词对（associated with/linked to/correlated with ↔ cause/leads to/results in）一侧被删且另一侧新出现时，`associated→causes` 记 `causal_strengthened`（fail），`causes→associated` 记 `causal_weakened`（fail）。
-4. **否定范围保持（含辖域精确对）**：原文含 `not/no/neither/nor/never/不/无/非/未/没有/从未` 而改文删除时记 `negation_removed`（fail）；`negation_scope_pairs` 精确对双向检查：`not all`≠`none`、`did not show significant difference`≠`showed no difference`、`cannot be excluded`≠`is excluded`，一侧被删且另一侧新出现记 `negation_scope_changed`（fail）。
+4. **否定范围保持（含辖域精确对）**：原文含否定标记（`not/no/neither/nor/never`、`cannot`、`without`、`none/nothing/nobody/nowhere`、`n't` 缩写、常见形态否定 `unnecessary/unable/impossible/insufficient` 等、中文 `不/无/非/未/没有/从未`）而改文删除全部否定标记时记 `negation_removed`（fail）；`not necessary→unnecessary` 这类保留否定的形态改写不误报。`negation_scope_pairs` 精确对双向检查：`not all`≠`none`、`did not show significant difference`≠`showed no difference`、`cannot be excluded`≠`is excluded`，一侧被删且另一侧新出现记 `negation_scope_changed`（fail）。
 5. **同义替换黑名单（双向）**：`resources/synonym_blacklist.json` 中 `validate≠verify`、`estimate≠calculate`、`significant≠important` 等词对，一侧被删且另一侧新出现记 `synonym_blacklist=<a>-><b>`（fail）。
 6. **新增数字溯源**：改文中出现的数字/单位 span 必须逐字存在于原文同段，凭空出现记 `number_fabricated=<span>`（fail）；数字在段内换位不误报。
 7. **修改记录五要素 + 可回溯 + 相似度阈值**：`position/original/revised/type/reason` 非空；`type` 在 `edit_types` 词表内（`no_change` 只允许原文==改文）；`original` 能在原文中、`revised` 能在改文中逐字找到（找不到记 `unverifiable_original/revised` warning）。相似度用 difflib.SequenceMatcher：修改位置映射到单句时比较整句（<0.30 记 `rewrite_not_edit` fail，重写不得冒充最小编辑；`type=grammar` 且整句相似度 <0.75 记 `type_mismatch` fail）；映射不到单句时退化为原文/改文字段对比，片段 <10 字符跳过（防单介词替换误报）。
