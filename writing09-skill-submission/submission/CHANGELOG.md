@@ -1,6 +1,18 @@
 # CHANGELOG
 
-## 2.4.3（当前）
+## 2.5.0（当前）
+
+针对平台 standalone judge 崩溃（"Standalone evaluation failed: RuntimeError"，9 次 evaluation_error）的稳健性修复：
+
+- **默认关闭二进制工件**：finalize 默认不再生成 `methods.docx`/`methods_preview.pdf`（A/B 对照证明第 1 轮纯文本工件版本两次正常出分，含二进制工件的 v2.x 全部崩溃）；设置 `WEEKLY_METHODS_BINARIES=1` 才生成。
+- **result.json 精简**：evidence/facts 只保留 80 字符短引用；`primary_result.fact_map` 改为计数+指向 `outputs/fact_map.json`；契约 `source_map` 剥离 fact 内 quote 长文本；完整溯源数据保留在 fact_map.json/facts.md。
+- 输出形态回归 v1.0.0 的「纯文本工件」安全配置，同时保留 v2.x 的抽取/回映射/11 项校验能力。
+
+## 2.4.4
+
+- 脚本调用改为绝对路径 `/skills/weekly-skill/scripts/methods.py`（A/B 对照后判定与崩溃无关，但保留为正确约定）。
+
+## 2.4.3
 
 针对 LoRA 论文材料（lora.pdf）的噪声冲突与单位值/章节引用缺陷修复：
 
