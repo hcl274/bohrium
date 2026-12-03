@@ -1,0 +1,123 @@
+{
+  "checks": [
+    {
+      "id": "seg-001",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-002",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-003",
+      "pass": false,
+      "problems": [
+        "synonym_blacklist=important->significant"
+      ]
+    },
+    {
+      "id": "seg-004",
+      "pass": false,
+      "problems": [
+        "protected_changed=1.2TB (number_unit)",
+        "protected_changed=0.01% (number_unit)",
+        "number_fabricated=1.2 TB",
+        "number_fabricated=350 GB",
+        "number_fabricated=0.02%"
+      ]
+    },
+    {
+      "id": "seg-005",
+      "pass": false,
+      "problems": [
+        "protected_changed=[3] (citation)",
+        "negation_removed",
+        "hedge_weakened=always(L1)->shows(L3)"
+      ]
+    },
+    {
+      "id": "seg-006",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-007",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-003-s01",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-003-s03",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-004-s02",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-004-s03",
+      "pass": false,
+      "problems": [
+        "type_mismatch(sim=0.62,type=grammar)"
+      ]
+    },
+    {
+      "id": "seg-004-s04",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-005-s01",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-005-s02",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-007-s01",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-007-s02",
+      "pass": false,
+      "problems": [
+        "rewrite_not_edit(sim=0.08)",
+        "type_mismatch(sim=0.08,type=grammar)"
+      ]
+    }
+  ],
+  "fail_count": 5,
+  "warn_count": 0,
+  "segments_total": 7,
+  "segments_polished": 7,
+  "changes_count": 9,
+  "glossary_terms": 11,
+  "issues": [
+    "synonym_blacklist=important->significant",
+    "protected_changed=1.2TB (number_unit)",
+    "protected_changed=0.01% (number_unit)",
+    "number_fabricated=1.2 TB",
+    "number_fabricated=350 GB",
+    "number_fabricated=0.02%",
+    "protected_changed=[3] (citation)",
+    "negation_removed",
+    "hedge_weakened=always(L1)->shows(L3)",
+    "locked_term_missing=pre-trained model weights",
+    "type_mismatch(sim=0.62,type=grammar)",
+    "rewrite_not_edit(sim=0.08)",
+    "type_mismatch(sim=0.08,type=grammar)"
+  ],
+  "warnings": []
+}

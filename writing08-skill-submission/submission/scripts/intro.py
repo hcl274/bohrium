@@ -30,24 +30,79 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.3.2"
+__version__ = "1.4.1"
 
 import _common as C
 from citation_style import resolve_author_year
 from comparison_matrix import audit_gap_basis, audit_matrix
 
-BANNED_PHRASES = [
-    "近年来受到广泛关注", "随着人工智能的发展", "众所周知", "越来越多的研究",
-    "近年来取得了长足进步", "近年来取得长足进步", "革命性", "颠覆性", "重大突破",
-    "完全解决", "彻底克服", "随着深度学习的发展", "随着大模型的发展",
+# ---------------------------------------------------------------------------
+# 双语容差正则四组（原 BANNED_PHRASES 升级为四组带容差正则）：
+#   空转（VAGUE，7 条）→ banned_phrase_in；空白夸大（GAP_OVERCLAIM，6 条，空白段
+#   专用）→ gap_overclaims_literature；贡献夸大（CONTRIBUTION_OVERCLAIM，7 条，
+#   贡献段 + 本文自称）→ contribution_overclaim_in；占位符（PLACEHOLDER）→
+#   placeholder_in。全部忽略大小写，容忍常见修饰/连接词变体。
+# ---------------------------------------------------------------------------
+
+# 1) 空转铺垫（VAGUE）："in recent years"/"近年来…广泛关注" 等 7 条
+_BANNED_VAGUE = [
+    re.compile(r"近年来.{0,14}(?:受到|获得|赢得|引起|引发).{0,8}(?:广泛|高度|大量|越来越多的)?关注"),
+    re.compile(r"随着(?:人工智能|深度学习|大模型|大规模语言模型|AI).{0,6}的?(?:发展|兴起|出现|进步|成熟)"),
+    re.compile(r"众所周知"),
+    re.compile(r"越来越多的(?:研究|工作|论文|方法|学者)"),
+    re.compile(r"近年来.{0,14}(?:取得|获得|实现了?)(?:长足|飞速|迅速|巨大|显著)(?:进步|发展|成就|突破)"
+               r"|近年来.{0,8}(?:长足|飞速|迅速)发展"),
+    re.compile(r"(?:革命性|颠覆性|里程碑式|划时代)(?:的)?(?:突破|进展|成果|技术)?"),
+    re.compile(r"\bin recent years\b.{0,80}(?:attract(?:ed|ing)?\s+(?:significant|widespread|considerable|growing|increasing)\s+attention"
+               r"|has\s+become\s+(?:a\s+)?(?:hot|popular)\s+(?:topic|area))"
+               r"|\b(?:with|due to)\s+the\s+(?:rapid\s+)?development\s+of\s+(?:deep learning|artificial intelligence|large language models|LLMs?)\b"
+               r"|\bit is well[- ]known that\b", re.I),
 ]
+
+# 2) 研究空白夸大（GAP_OVERCLAIM）："no study has"/"尚无研究"/"首次" 等 6 条
+#    （空白段专用；被「所引/所审阅文献范围内」限定豁免）
+_GAP_OVERCLAIM = [
+    re.compile(r"尚无.{0,24}(?:研究|工作|文献|方法|报道)", re.I),
+    re.compile(r"(?:从未|无人|没有任何(?:研究|工作)).{0,20}(?:研究|探索|解决|报道|尝试)", re.I),
+    re.compile(r"(?:首次|率先|第一次|首度).{0,12}(?:提出|研究|探索|报道|证明|实现|解决)", re.I),
+    re.compile(r"\bno\s+(?:prior|previous|existing|published)?\s*(?:study|studies|work|research)\b"
+               r"(?:.{0,40}?\b(?:has|have)\b)?\s*(?:ever\s+)?"
+               r"(?:addressed|studied|examined|explored|investigated|solved|reported)\b", re.I),
+    re.compile(r"\b(?:this\s+is\s+)?the\s+first\s+(?:study|work|paper|method|approach)\s+(?:to|that|ever)\b"
+               r"|\bto\s+the\s+best\s+of\s+our\s+knowledge.{0,30}\b(?:no|none)\b", re.I),
+    re.compile(r"\blittle\s+(?:is\s+known|attention\s+has\s+been\s+paid|work\s+exists)\b"
+               r"|\bno\s+(?:prior|previous|existing)\s+(?:work|study|studies)\s+(?:on|of|about)\b", re.I),
+]
+
+# 3) 贡献夸大（CONTRIBUTION_OVERCLAIM）："outperforms all"/"彻底解决" 等 7 条
+#    （贡献段 + 全文「本文/we」自称句；不拦截有出处的"当时最佳"等相对表述）
+_CONTRIB_OVERCLAIM = [
+    re.compile(r"彻底(?:解决|克服|攻克|消除|根治)"),
+    re.compile(r"完全(?:解决|消除|克服|取代|攻克)"),
+    re.compile(r"(?:完美|无懈可击)(?:地)?(?:解决|实现|完成)"),
+    re.compile(r"(?:远超|远远优于|彻底超越)(?:所有|一切|任何)?(?:现有|已有|此前)?"),
+    re.compile(r"\b(?:outperforms|outperformed|surpasses|surpassed|beats|beat)\s+(?:all|every|any)\s+"
+               r"(?:existing|prior|previous|known)?\s*(?:baselines?|methods?|systems?|approaches?)?\b", re.I),
+    re.compile(r"\b(?:completely|fully|entirely|totally)\s+(?:solves|solved|solving|eliminates|resolves|overcomes|removes)\b", re.I),
+    re.compile(r"\b(?:achieves|achieved|achieve|reaches|reach)\s+(?:perfect|near-perfect|100%)\s+(?:accuracy|performance|results?)\b", re.I),
+]
+
+# 4) 占位符（PLACEHOLDER）：TODO/TBD/FIXME/待补引/[?] 等未完成标记
+_PLACEHOLDER = re.compile(
+    r"\bTODO\b|\bTBD\b|\bFIXME\b|待补引|待补文献|此处补引|待补引用|\[待引[^\]]*\]|【待补[^】]*】|\[\?{1,3}\]", re.I,
+)
 
 _PRIOR_WORK_HINT = re.compile(
     r"(20\d\d|19\d\d|等人|et al\.|提出|表明|发现|实现|报告|采用|改进|达到|"
     r"propose|proposed|show|showed|report|reported|achieve|achieved|adopt|adopted|present|demonstrate)"
 )
 
-_AUTHOR_JUDGE_HINT = re.compile(r"【作者判断】|本文|我们|our |this paper|we propose|we present|本文提出|本文认为")
+_AUTHOR_JUDGE_HINT = re.compile(
+    r"【作者判断】|本文|我们|our |this paper|in this paper|"
+    r"we propose|we present|we introduce|we develop|we design|we show|we demonstrate|"
+    r"we report|we study|we address|we solve|we contribute|本文提出|本文认为",
+    re.IGNORECASE,
+)
 
 # (组名, 匹配模式) —— 用于确认四段齐全与顺序；匹配位置必须按 背景<相关工作<空白<贡献 递增
 _SECTION_MARKERS = [
@@ -145,6 +200,8 @@ def _find_sources(in_dir: Path) -> list:
                                 "metadata_file": Path(rel).relative_to(in_dir).as_posix(),
                                 "text_file": str(it.get("text_file") or it.get("file") or ""),
                                 "abstract": str(it.get("abstract") or ""),
+                                "access": str(it.get("access") or ""),
+                                "limitation": str(it.get("limitation") or ""),
                             })
             except Exception:
                 continue
@@ -335,6 +392,35 @@ def _documents_for_sources(sources_data: dict) -> dict:
     return _source_documents(sources, files) if sources else {}
 
 
+def _classify_source_access(source: dict, entries: list) -> str:
+    """按可核验程度给来源分 access 级（full_text/relevant_excerpt/abstract_only/
+    metadata_only/second_hand/unreadable）。
+
+    优先采用元数据显式声明的 access；否则按实际可读材料推断：
+    有可读正文但标注为「该文献自身全文不在输入中/并非来源论文自身文本」等
+    二手摘录标记 → second_hand；无可读正文有摘要 → abstract_only；
+    声明了 text_file 但读不到 → unreadable；什么都没有 → metadata_only。
+    """
+    explicit = str(source.get("access") or "").strip().lower()
+    if explicit in _ACCESS_RANK:
+        return explicit
+    readable = [e for e in entries if e.get("access") in ("text", "pdf_text")]
+    if readable:
+        raw = " ".join(e.get("text", "") for e in readable)
+        full = C.normalize_quote(raw)
+        head = full[:900]
+        if _SECOND_HAND_MARKER.search(head):
+            return "second_hand"
+        if _looks_full_text(raw):
+            return "full_text"
+        return "relevant_excerpt"
+    if any(e.get("access") == "abstract" for e in entries):
+        return "abstract_only"
+    if str(source.get("text_file") or "").strip():
+        return "unreadable"
+    return "metadata_only"
+
+
 def _quote_matches(quote: str, text: str) -> bool:
     """Normalized, hyphen-tolerant substring match for verbatim quotes.
 
@@ -368,6 +454,75 @@ def _quote_locations(entries, quote):
                     break
         hits.append(hit)
     return hits
+
+
+_QUOTE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*|[\u4e00-\u9fff]")
+_NUMBER_TOKEN = re.compile(r"\d+(?:\.\d+)*")
+# 正文引用标记 [N]/[N,M]/[N-M] 不是引句内容；进入 token 级模糊匹配前统一剔除，
+# 避免窗口里出现 [48] 这类引用编号被误当「数字篡改」。
+_CITE_MARK = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
+_NEG_TOKENS = {
+    "not", "no", "never", "without", "cannot", "can't", "cant", "none", "nothing",
+    "absent", "lack", "lacks", "lacking", "fail", "fails", "failed", "non",
+    "不", "无", "非", "未", "没", "没有", "无法", "不能", "从未", "缺乏", "缺少", "并未",
+}
+
+
+def _quote_tokens(text: str) -> list:
+    cleaned = _CITE_MARK.sub(" ", C.normalize_quote(text).lower())
+    return _QUOTE_TOKEN.findall(cleaned)
+
+
+def _number_tokens(text: str) -> tuple:
+    cleaned = _CITE_MARK.sub(" ", C.normalize_quote(text))
+    return tuple(sorted(set(_NUMBER_TOKEN.findall(cleaned))))
+
+
+def _negation_polarity(text: str) -> str:
+    tokens = set(_quote_tokens(text))
+    return "negative" if (tokens & _NEG_TOKENS) else "positive"
+
+
+def _quote_verify(entries, quote):
+    """逐字核对优先；未逐字命中时做模糊匹配（token 相似度阈值 0.85/0.70）。
+
+    模糊命中必须同时通过两关：数字 token 集合一致、否定极性一致，
+    否则判「数值篡改/否定极性翻转」拒绝（返回 rejection 原因）；
+    0.85 以上为强模糊命中（match=fuzzy），0.70–0.85 为弱模糊命中
+    （match=fuzzy_weak，只用于定位提示）。纯 CJK 短引句不模糊匹配。
+    """
+    exact = _quote_locations(entries, quote)
+    if exact:
+        return exact, None
+    quote_text = C.normalize_quote(quote)
+    q_tokens = _quote_tokens(quote_text)
+    if len(q_tokens) < 4:
+        return [], None
+    if not any(1 for t in q_tokens if re.search(r"[A-Za-z0-9]", t)) and len(q_tokens) < 10:
+        return [], None  # 纯 CJK 且过短：逐字未命中即视为未找到，避免字面巧合
+    best_sim, best_doc, best_window = 0.0, None, ""
+    for doc in entries:
+        t_tokens = _quote_tokens(doc.get("text", ""))
+        for start in range(max(1, len(t_tokens) - len(q_tokens) + 1)):
+            window = t_tokens[start:start + len(q_tokens)]
+            overlap = 0
+            for token in set(q_tokens):
+                overlap += min(window.count(token), q_tokens.count(token))
+            sim = overlap / len(q_tokens)
+            if sim > best_sim:
+                best_sim, best_doc, best_window = sim, doc, " ".join(window)
+    if best_sim < 0.70:
+        return [], None
+    if _number_tokens(quote_text) != _number_tokens(best_window):
+        return [], "number_mismatch"
+    if _negation_polarity(quote_text) != _negation_polarity(best_window):
+        return [], "polarity_flip"
+    hit = {"file": best_doc["file"], "access": best_doc["access"],
+           "match": "fuzzy" if best_sim >= 0.85 else "fuzzy_weak",
+           "similarity": round(best_sim, 3)}
+    if "page" in best_doc:
+        hit["page"] = best_doc["page"]
+    return [hit], None
 
 
 
@@ -426,6 +581,10 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
         brief.append(f"| {source['number']} | {title} | | | | |")
     (wk_dir / "comparison_brief.md").write_text("\n".join(brief) + "\n", encoding="utf-8")
     documents = _source_documents(sources, material_files)
+    # access 分级：按可核验程度给每个来源标级（full_text/relevant_excerpt/
+    # abstract_only/metadata_only/second_hand/unreadable），供 support 纪律与复核使用。
+    for source in sources:
+        source["access"] = _classify_source_access(source, documents.get(str(source["number"]), []))
     C.write_json(wk_dir / "sources.json", {"sources": sources, "count": len(sources),
                                            "corpus_text": corpus_text,
                                            "source_documents": documents,
@@ -468,6 +627,7 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
         {
             "number": s["number"], "key": s["key"], "title": s["title"],
             "authors": s["authors"], "year": s["year"], "venue": s["venue"], "doi": s["doi"],
+            "access": s.get("access", "metadata_only"),
         }
         for s in sources
     ]
@@ -486,7 +646,9 @@ def cmd_sources(wk_dir: Path, out_dir: Path) -> str:
     lines = ["# 使用来源清单", ""]
     for s in sources:
         meta = "; ".join(x for x in [s.get("authors"), s.get("year"), s.get("venue"), s.get("doi")] if x) or "unknown"
-        lines.append(f"- [{s['number']}] {s.get('title') or 'unknown'}. {meta}")
+        access = s.get("access")
+        access_tag = f" · access: {access}" if access else ""
+        lines.append(f"- [{s['number']}] {s.get('title') or 'unknown'}. {meta}{access_tag}")
     out_dir.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines)
     try:
@@ -624,17 +786,147 @@ def _claim_text(text):
     return C.normalize_quote(re.sub(r"\[\d+(?:\s*[-–,]\s*\d+)*\]", "", text)).strip(" .。!！?？")
 
 
-_ABSOLUTE_GAP = re.compile(
-    r"尚无.{0,20}(?:研究|工作|文献)|从未.{0,16}(?:研究|探索)|无人.{0,10}(?:研究|探索)"
-    r"|\b(?:no (?:prior )?(?:study|studies|work) (?:has |have )?|never been )"
-    r"(?:addressed|studied|examined|explored|investigated)\b"
-    r"|\bno (?:prior|previous|existing) (?:work|study|studies) (?:on|of|about)\b",
-    re.I,
-)
 _BOUNDED_GAP = re.compile(
     r"所引|所审阅|给定材料|这些(?:研究|工作|文献)|上述(?:研究|工作|文献)"
     r"|\b(?:among|in) the (?:reviewed|cited|supplied|provided)\b", re.I,
 )
+
+# ---------------------------------------------------------------------------
+# 空白两票制 + 词面交集 + access 分级 + 贡献动词强度（v1.4 新增机械校验）
+# ---------------------------------------------------------------------------
+
+_GAP_LATIN_TERM = re.compile(r"[A-Za-z][A-Za-z0-9-]{2,}")
+
+# 空白词面交集只算实词：英文停用词/功能词（the/and/of/for/was/not/…）不得计票，
+# 否则「the/and」这类词面重叠会让推不出来的空白误过。
+_GAP_LATIN_STOP = {
+    "a", "an", "the", "and", "or", "but", "nor", "so", "yet", "for", "of", "in",
+    "on", "at", "to", "from", "by", "with", "about", "into", "over", "after",
+    "before", "under", "above", "below", "between", "through", "during", "without",
+    "against", "among", "amongst", "within", "upon", "near", "off", "out", "up",
+    "down", "as", "is", "are", "was", "were", "be", "been", "being", "have", "has",
+    "had", "having", "do", "does", "did", "doing", "will", "would", "shall",
+    "should", "may", "might", "must", "can", "could", "not", "no", "nor", "such",
+    "that", "this", "these", "those", "there", "here", "what", "which", "who",
+    "whom", "whose", "when", "where", "why", "how", "it", "its", "their", "our",
+    "your", "his", "her", "them", "they", "we", "you", "i", "he", "she", "me",
+    "us", "am", "if", "then", "else", "while", "although", "though", "because",
+    "since", "until", "unless", "than", "rather", "more", "most", "less", "least",
+    "very", "just", "only", "own", "same", "too", "also", "both", "each", "every",
+    "all", "any", "few", "some", "several", "many", "much", "one", "two", "other",
+    "another", "again", "further", "once", "non", "via", "per", "vs", "versus",
+    "etc", "eg", "ie", "doesn", "don", "didn", "wasn", "weren", "isn", "aren",
+    "couldn", "shouldn", "wouldn", "hasn", "haven", "hadn",
+}
+
+# access 分级（来源可核验程度，越低越弱）：metadata_only 及以下禁标 support=direct
+_ACCESS_ORDER = ["unreadable", "second_hand", "metadata_only", "abstract_only",
+                 "relevant_excerpt", "full_text"]
+_ACCESS_RANK = {name: i for i, name in enumerate(_ACCESS_ORDER)}
+_DIRECT_SUPPORT_MIN_RANK = _ACCESS_RANK["abstract_only"]
+
+_SECOND_HAND_MARKER = re.compile(
+    r"(自身全文不在输入中|自身原文不在输入中|该文献.{0,8}全文不在输入中|原文不在输入中"
+    r"|并非来源论文自身文本|并非该文献自身文本"
+    r"|full text.{0,40}not.{0,20}(?:available|provided|in the input)"
+    r"|not the source (?:paper|document))", re.I,
+)
+
+# 全文信号：正文中出现参考文献/结论等章节标题（且正文足够长）才判 full_text，
+# 避免把长摘录误升为全文。
+_FULL_TEXT_HEADING = re.compile(
+    r"(?im)^\s*(?:references|bibliography|conclusion|acknowledgments?)\s*$",
+)
+
+
+def _looks_full_text(text: str) -> bool:
+    """Auto-grade readable text as full_text when it carries a full-paper section
+    (References/Bibliography/Conclusion) with enough body, or is long enough to be
+    a complete paper; otherwise the text is only a relevant excerpt."""
+    if not text:
+        return False
+    if len(text) >= 2000 and _FULL_TEXT_HEADING.search(text):
+        return True
+    return len(text) >= 20000
+
+
+def _gap_terms(fragment: str) -> set:
+    """实词词面：CJK 二字词 + ≥3 字符拉丁词，剔除停用词/功能词（空白词面交集用）。"""
+    fragment = re.sub(r"\[\d+(?:\s*[-–,]\s*\d+)*\]", "", fragment or "")
+    terms = _key_terms(fragment)
+    terms.update(m.casefold() for m in _GAP_LATIN_TERM.findall(fragment))
+    return {t for t in terms if t not in _GAP_LATIN_STOP}
+
+
+def _gap_limitation_texts(sources, matrix_rows, gap_links):
+    """source_number -> 非空 limitation 文本列表。
+
+    局限来源：comparison_matrix 行（limitation 字段）、gap_response_map 链接的
+    supporting_limitations（{source_number, limitation}）、sources.json 的
+    limitation 字段。两票制的每票都要求该来源有非空 limitation。
+    """
+    by_number = {}
+    for row in (matrix_rows or []):
+        if not isinstance(row, dict):
+            continue
+        n = row.get("source_number")
+        text = str(row.get("limitation") or "").strip()
+        if type(n) is int and text:
+            by_number.setdefault(n, []).append(text)
+    for link in (gap_links or []):
+        if not isinstance(link, dict):
+            continue
+        for entry in link.get("supporting_limitations", []) or []:
+            if not isinstance(entry, dict):
+                continue
+            n = entry.get("source_number")
+            text = str(entry.get("limitation") or "").strip()
+            if type(n) is int and text:
+                by_number.setdefault(n, []).append(text)
+    for s in sources:
+        n = s.get("number")
+        text = str(s.get("limitation") or "").strip()
+        if type(n) is int and text:
+            by_number.setdefault(n, []).append(text)
+    return by_number
+
+
+def _source_access(sources, number) -> str | None:
+    for s in sources:
+        if s.get("number") == number:
+            access = str(s.get("access") or "").strip().lower()
+            return access or None
+    return None
+
+
+# 贡献动词强度校准表（8 级，强度越高论断越大）：贡献句动词强度不得超过其论断
+# 映射（claim 文本或原文引句）所支持的强度 ≥2 级，否则 contribution_verb_strength_mismatch。
+_VERB_STRENGTH_CLASSES = [
+    (re.compile(r"\b(?:describes?|mentions?|summarizes?|surveys?|reviews?)\b"
+                r"|概述|描述|提及|总结", re.I), 1),
+    (re.compile(r"\b(?:adopts?|extends?|follows?|employs?|builds?\s+on)\b"
+                r"|沿用|采用|扩展", re.I), 2),
+    (re.compile(r"\b(?:improves?|enhances?|boosts?|optimizes?|advances?|improved|enhanced)\b"
+                r"|改进|提升|增强|优化", re.I), 3),
+    (re.compile(r"\b(?:achieves?|obtains?|reaches?|attains?|reports?|achieved|reported)\b"
+                r"|达到|取得|获得|实现|报告", re.I), 4),
+    (re.compile(r"\b(?:proposes?|introduces?|presents?|designs?|develops?|devises?|proposed|introduced)\b"
+                r"|提出|引入|设计|构建|开发", re.I), 5),
+    (re.compile(r"\b(?:demonstrates?|shows?|proves?|verifies?|validates?|confirms?|shown|proved)\b"
+                r"|证明|表明|论证|显示|验证", re.I), 6),
+    (re.compile(r"\b(?:solves?|resolves?|eliminates?|overcomes?|closes?|solved|resolved)\b"
+                r"|解决|消除|攻克|克服", re.I), 7),
+    (re.compile(r"\b(?:first|novel|unprecedented|pioneering|pioneers?)\b"
+                r"|\bfor the first time\b|首创|首次|开创|独创|原创", re.I), 8),
+]
+
+
+def _verb_strength(fragment: str) -> int:
+    best = 0
+    for pattern, rank in _VERB_STRENGTH_CLASSES:
+        if pattern.search(fragment):
+            best = max(best, rank)
+    return best
 
 
 # ---------------------------------------------------------------------------
@@ -642,7 +934,8 @@ _BOUNDED_GAP = re.compile(
 # ---------------------------------------------------------------------------
 
 def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "",
-                source_documents=None, citation_format="", required_sections=None) -> dict:
+                source_documents=None, citation_format="", required_sections=None,
+                matrix_rows=None, gap_links=None) -> dict:
     text = manuscript.get("text", "")
     style = str(citation_format or "").lower()
     author_year = bool(re.search(r"author|apa|harvard|著者|年份|authoryear", style))
@@ -688,10 +981,16 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         if c < 1 or c > n_sources:
             issues.append(f"citation_without_source={c}")
 
-    # 3) 空转铺垫 / 无引用断言
+    # 3) 空转铺垫 / 无引用断言 / 夸大 / 占位符（双语容差正则四组）
+    contrib_statements = set(_split_statements(spans["contributions"])) if "contributions" in spans else set()
     for st in _split_statements(text):
-        if any(b in st for b in BANNED_PHRASES):
+        if any(pattern.search(st) for pattern in _BANNED_VAGUE):
             issues.append(f"banned_phrase_in={st[:30]}")
+        if _PLACEHOLDER.search(st):
+            issues.append(f"placeholder_in={st[:40]}")
+        if st in contrib_statements or _AUTHOR_JUDGE_HINT.search(st):
+            if any(pattern.search(st) for pattern in _CONTRIB_OVERCLAIM):
+                issues.append(f"contribution_overclaim_in={st[:40]}")
         if re.search(_PRIOR_WORK_HINT, st) and not references(st) and not _AUTHOR_JUDGE_HINT.search(st):
             if re.search(r"(20\d\d|19\d\d|达到|实现|表明|发现|achieve|report|propose|show)", st):
                 issues.append(f"unsourced_claim_in={st[:40]}")
@@ -707,14 +1006,32 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
             else:
                 issues.append("related_work_no_grouping")
 
-    # 5) 研究空白必须由已引文献推出（题面"说得实"）——空白段至少含一条引用
+    # 5) 研究空白必须由已引文献推出（题面"说得实"）——两票制 + 词面交集：
+    #    每个带引用的空白句须 ≥2 篇已引工作支撑，且每篇有非空 limitation
+    #    （comparison_matrix 行 / gap_response_map.supporting_limitations /
+    #    sources.json 的 limitation 字段）；空白措辞与支撑文献 limitation 的
+    #    词面交集须 ≥2 个实词，否则判「推不出来」。
     if "gap" in spans:
         gap_cites = references(spans["gap"])
         if not gap_cites:
             issues.append("gap_without_citation")
+        limitation_texts = _gap_limitation_texts(sources, matrix_rows, gap_links)
         for statement in _split_statements(spans["gap"]):
-            if _ABSOLUTE_GAP.search(statement) and not _BOUNDED_GAP.search(statement):
+            if any(p.search(statement) for p in _GAP_OVERCLAIM) and not _BOUNDED_GAP.search(statement):
                 issues.append(f"gap_overclaims_literature={statement[:80]}")
+            st_cites = [n for n in sorted(references(statement)) if 1 <= n <= n_sources]
+            if st_cites:
+                votes = [n for n in st_cites if n in limitation_texts]
+                if len(votes) < 2:
+                    issues.append(f"gap_under_supported=[{len(votes)}/2] {statement[:60]}")
+                else:
+                    st_terms = _gap_terms(statement)
+                    shared = set()
+                    for n in votes:
+                        for lim in limitation_texts[n]:
+                            shared |= (st_terms & _gap_terms(lim))
+                    if len(shared) < 2:
+                        issues.append(f"gap_not_derived={statement[:60]}")
 
     # 6) 贡献条目必须可对照正文锚点（题面"对得上"）
     if "contributions" in spans:
@@ -722,6 +1039,33 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         unanchored = [s[:30] for s in items if not _ANCHOR_HINTS.search(s)]
         if items and len(unanchored) == len(items):
             issues.append(f"contributions_missing_anchor={unanchored[0]}")
+
+    # 6b) 贡献动词强度与论断映射强度匹配（8 类校准表：proposes≠improves 等）。
+    #     贡献句动词强度超过其映射论断（claim 文本/原文引句）支持的强度 ≥2 级
+    #     → contribution_verb_strength_mismatch（防"证据只支持改进、贡献写成解决"）。
+    if "contributions" in spans:
+        claims = claim_map.get("claims", [])
+        contribution_statements = [s for s in _split_statements(spans["contributions"]) if len(s) >= 8]
+        for st in contribution_statements:
+            strength = _verb_strength(st)
+            if not strength:
+                continue
+            st_norm = normalized_claim(st)
+            st_refs = references(st)
+            supported = 0
+            for cl in claims:
+                nums = cl.get("source_numbers", [])
+                if not (type(nums) is list and nums and set(nums) <= st_refs):
+                    continue
+                claim_text = normalized_claim(str(cl.get("claim") or ""))
+                if not (claim_text and claim_text in st_norm):
+                    continue
+                supported = max(supported, _verb_strength(claim_text))
+                quote = str(cl.get("quote") or "").strip()
+                if quote:
+                    supported = max(supported, _verb_strength(quote))
+            if supported and strength - supported >= 2:
+                issues.append(f"contribution_verb_strength_mismatch={st[:40]}")
 
     # 7) 论断—来源映射完整性
     claims = claim_map.get("claims", [])
@@ -761,17 +1105,26 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
             elif valid:
                 # 引句必须逐字核对该引用来源自己的原文文件（text/pdf_text），
                 # 摘要条目不算原文文件；文件缺失时如实标 source_not_provided，
-                # 绝不冒充 found_in_cited_source。
+                # 绝不冒充 found_in_cited_source。逐字未命中时走模糊匹配
+                # （阈值 0.85/0.70），数字 token 集合不一致 → number_mismatch、
+                # 否定极性相反 → polarity_flip，二者直接拒绝（篡改拦截）。
                 cited_file_entries = {
                     number: [entry for entry in source_documents.get(str(number), [])
                              if entry.get("access") in ("text", "pdf_text")]
                     for number in dict.fromkeys(nums)
                 }
+                tamper = []
                 for number in dict.fromkeys(nums):
-                    hits = _quote_locations(cited_file_entries.get(number, []), quote)
+                    hits, rejection = _quote_verify(cited_file_entries.get(number, []), quote)
+                    if rejection:
+                        tamper.append(rejection)
                     locators.extend({"source_number": number, **hit} for hit in hits)
                 if locators:
                     quote_status = "found_in_cited_source"
+                elif tamper:
+                    rejection = sorted(set(tamper))[0]
+                    quote_status = f"rejected_{rejection}"
+                    issues.append(f"claim_{i}_quote_{rejection}=[{','.join(map(str, nums))}]")
                 elif any(cited_file_entries.values()):
                     other_hits = any(
                         _quote_locations(entries, quote)
@@ -785,6 +1138,17 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
                         f"claim_{i}_quote_source_not_provided=[{','.join(map(str, nums))}]")
             if quote_status in ("not_found", "wrong_source"):
                 issues.append(f"claim_{i}_quote_{quote_status}")
+        # access 纪律：claim.support=direct 仅当全部被引来源 access ≥ abstract_only
+        # （metadata_only/second_hand/unreadable 及未知等级不得标 direct）。
+        support = str(cl.get("support") or "").strip().lower()
+        if support == "direct" and valid:
+            weak = []
+            for n in sorted(set(nums)):
+                access = _source_access(sources, n)
+                if access is None or _ACCESS_RANK.get(access, -1) < _DIRECT_SUPPORT_MIN_RANK:
+                    weak.append(n)
+            if weak:
+                issues.append(f"claim_{i}_direct_support_unavailable=[{','.join(map(str, weak))}]")
         if linked and anchor:
             grounded_occurrences.update((j, hit["source_number"]) for j in linked for hit in locators)
         evidence_checks.append({"citation_linked": bool(linked) and bool(anchor),
@@ -837,9 +1201,14 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
     claim_map = C.read_json(wk_dir / "claim_map.json", {})
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
+    matrix = C.read_json(wk_dir / "comparison_matrix.json", {})
+    gap_map = C.read_json(wk_dir / "gap_response_map.json", {})
+    matrix_rows = matrix.get("rows", []) if isinstance(matrix, dict) else None
+    gap_links = gap_map.get("links", []) if isinstance(gap_map, dict) else None
     verification = _run_checks(sources, manuscript, claim_map, corpus_text,
                                _documents_for_sources(sources_data), task_spec.get("citation_format", ""),
-                               task_spec.get("required_sections"))
+                               task_spec.get("required_sections"),
+                               matrix_rows=matrix_rows, gap_links=gap_links)
     _add_alignment_check(verification, manuscript.get("text", ""), wk_dir, sources_data,
                          task_spec.get("citation_format", ""))
     C.write_json(wk_dir / "verification.json", verification)
@@ -861,9 +1230,12 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
 
 def cmd_selftest(wk_dir: Path, result: dict) -> None:
     srcs = [
-        {"number": 1, "key": "a", "title": "A", "authors": "A", "year": "2020", "venue": "J", "doi": ""},
-        {"number": 2, "key": "b", "title": "B", "authors": "B", "year": "2021", "venue": "C", "doi": ""},
-        {"number": 3, "key": "c", "title": "C", "authors": "C", "year": "2022", "venue": "C", "doi": ""},
+        {"number": 1, "key": "a", "title": "A", "authors": "A", "year": "2020", "venue": "J", "doi": "",
+         "access": "relevant_excerpt", "limitation": "规则方法依赖版面模板，未覆盖扫描件"},
+        {"number": 2, "key": "b", "title": "B", "authors": "B", "year": "2021", "venue": "C", "doi": "",
+         "access": "full_text", "limitation": "学习式方法假设有文字层，未覆盖扫描件"},
+        {"number": 3, "key": "c", "title": "C", "authors": "C", "year": "2022", "venue": "C", "doi": "",
+         "access": "second_hand"},
     ]
     # 负例：挂空引用 + 无引用断言 + 空转 + 缺段 + 空白无引用 + 贡献无锚点
     bad_text = (
@@ -936,6 +1308,103 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                       and not any("claim_1_quote_not_found" in x for x in q_file_absent["issues"])
                       and any("claim_1_quote_source_not_provided" in w for w in q_file_absent["warnings"]))
 
+    # 空白两票制：单票（[1]）→ gap_under_supported；双票但词面无交集 → gap_not_derived。
+    gap_vote_text = (
+        "## 研究背景\n文档解析需处理多栏版式。\n"
+        "## 相关工作\n与 [1] 的规则方法不同，[2] 采用学习式方法；按方法路线分组比较。\n"
+        "## 研究空白\n规则方法 [1] 未覆盖扫描件，构成本文空白。\n"
+        "## 贡献\n(1) 提出端到端解析器（见第 3 节方法）。"
+    )
+    gap_vote = _run_checks(srcs, {"text": gap_vote_text}, {"claims": []})
+    gap_vote_ok = any("gap_under_supported" in x for x in gap_vote["issues"])
+    gap_lex_text = gap_vote_text.replace(
+        "## 研究空白\n规则方法 [1] 未覆盖扫描件，构成本文空白。",
+        "## 研究空白\n上述工作 [1,2] 均依赖标注数据，本文改进标注流程。")
+    gap_lex = _run_checks(srcs, {"text": gap_lex_text}, {"claims": []})
+    gap_lex_ok = any("gap_not_derived" in x for x in gap_lex["issues"])
+    # 两票制经 comparison_matrix 行取 limitation 也应通过（来源记录不带 limitation）
+    srcs_plain = [{k: v for k, v in s.items() if k != "limitation"} for s in srcs]
+    matrix_fixture_rows = [
+        {"id": "m1", "source_number": 1, "dimension": "d", "finding": "f",
+         "evaluation_scope": "e", "quote": "q",
+         "limitation": "规则方法依赖版面模板，未覆盖扫描件"},
+        {"id": "m2", "source_number": 2, "dimension": "d", "finding": "f",
+         "evaluation_scope": "e", "quote": "q",
+         "limitation": "学习式方法假设有文字层，未覆盖扫描件"},
+    ]
+    gap_matrix = _run_checks(srcs_plain, {"text": good_text}, good_claims,
+                             matrix_rows=matrix_fixture_rows)
+    gap_matrix_ok = not any("gap_under_supported" in x or "gap_not_derived" in x
+                            for x in gap_matrix["issues"])
+
+    # 四组容差正则：贡献夸大 / 占位符 / 英文空转
+    overclaim_text = good_text.replace(
+        "## 贡献\n(1) 提出端到端解析器（见第 3 节方法）；(2) 在表 1 中报告扫描件准确率 95%。",
+        "## 贡献\n本文彻底解决了文档解析问题（见第 3 节）。")
+    overclaim = _run_checks(srcs, {"text": overclaim_text}, good_claims)
+    overclaim_ok = any("contribution_overclaim_in" in x for x in overclaim["issues"])
+    placeholder_text = good_text.replace(
+        "## 研究背景\n", "## 研究背景\n待补引 背景句待完善。\n", 1)
+    placeholder = _run_checks(srcs, {"text": placeholder_text}, good_claims)
+    placeholder_ok = any("placeholder_in" in x for x in placeholder["issues"])
+    vague_en_text = ("## 研究背景\nIn recent years, NLP has attracted widespread attention. "
+                     "Parsing scanned documents remains hard.\n")
+    vague_en = _run_checks(srcs, {"text": vague_en_text}, {"claims": []})
+    vague_en_ok = any("banned_phrase_in" in x for x in vague_en["issues"])
+
+    # quote 数值篡改与否定极性拦截（模糊匹配阈值 0.85/0.70）
+    tamper_docs = {
+        "1": [{"file": "evidence/a.txt", "access": "text",
+               "text": "The rule based method achieves 95 percent accuracy."}],
+    }
+    q_number = _run_checks(srcs, {"text": good_text},
+                           {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                        "quote": "The rule-based method achieves 94 percent accuracy."}]},
+                           "", tamper_docs)
+    number_tamper_ok = any("claim_1_quote_number_mismatch" in x for x in q_number["issues"])
+    polarity_docs = {
+        "1": [{"file": "evidence/a.txt", "access": "text",
+               "text": "The method does not require labels for training."}],
+    }
+    q_polarity = _run_checks(srcs, {"text": good_text},
+                             {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                          "quote": "The method does require labels for training."}]},
+                             "", polarity_docs)
+    polarity_tamper_ok = any("claim_1_quote_polarity_flip" in x for x in q_polarity["issues"])
+    # 非逐字但数字一致、极性一致 → 模糊命中（≥0.85 强命中），不误报篡改
+    fuzzy_docs = {
+        "1": [{"file": "evidence/a.txt", "access": "text",
+               "text": "The method achieves 95 percent accuracy on scanned documents."}],
+    }
+    q_fuzzy = _run_checks(srcs, {"text": good_text},
+                          {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                       "quote": "The method achieves 95% accuracy on scanned documents."}]},
+                          "", fuzzy_docs)
+    fuzzy_accept_ok = (q_fuzzy["evidence_checks"][0]["quote_status"] == "found_in_cited_source"
+                       and q_fuzzy["evidence_checks"][0]["quote_locators"][0].get("match") in ("fuzzy", "fuzzy_weak")
+                       and not any("mismatch" in x for x in q_fuzzy["issues"]))
+
+    # access 纪律：metadata_only 及以下（second_hand）禁标 support=direct
+    direct_bad = _run_checks(srcs, {"text": good_text},
+                             {"claims": [{"claim": "规则方法", "source_numbers": [3], "anchor": "a",
+                                          "support": "direct"}]}, "")
+    direct_bad_ok = any("claim_1_direct_support_unavailable" in x for x in direct_bad["issues"])
+    direct_ok = _run_checks(srcs, {"text": good_text},
+                            {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                         "support": "direct"}]}, "")
+    direct_ok_pass = not any("direct_support_unavailable" in x for x in direct_ok["issues"])
+
+    # 贡献动词强度校准（8 类）：贡献说「解决」，论断/引句只支持「改进」→ 不匹配
+    verb_text = good_text.replace(
+        "## 贡献\n(1) 提出端到端解析器（见第 3 节方法）；(2) 在表 1 中报告扫描件准确率 95%。",
+        "## 贡献\n(1) 提出端到端解析器（见第 3 节方法）；(2) 本文解决了文档解析问题 [1]（见第 3 节）。")
+    verb_claims = {"claims": [
+        {"claim": "文档解析问题", "source_numbers": [1], "anchor": "贡献第2条",
+         "quote": "The rule-based method improves accuracy on scanned documents."},
+    ]}
+    verb_check = _run_checks(srcs, {"text": verb_text}, verb_claims, "", file_docs)
+    verb_mismatch_ok = any("contribution_verb_strength_mismatch" in x for x in verb_check["issues"])
+
     # 段落承接：无共享关键词的相邻段应记 warning；有承接的正例不应记。
     bridge_text = (
         "## 研究背景\n真实论文中的多栏版式与复杂表格给解析工具带来困难，现有工作难以处理复杂版面与扫描文档。\n"
@@ -947,6 +1416,91 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     bridge_warns = _bridge_warnings(bridge_spans, [name for name, _ in _SECTION_MARKERS])
     bridge_flagged = any("background->related_work" in w for w in bridge_warns)
     bridge_kept = not any("related_work->gap" in w or "gap->contributions" in w for w in bridge_warns)
+
+    # 空白词面交集只算实词：功能词（the/and/of/was/not）不得计票，否则推不出来的空白会误过。
+    gap_stop_srcs = [
+        {"number": 1, "key": "a", "title": "A", "authors": "A", "year": "2020", "venue": "J", "doi": "",
+         "access": "full_text", "limitation": "the method was evaluated for speed but not for accuracy"},
+        {"number": 2, "key": "b", "title": "B", "authors": "B", "year": "2021", "venue": "C", "doi": "",
+         "access": "full_text", "limitation": "the model was tested on speed and reported no accuracy results"},
+    ]
+    gap_stop_text = (
+        "## 研究背景\n文档解析需处理多栏版式。\n"
+        "## 相关工作\n与 [1] 的规则方法不同，[2] 采用学习式方法；按方法路线分组比较。\n"
+        "## 研究空白\nAmong the reviewed works [1,2], the authors said the system was not used in their study.\n"
+        "## 贡献\n(1) 提出端到端解析器（见第 3 节方法）。"
+    )
+    gap_stop = _run_checks(gap_stop_srcs, {"text": gap_stop_text}, {"claims": []})
+    gap_stop_neg_ok = any("gap_not_derived" in x for x in gap_stop["issues"])
+    gap_stop_pos_text = gap_stop_text.replace(
+        "the authors said the system was not used in their study.",
+        "the method was evaluated only for speed and not for accuracy, which is the gap.")
+    gap_stop_pos = _run_checks(gap_stop_srcs, {"text": gap_stop_pos_text}, {"claims": []})
+    gap_stop_pos_ok = not any("gap_not_derived" in x for x in gap_stop_pos["issues"])
+
+    # 空白夸大英文正则容错中间修饰语："No prior work in the field has addressed" 必须被捕获。
+    gap_mod_text = (
+        "## 研究背景\n文档解析需处理多栏版式。\n"
+        "## 相关工作\n与 [1] 的规则方法不同，[2] 采用学习式方法；按方法路线分组比较。\n"
+        "## 研究空白\nNo prior work in the field has addressed this problem, which motivates our approach.\n"
+        "## 贡献\n(1) 提出端到端解析器（见第 3 节方法）。"
+    )
+    gap_mod = _run_checks(srcs, {"text": gap_mod_text}, {"claims": []})
+    gap_mod_ok = any("gap_overclaims_literature" in x for x in gap_mod["issues"])
+    gap_mod_bare_text = gap_mod_text.replace(
+        "No prior work in the field has addressed this problem",
+        "No prior work has addressed this problem")
+    gap_mod_bare = _run_checks(srcs, {"text": gap_mod_bare_text}, {"claims": []})
+    gap_mod_bare_ok = any("gap_overclaims_literature" in x for x in gap_mod_bare["issues"])
+
+    # quote 数字检查只对真实数字 token 生效：窗口里的 [48] 引用编号不得误拒无数字的诚实改写。
+    cite_num_docs = {
+        "1": [{"file": "evidence/a.txt", "access": "text",
+               "text": "The method achieves strong performance across five public benchmarks [48]."}],
+    }
+    q_citenum = _run_checks(srcs, {"text": good_text},
+                            {"claims": [{"claim": "规则方法", "source_numbers": [1], "anchor": "a",
+                                         "quote": "Our method achieves strong performance across five public benchmarks."}]},
+                            "", cite_num_docs)
+    cite_num_ok = (q_citenum["evidence_checks"][0]["quote_status"] == "found_in_cited_source"
+                   and not any("number_mismatch" in x for x in q_citenum["issues"]))
+
+    # access：显式 access 覆盖保留；无显式时正文含 References 章节→full_text，否则 relevant_excerpt。
+    tmp_access_dir = Path(tempfile.mkdtemp(prefix="intro_selftest_access_"))
+    try:
+        C.write_json(tmp_access_dir / "refs.json", {"sources": [
+            {"key": "k1", "title": "T", "authors": "A", "year": "2020", "venue": "V", "doi": "",
+             "text_file": "paper/x.txt", "access": "full_text"},
+            {"key": "k2", "title": "T2", "authors": "A", "year": "2021", "venue": "V", "doi": "",
+             "text_file": "evidence/y.txt"},
+        ]})
+        found_sources = _find_sources(tmp_access_dir)
+        explicit_kept = bool(found_sources) and found_sources[0].get("access") == "full_text"
+    finally:
+        shutil.rmtree(tmp_access_dir, ignore_errors=True)
+    full_doc = [{"file": "paper/x.txt", "access": "text",
+                 "text": "Abstract. In this paper we propose a method.\n\n" + "Body text. " * 300 +
+                         "\n\nReferences\n[1] A. Author."}]
+    excerpt_doc = [{"file": "evidence/y.txt", "access": "text",
+                    "text": "Abstract. In this paper we propose a method."}]
+    auto_full = _classify_source_access({"key": "k", "text_file": "paper/x.txt"}, full_doc)
+    auto_excerpt = _classify_source_access({"key": "k", "text_file": "evidence/y.txt"}, excerpt_doc)
+    access_auto_ok = (explicit_kept and auto_full == "full_text" and auto_excerpt == "relevant_excerpt")
+
+    # 英文作者声态（We propose/Our…）是作者自己的贡献陈述，不按无引用论断误报。
+    author_voice_text = (
+        "## 研究背景\n文档解析需处理多栏版式。\n"
+        "## 相关工作\n与 [1] 的规则方法不同，[2] 采用学习式方法；按方法路线分组比较。\n"
+        "## 研究空白\n上述工作 [1,2] 均假设有文字层，未覆盖扫描件。\n"
+        "## 贡献\n(1) We propose a standalone ablation stage without citing the baselines (see Section 3)."
+    )
+    author_voice = _run_checks(srcs, {"text": author_voice_text}, {"claims": []})
+    author_voice_ok = not any("unsourced_claim" in x for x in author_voice["issues"])
+    third_person_text = author_voice_text.replace(
+        "(1) We propose a standalone ablation stage",
+        "(1) Zhang et al. propose a standalone ablation stage")
+    third_person = _run_checks(srcs, {"text": third_person_text}, {"claims": []})
+    third_person_ok = any("unsourced_claim" in x for x in third_person["issues"])
 
     # renumber：删除来源 2 后正文引用前移且无挂空。
     renumber_text = "[1,2] 提出规则方法；[2-3] 采用学习式方法；[3] 报告了准确率。"
@@ -1095,7 +1649,30 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
         "quote_match_fixture": {"found_ok": quote_ok, "missing_flagged": quote_bad},
         "quote_file_fixture": {"file_hit_ok": file_hit_ok, "file_missing_flagged": file_miss_ok,
                                "absent_source_honest": file_absent_ok},
+        "gap_two_vote_fixture": {"single_vote_flagged": gap_vote_ok,
+                                 "lexical_mismatch_flagged": gap_lex_ok,
+                                 "matrix_limitation_pass": gap_matrix_ok},
+        "regex_groups_fixture": {"contribution_overclaim_flagged": overclaim_ok,
+                                 "placeholder_flagged": placeholder_ok,
+                                 "english_vague_flagged": vague_en_ok},
+        "quote_tamper_fixture": {"number_mismatch_flagged": number_tamper_ok,
+                                 "polarity_flip_flagged": polarity_tamper_ok,
+                                 "fuzzy_consistent_accepted": fuzzy_accept_ok},
+        "access_fixture": {"direct_on_second_hand_flagged": direct_bad_ok,
+                           "direct_on_excerpt_allowed": direct_ok_pass},
+        "verb_strength_fixture": {"mismatch_flagged": verb_mismatch_ok},
         "bridge_fixture": {"flagged": bridge_flagged, "kept": bridge_kept},
+        "gap_stopword_fixture": {"function_words_not_counted": gap_stop_neg_ok,
+                                 "content_words_counted": gap_stop_pos_ok},
+        "gap_overclaim_modifier_fixture": {"in_the_field_flagged": gap_mod_ok,
+                                           "bare_flagged": gap_mod_bare_ok},
+        "quote_citation_number_fixture": {"no_false_reject": cite_num_ok},
+        "access_grading_fixture": {"explicit_kept": explicit_kept,
+                                   "full_text_auto": auto_full == "full_text",
+                                   "excerpt_auto": auto_excerpt == "relevant_excerpt",
+                                   "pass": access_auto_ok},
+        "author_voice_fixture": {"we_propose_not_flagged": author_voice_ok,
+                                 "third_person_still_flagged": third_person_ok},
         "renumber_fixture": {
             "token_2": _shift_citation_token("2", 2) == "",
             "token_2_4": _shift_citation_token("2-4", 2) == "2-3",
@@ -1114,7 +1691,15 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
         "selftest_pass": bool(not missed and missing_caught and single_source_advisory and good["fail_count"] == 0
                               and quote_ok and quote_bad
                               and file_hit_ok and file_miss_ok and file_absent_ok
+                              and gap_vote_ok and gap_lex_ok and gap_matrix_ok
+                              and overclaim_ok and placeholder_ok and vague_en_ok
+                              and number_tamper_ok and polarity_tamper_ok and fuzzy_accept_ok
+                              and direct_bad_ok and direct_ok_pass and verb_mismatch_ok
                               and bridge_flagged and bridge_kept
+                              and gap_stop_neg_ok and gap_stop_pos_ok
+                              and gap_mod_ok and gap_mod_bare_ok
+                              and cite_num_ok and access_auto_ok
+                              and author_voice_ok and third_person_ok
                               and _shift_citation_token("2", 2) == ""
                               and _shift_citation_token("2-4", 2) == "2-3"
                               and _shift_citation_token("1, 2-4", 2) == "1-3"
@@ -1602,9 +2187,14 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
             text = _starter_draft(sources, sources_data.get("source_documents", {}), None)
         manuscript = {**manuscript, "text": text}
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
+    matrix = C.read_json(wk_dir / "comparison_matrix.json", {})
+    gap_map = C.read_json(wk_dir / "gap_response_map.json", {})
+    matrix_rows = matrix.get("rows", []) if isinstance(matrix, dict) else None
+    gap_links = gap_map.get("links", []) if isinstance(gap_map, dict) else None
     verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""),
                                _documents_for_sources(sources_data), task_spec.get("citation_format", ""),
-                               task_spec.get("required_sections"))
+                               task_spec.get("required_sections"),
+                               matrix_rows=matrix_rows, gap_links=gap_links)
     _add_alignment_check(verification, text, wk_dir, sources_data, task_spec.get("citation_format", ""))
     alignment = verification["gap_response_alignment"]
     verification["partial_draft"] = fallback

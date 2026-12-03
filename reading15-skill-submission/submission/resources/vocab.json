@@ -1,20 +1,73 @@
 {
-  "_note": "受控词表：实体类型与关系类型只能取下列值，保证图谱可复核。",
+  "_note": "受控词表：实体类型与关系类型只能取下列值，保证图谱可复核。layers 标注实体类型所属层级：concept（概念层，可跨篇合并）与 source_scoped（情境层，STUDY/DATASET/VALUE 等绑定单篇实验情境，跨篇 same_as 一律拒绝）。",
+  "layers": {
+    "concept": ["researcher", "material", "method", "task", "metric", "conclusion"],
+    "source_scoped": ["study", "dataset", "value"]
+  },
   "entity_types": {
-    "researcher": "研究者/作者",
-    "material": "材料/数据/样品",
-    "method": "方法/算法/工具",
-    "task": "任务/问题",
-    "metric": "指标/度量",
-    "conclusion": "结论/发现"
+    "researcher": "研究者/作者（概念层）",
+    "material": "材料/数据/样品（概念层）",
+    "method": "方法/算法/工具（概念层）",
+    "task": "任务/问题（概念层）",
+    "metric": "指标/度量（概念层）",
+    "conclusion": "结论/发现（概念层）",
+    "study": "研究/实验设置（情境层，绑定单篇实验）",
+    "dataset": "数据集/语料（情境层，绑定单篇实验）",
+    "value": "数值结果/测量值（情境层，绑定单篇实验）"
+  },
+  "evidence_strengths": {
+    "direct": "直接证据：论文自己报告的事实/结果",
+    "reported": "转述证据：转述他人结论（cited/综述转述），必须用 conditions 注明转述来源",
+    "hedged": "推测证据：不确定/推测表述（may/suggest 等），必须用 conditions 注明不确定来源"
   },
   "relation_types": {
-    "uses": "使用（方法/材料/数据）",
-    "compares": "比较",
-    "outperforms": "优于",
-    "supports": "支持/验证",
-    "contradicts": "矛盾/冲突",
-    "derives_from": "派生自",
-    "applies_to": "适用于"
+    "uses": {
+      "desc": "使用（方法/材料/数据）",
+      "source_types": ["researcher", "method", "study", "material"],
+      "target_types": ["method", "material", "dataset", "task"],
+      "required_qualifiers": []
+    },
+    "compares": {
+      "desc": "比较",
+      "source_types": ["method", "material", "dataset", "study", "value"],
+      "target_types": ["method", "material", "dataset", "study", "value"],
+      "required_qualifiers": ["conditions"]
+    },
+    "outperforms": {
+      "desc": "优于",
+      "source_types": ["method", "material", "dataset", "study"],
+      "target_types": ["method", "material", "dataset", "study"],
+      "required_qualifiers": ["conditions"]
+    },
+    "supports": {
+      "desc": "支持/验证",
+      "source_types": ["method", "conclusion", "metric", "value", "material", "dataset"],
+      "target_types": ["conclusion", "metric", "method", "value"],
+      "required_qualifiers": []
+    },
+    "contradicts": {
+      "desc": "矛盾/冲突",
+      "source_types": ["method", "conclusion", "metric", "value", "material"],
+      "target_types": ["method", "conclusion", "metric", "value", "material"],
+      "required_qualifiers": ["conditions"]
+    },
+    "derives_from": {
+      "desc": "派生自",
+      "source_types": ["method", "conclusion", "dataset", "material", "value"],
+      "target_types": ["method", "conclusion", "dataset", "material", "value"],
+      "required_qualifiers": []
+    },
+    "applies_to": {
+      "desc": "适用于",
+      "source_types": ["method", "material", "conclusion"],
+      "target_types": ["task", "metric", "conclusion", "dataset"],
+      "required_qualifiers": []
+    },
+    "reports_value": {
+      "desc": "报告数值结果（必须给出 metric）",
+      "source_types": ["method", "study", "material", "dataset"],
+      "target_types": ["value"],
+      "required_qualifiers": ["metric"]
+    }
   }
 }

@@ -5,6 +5,7 @@
 3. **数值结果不跨篇合成**：两篇论文的样本、条件、数值结果不同时，不合并成一个数值，各自保留 source 与条件。
 4. **方法/材料术语相同 ≠ 同一物理对象**：`使用相同通用方法术语` 不代表使用相同样品/模型实例/数据集，除非原文明确指同一对象，否则判 distinct。
 5. **同一篇的多文件格式不算跨篇证据**：仅同篇的 JSON/Markdown/XML 副本不能作为对齐证据，必须引用另一篇的段落。
+6. **情境层隔离（v1.2.0）**：`study`/`dataset`/`value`（vocab.json `layers.source_scoped`）绑定单篇实验情境，**跨篇 `same_as` 一律拒绝**，check 记 `source_scoped_cross_paper_same_as`。两篇论文各自报告的数值（如都报 "71%"）、各自的数据集/实验设置不是同一对象，只能 `distinct`/`conflict`。
 
 ## 处置记录
 
@@ -14,12 +15,20 @@
 - `merge_rationale`：显式理由——引原文（哪句、为何指向同一对象），不许只写"名称相同"；
 - `evidence`：`{quote, source_id, paragraph_id}` 完整记录，quote 必须逐字通过段落级校验。
 
-缺一，check 判 `missing_merge_rationale` / `missing_merge_evidence` 并进入 missing_information。
+缺一，check 判 `missing_merge_rationale` / `missing_merge_evidence` 并进入 missing_information。情境层实体即使带齐这两项也一律拒绝合并（见第 6 条）。
 
-## 引用质量警告（非阻塞）
+## 边证据两端覆盖（fail，v1.2.0）
 
-- `node_quote_missing_name`：节点 quote 应包含该实体在原文的表述（名称）。
-- `edge_quote_missing_endpoint_name`：**仅当起点与终点实体名称都未出现在边 quote 中时**才触发。
-  单句常常无法同时包含两端实体名称，因此 quote 只要包含任一端点名称（另一端靠节点自身证据锚定）即不告警；
-  两个名称都没有时才提醒「这条边的 quote 没落在任何一端实体上」。
-  该规则只影响 warnings，不改变 pass/fail 判定。
+- 边 `quote` 必须**同时包含两端实体名称**，缺任一端记 `edge_quote_missing_endpoint_name`（fail）。
+- 单句装不下两端时，把锚指向同时含两端的句子，或让 evince 自动扩 quote：脚本从锚段落取「覆盖两端名称的最小整句区间」作为 quote（仍为原文逐字子串）。扩不出来（两端确实不在同一段）说明锚段落选错，改 `paragraph_id`，不得自行拼贴非原文文本。
+
+## 三档证据强度（v1.2.0）
+
+- `direct`：论文自己报告的事实/结果。quote 含转述 cue（et al./according to/prior work/…）判 `direct_with_attribution_cue`，含推测 cue（may/suggest/appears to/…）判 `direct_with_hedge_cue`——转述与推测不得升格为本文直接证据。
+- `reported`：转述他人结论（cited/综述转述），`conditions` 必填（注明转述自谁）。
+- `hedged`：推测/不确定表述，`conditions` 必填（注明不确定来源/条件）。
+- 旧值 `indirect`/`cited` 由 evince 自动迁移为 `reported`；迁移后仍未补 conditions 的会判 `reported_without_conditions`。
+
+## 引用质量（warning）
+
+- `node_quote_missing_name`：节点 quote 应包含该实体在原文的表述（名称）。evince 从 surface 取整句时通常天然满足；手写 quote 时注意。

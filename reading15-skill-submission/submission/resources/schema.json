@@ -1,15 +1,16 @@
 {
-  "schema_version": "kg/v1",
+  "schema_version": "kg/v1.2",
   "description": "文献知识图谱：nodes / edges / alignments / queries，均带 source_id + paragraph_id + 逐字 quote。",
   "node": {
     "required_fields": ["id", "name", "type", "source_id", "paragraph_id", "quote"],
     "fields": {
       "id": "string 唯一（n-0001 起）",
       "name": "string，论文中真实出现的表述（原文），非模型常识补全",
-      "type": "researcher|material|method|task|metric|conclusion（见 vocab.json）",
+      "type": "researcher|material|method|task|metric|conclusion|study|dataset|value（见 vocab.json；study/dataset/value 为情境层 source_scoped）",
       "source_id": "string，所属论文标识（来自 corpus-manifest.json 的 doi/标识）",
       "paragraph_id": "string，JATS 段落 ID（组织方提供，非 PDF 页码）",
-      "quote": "string，原文逐字片段"
+      "quote": "string，原文逐字片段（可留空由 evince 从 surface 取证：模型给 surface，脚本取含 surface 的整句）",
+      "surface": "string 可选，模型给出的原文表述锚点；evince 据此从 (source_id, paragraph_id) 段落取整句作 quote，模型 quote 仅兜底"
     }
   },
   "edge": {
@@ -18,13 +19,15 @@
       "id": "string 唯一（e-0001 起）",
       "source": "node id（关系起点）",
       "target": "node id（关系终点）",
-      "relation": "uses|compares|outperforms|supports|contradicts|derives_from|applies_to",
+      "relation": "uses|compares|outperforms|supports|contradicts|derives_from|applies_to|reports_value（每种关系带主/宾类型白名单与必填 qualifiers，见 vocab.json relation_types）",
       "direction": "source -> target（方向必须与原文一致）",
-      "conditions": "string，适用条件/限定（可空）",
+      "conditions": "string，适用条件/限定（compares/outperforms/contradicts 与 reported/hedged 强度必填）",
+      "metric": "string，reports_value 必填：数值所属指标（如 BLEU/accuracy/%）",
       "source_id": "string，证据所在论文",
       "paragraph_id": "string，证据所在 JATS 段落",
-      "quote": "string，支撑该边的原文逐字片段",
-      "evidence_strength": "direct|indirect（共现/综述转述/推测只能 indirect 且须标注）"
+      "quote": "string，支撑该边的原文逐字片段，必须同时包含两端实体表述（缺任一端判 fail，evince 会先尝试扩 quote 至两端）",
+      "evidence_strength": "direct|reported|hedged：direct=论文自己报告的事实；reported=转述他人结论（须 conditions 注明来源）；hedged=推测表述（须 conditions）。direct 的 quote 含转述/推测 cue 判 fail（防升格）；旧值 indirect/cited 由 evince 自动迁移为 reported",
+      "surface": "string 可选，同 node.surface；evince 优先取「含 surface 且覆盖两端名称」的整句"
     }
   },
   "alignment": {
@@ -36,7 +39,8 @@
       "evidence": "string 或 {quote, source_id, paragraph_id}，支持该判定的证据",
       "merge_rationale": "string，跨篇 same_as 合并必填：显式记录为何两处实体是同一对象（check 对跨篇 same_as 强制要求本字段 + 可核实的 quote 证据，缺一记 missing_merge_rationale / missing_merge_evidence）"
     },
-    "cross_paper_same_as_requirements": "kind=same_as 且 node_a/node_b 属于不同 source_id 时，merge_rationale 与 evidence{quote,source_id,paragraph_id} 均为必填，且 quote 必须逐字通过段落级校验"
+    "cross_paper_same_as_requirements": "kind=same_as 且 node_a/node_b 属于不同 source_id 时，merge_rationale 与 evidence{quote,source_id,paragraph_id} 均为必填，且 quote 必须逐字通过段落级校验",
+    "source_scoped_isolation": "study/dataset/value（vocab.json layers.source_scoped）等情境层实体绑定单篇实验情境，跨篇 same_as 一律拒绝并记 source_scoped_cross_paper_same_as；两篇论文各自的数值（如都报 71%）永不合并为一个结论"
   },
   "query": {
     "required_fields": ["id", "question", "results"],
@@ -44,7 +48,8 @@
       "id": "string（q1 起）",
       "question": "string，真实可执行的查询",
       "results": "node/edge id 列表",
-      "evidence": "支撑结果的证据列表；每条 {quote, source_id, paragraph_id[, covers]}；covers 声明该证据实际支撑的结果 id，声明后必须覆盖全部 results（否则判 query_evidence_partial_coverage）"
+      "evidence": "支撑结果的证据列表；每条 {quote, source_id, paragraph_id[, covers]}；covers 声明该证据实际支撑的结果 id，声明后必须覆盖全部 results（否则判 query_evidence_partial_coverage）",
+      "limits": "string 数组可选：查询的适用边界（如「跨篇只并列不判定印证」）"
     }
   }
 }

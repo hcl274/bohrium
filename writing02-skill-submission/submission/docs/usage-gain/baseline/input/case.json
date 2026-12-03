@@ -1,0 +1,25 @@
+{
+  "case_id": "w02-lora-abstract-001",
+  "title": "An abstract of LoRA: low-rank adaptation of large language models",
+  "language": "en",
+  "glossary": [
+    {"source": "low-rank adaptation", "target": "low-rank adaptation", "full": "Low-Rank Adaptation", "abbr": "LoRA", "domain": "parameter-efficient fine-tuning", "status": "locked"},
+    {"source": "full fine-tuning", "target": "full fine-tuning", "domain": "parameter-efficient fine-tuning", "status": "locked"},
+    {"source": "pre-trained model weights", "target": "pre-trained model weights", "domain": "parameter-efficient fine-tuning", "status": "locked"},
+    {"source": "rank decomposition matrices", "target": "rank decomposition matrices", "domain": "parameter-efficient fine-tuning", "status": "locked"},
+    {"source": "adapter", "target": "adapter", "domain": "parameter-efficient fine-tuning", "status": "locked"},
+    {"source": "Transformer", "target": "Transformer", "domain": "model architecture", "status": "locked"},
+    {"source": "downstream task", "target": "downstream task", "domain": "transfer learning", "status": "locked"},
+    {"source": "inference latency", "target": "inference latency", "domain": "serving", "status": "locked"},
+    {"source": "checkpoint", "target": "checkpoint", "domain": "training artifacts", "status": "locked"}
+  ],
+  "output_contract": {
+    "case_id": "string",
+    "status": "string",
+    "summary": "string",
+    "artifacts": "array",
+    "primary_result": "object",
+    "verification": "object",
+    "coverage": "object"
+  }
+}

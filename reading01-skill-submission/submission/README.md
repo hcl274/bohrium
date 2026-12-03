@@ -1,19 +1,20 @@
 # scientific-pdf-evidence-extractor
 
-面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.10.5）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单；PPTX 仅为可选演示。本包不含官方案例、答案、得分或反馈；`benchmarks/` 与 `characterization.json` 是本包自带的可复现自查材料。
+面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.10.7）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单。本包不含官方案例、答案、得分或反馈；`characterization.json` 是本包自带的可复现自查材料，`docs/usage-gain.md` 给出真实案例的“裸 pdftotext 基线 vs 本包”量化对照。
 
 ## 安装与依赖
 
-主路径只需 Python 3 标准库与 Poppler（`pdfinfo`、`pdftotext`、`pdftoppm`）。`pdftotext -bbox` 是默认后端；PyMuPDF、pdfplumber 仅在 Poppler 无文本时后备。扫描件 OCR 需要 tesseract 和相应语言包，PPT/预览才需要 python-pptx 与 LibreOffice。
+主路径只需 Python 3 标准库与 Poppler（`pdfinfo`、`pdftotext`、`pdftoppm`）。`pdftotext -bbox` 是默认后端；PyMuPDF、pdfplumber 仅在 Poppler 无文本时后备。扫描件 OCR 需要 tesseract 和相应语言包（OCR 块带 `ocr:true`，与原生文字分离存储，正文 dump 加 [OCR 页面] 标记）。
 
 ```bash
 export SKILL_ROOT=/skills/weekly-skill
-python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" run
-# Agent 读取 task.md、extracted_text.md 和 parsed.json，写合同答案与证据。
+python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" run              # 全量解析
+python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" run --pages 1-8 # 解析预算：只解析物理页 1-8
+# Agent 读取 task.md、extracted_text.md 和 parsed.json，复核 changes 待复核项，写合同答案与证据。
 python3 -B "$SKILL_ROOT/scripts/finalize.py"
 ```
 
-Harbor 默认目录为 `/input`、`/app/work`、`/app/output`；本地可用 `WEEKLY_INPUT_DIR`、`WEEKLY_WORK_DIR`、`WEEKLY_OUTPUT_DIR` 隔离。只有题面要求演示时才运行 `build_deck.py`、`render_preview.py`，随后再次运行 `finalize.py`。
+`--pages SPEC`（如 `1-8`、`2,5-9`）与 `--max-pages N` 按题目页码范围解析，省下请求留给作答；页码为物理页，全文档页数仍保留在 `source.pages`/`parse.pages`，证据页码校验不受影响。Harbor 默认目录为 `/input`、`/app/work`、`/app/output`；本地可用 `WEEKLY_INPUT_DIR`、`WEEKLY_WORK_DIR`、`WEEKLY_OUTPUT_DIR` 隔离。
 
 ## 输出
 
@@ -21,9 +22,10 @@ Harbor 默认目录为 `/input`、`/app/work`、`/app/output`；本地可用 `WE
 - `primary_result.document_structure`：标题、作者、单位、摘要、章节、表、图、公式、参考文献、脚注、页眉页脚及页码的紧凑清单，直接对应“完整性”检查。
 - `primary_result.document`：完整块序列、阅读顺序、栏号与 bbox、表格网格、图注、公式片段、参考文献和 chrome 计数；正文不按节截断。
 - `extracted_text.md` / `extracted_chrome.md`：视觉顺序正文，以及页眉、页脚、页码和脚注侧车。
-- 表格保留 caption、等长 rows、跨页续表页码与关系；公式保留编号、主表达式 `text/normalized_text`、全部原片段 `raw_text` 和逐片段 `components`。多块公式不再清空主表达式，也不把拼接结果冒充完整 LaTeX。
+- 表格保留 caption、等长 `rows` 与平行 `cells` 网格（空单元格语义：文本=内容、`""`=有框无文本、`null`=该行无此单元格，几何推断见 `cell_semantics`）、跨页续表页码与关系；公式保留编号、主表达式 `text/normalized_text`、全部原片段 `raw_text` 和逐片段 `components`。多块公式不再清空主表达式，也不把拼接结果冒充完整 LaTeX。
 - `evidence`：每条答案有 `field/page/quote/locator/kind`；`finalize.py` 回查原 block、数字来源、派生算术和表格单元格，并为验证通过的 quote 补脚本回查的 `context`（所在 block 原文与 bbox）。未报告答案使用显式 `absence` 证据，不用空值冒充完成。
-- `verification`：C1–C7 逐项报告 quote/页码、核心产物、合同与根镜像、结构诊断、答案证据、数字溯源、表格一致性。
+- `changes`：解析异常项（乱码页、OCR 兜底、表格几何重建/span 推断、公式符号修复、重叠文本去重、原生库后备）列为 `pending_review`，由 Agent 复审后置 `confirmed`/`corrected`/`dismissed`。
+- `verification`：C1–C8 逐项报告 quote/页码、核心产物、合同与根镜像、结构诊断、答案证据、数字溯源、表格一致性、change_log 复核。
 - 状态分离：`parse.status` 表示文档是否读出；`case_status` 表示合同是否答完且证据是否通过；顶层 `status` 是二者的保守组合。通用 14 类结构缺口只是诊断，不因原文没有公式或表格而误判整题失败。
 
 ## 方法
@@ -38,6 +40,10 @@ v1.10.3 新增（gpt3.pdf 75 页真实论文回归修复）：作者列表全量
 
 v1.10.4 新增（lora.pdf 26 页 arXiv:2106.09685v2 真实论文回归修复）：表格行/单元格永不升级为章节（分类前按短单元格垂直 run 标记 `table_run`，"Method" 表头与 "1.7 M" 数据单元格不再成伪标题，正文真标题与字母附录标题受保护）；标题按“最上方最大字号行 + 紧随续行”重建，字母间距链先归一（"L O RA:"→"LORA:"、"L AN -"+"GUAGE …"→"LANGUAGE …"），大小写由正文语料恢复（"LORA"→"LoRA"），首页混合版式两行标题完整合并；作者区以 Abstract 标题为界（"A BSTRUCT" 经同一归一化识别），邮箱/"(Version 2)"/摘要正文不再混入 authors，摘要字段恢复；字母附录标题 "A L ARGE L ANGUAGE M ODELS …" 在参考文献区内正确结束 refs（H "L OW -R ANK" 同样识别，A–H 共 8 个）；多面板图按 "Figure N:" 题注合并为单条（bbox 取并集，panel_count 标注），无题注墨迹碎片不再作为图条目输出，首页右栏图注与左栏正文融合块按宽间距切分（Figure 1 恢复，8 幅图全部带题注）。
 
+v1.10.7 修复（faster-rcnn.pdf 自测发现，3 处）：① `_is_heading_text` 把 `N. `（数字+句点+空格）开头的长句流脚注一并拒绝为标题（此前只挡 `N ` 空格标记），脚注回到 `footnotes`/`extracted_chrome.md`；② `_record_parse_change` 不再每次丢弃既有 parse.anomaly 条目（改为 `parse()` 开头统一清空、函数内只追加），一次解析的表格/span/公式异常全部进 change_log；③ finalize 章节结构证据改引逐字源块（字母间距标题不再 C1 必失败）。其余同 v1.10.6。
+
+v1.10.6 新增：`--pages/--max-pages` 解析预算（按题目物理页码范围解析，省请求留给作答，`parse.page_scope` 记录范围、证据页码校验仍按全文档）；页眉页脚判定参数化（外缘 8% 高度带且同文重复 ≥2 页才标记，标记保留坐标不删块）；表格空单元格语义（`cells` 与 `rows` 平行：文本/`""`有框无文本/`null` 无此单元格）；重叠文本去重（同位置同文本重复词只保留一次）与 OCR/原生文字分离（`ocr:true` 标记 + 正文 [OCR 页面] 标记，重复图片放置只识别一次）；解析异常项进 `changes` 待复核（模型复审 change_log，C8 报告复核进度）；精简包体（删除 build_deck/render_preview/benchmark 与 benchmarks/）；`docs/usage-gain.md` 真实案例量化对照。
+
 v1.10.5 新增（bert.pdf arXiv:1810.04805 16 页真实论文回归修复）：参考文献结束启发式不再被条目作者行触发（逗号连接的 Title-Case 姓名串不是标题，非字母编号候选须为 ≤8 词单短语 Title-Case，显式 "Appendix for …" 页眉结束 refs 但不生成伪章节），双栏参考文献按各自栏内悬挂缩进拆条目（56 条全量）；数字+空格开头的脚注续行与 "N." 开头的 FAQ 条目不再成伪标题（长句小写流/句末标点/Question-Answer 前缀守卫），gpt3 的 59 字符真标题受保护；字母附录标题字号阈值 1.15×→1.08×（bert A/B/C 恢复，A 由 refs 区字母标题规则识别）；居中两行标题按页心对齐合并，页一无逗号粘连姓名按 Title-Case 对拆分（4 位作者分离）；跨栏且题注侵入对方表格纵段的双表 run 按 gutter 拆分并各挂各的题注（bert Table 2 恢复），无题注表格要求 ≥75% 非空单元格（Figure 3 碎片网格 T15-2 去除，resnet 输出表与 gpt3 目录网格保留）。
 
 ## 自检与对照基准
@@ -45,9 +51,8 @@ v1.10.5 新增（bert.pdf arXiv:1810.04805 16 页真实论文回归修复）：�
 ```bash
 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
 R01_FORCE_PDFTOTEXT=1 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
-python3 -B "$SKILL_ROOT/scripts/benchmark.py" --write   # 需要 pdflatex 生成样张
 ```
 
-`selftest` 覆盖双栏阅读顺序、2 列表格网格、公式编号、17 基础字段正反例与来源 sha256 记录；`benchmark.py` 在带真值标签（SINGLEn/LEFTn/RIGHTn）的合成双栏样张上量化“无栏感知基线 vs Skill”：本地实测阅读顺序倒置数 baseline 12 → Skill 0（2/2 页精确顺序），字符保留率 ≥ 1.0，两张 2 列数值表全部重建，公式带编号检出；结果写入 `benchmarks/`，方法边界与失效模式见 `characterization.json`。二者均可随时复跑，数字不是平台正式案例成绩。
+`selftest` 覆盖双栏阅读顺序、2 列表格网格（含空单元格语义）、公式编号、`--pages` 解析预算、17 基础字段正反例与来源 sha256 记录。真实案例的量化对照见 `docs/usage-gain.md`（gpt3.pdf 75 页实测：证据覆盖率、关键答案字符串命中、页眉页脚分离、表格结构、解析预算）；方法边界与失效模式见 `characterization.json`。二者均可随时复跑，数字不是平台正式案例成绩。
 
 `GITHUB_URL.txt` 原样保留；许可证 MIT。版本历史见 `CHANGELOG.md`。

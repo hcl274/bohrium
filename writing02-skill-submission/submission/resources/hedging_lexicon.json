@@ -1,5 +1,5 @@
 {
-  "_note": "限定强度分级词表：润色时不得把 weak/hedge 换成 strong/definite（判 hedge_strengthened），反向替换判 hedge_weakened。双向都查，中英都查。",
+  "_note": "限定强度守恒资源（双向，中英都查）：1) weak_hedging/strong_definite 为兼容旧词的强弱集合（weak 消失且 strong 出现判 hedge_strengthened，反向判 hedge_weakened）；2) hedge_ladder 为 L1（最确定）→L5（最弱）五级阶梯：同一句子内最强层级发生任何方向漂移都判 hedge_strengthened/hedge_weakened（整句相似度无关，层级漂移即报错）；3) causal_pairs 为因果升/降格词对（associated with→causes 判 causal_strengthened，反向判 causal_weakened）；4) negation_scope_pairs 为否定辖域精确对（not all≠none、did not show≠showed no、cannot be excluded≠is excluded，双向替换都判 negation_scope_changed）。",
   "weak_hedging": [
     "may", "might", "could", "possibly", "perhaps", "likely", "probably",
     "plausibly", "reportedly", "apparently", "tentatively", "provisionally",
@@ -15,5 +15,61 @@
     "demonstrate conclusively",
     "会", "一定", "必然", "必定", "证实", "证明", "确保", "无疑", "总是", "从不",
     "毫无疑问", "确凿", "毋庸置疑"
+  ],
+  "hedge_ladder": {
+    "L1": [
+      "will", "must", "certainly", "definitely", "undoubtedly", "always", "never",
+      "prove", "proves", "proven", "confirm", "confirms", "confirmed", "conclusively",
+      "invariably", "demonstrate conclusively", "establish", "establishes", "established",
+      "会", "一定", "必然", "必定", "证实", "证明", "确保", "无疑", "总是", "从不",
+      "毫无疑问", "确凿", "毋庸置疑", "确认"
+    ],
+    "L2": [
+      "demonstrate", "demonstrates", "demonstrated",
+      "verify", "verifies", "verified",
+      "cause", "causes", "caused", "causing", "leads to", "results in", "due to",
+      "导致", "造成"
+    ],
+    "L3": [
+      "show", "shows", "showed", "find", "finds", "found",
+      "observe", "observes", "observed", "indicate", "indicates", "indicated",
+      "state", "states", "stated", "report", "reports", "reported",
+      "表明", "显示", "指出", "发现", "观察到", "报告"
+    ],
+    "L4": [
+      "may", "might", "could", "possibly", "perhaps", "likely", "probably",
+      "plausibly", "reportedly", "apparently", "tentatively", "provisionally",
+      "suggest", "suggests", "suggested", "seem", "seems", "appear", "appears",
+      "tend to", "tends to", "generally", "typically", "in general", "likely to",
+      "可能", "或许", "似乎", "大概", "也许", "倾向于", "大致",
+      "提示", "暗示", "看起来", "往往", "通常", "一般来说"
+    ],
+    "L5": [
+      "cannot be excluded", "cannot be ruled out", "unclear", "uncertain",
+      "remains unclear", "remains uncertain", "remains to be determined", "remains unknown",
+      "尚待", "有待", "不排除", "尚不清楚", "未明", "难以确定", "初步", "推测"
+    ]
+  },
+  "causal_pairs": [
+    {
+      "_note": "关联→因果 升格（associated→causes）判 causal_strengthened；因果→关联 降格（causes→associated）判 causal_weakened。",
+      "weak": [
+        "associated with", "associated between", "linked to", "correlated with",
+        "correlates with", "related to", "connected to"
+      ],
+      "strong": [
+        "cause", "causes", "caused", "causing", "leads to", "results in",
+        "due to", "drives", "induces"
+      ]
+    }
+  ],
+  "negation_scope_pairs": [
+    {"a": "not all", "b": "none"},
+    {"a": "not every", "b": "none"},
+    {"a": "not always", "b": "never"},
+    {"a": "did not show", "b": "showed no"},
+    {"a": "did not demonstrate", "b": "demonstrated no"},
+    {"a": "cannot be excluded", "b": "is excluded"},
+    {"a": "cannot be ruled out", "b": "is ruled out"}
   ]
 }

@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.8.1 — 2026-12-03
+
+修复（DCGAN / arXiv 1511.06434 ICLR2016 真实工程端到端自测发现）：
+
+- `check` 在「缺字检测」的 warning 分支引用了尚未初始化的 `task_warnings`（该变量在台账循环前才定义），当 `build.missing_glyphs` 里存在 `system_fonts_available` 非 False（True 或 None，即「系统有其他字体含该码点」或「未验证」）的条目时会抛 `UnboundLocalError`，导致 check/finalize 崩溃。现在把 `task_warnings = []` 前移到 `issues` 旁、删除台账循环前的重复初始化。
+- selftest 新增回归夹具 `check_glyph_warning`：最小工程 + 仅含 warning 级缺字记录的 build.json 直接调用 `cmd_check`，断言不抛异常、fail_count=0、`glyph_missing_in_font` 警告如实落盘。
+- 验证：包内 selftest（lint 9 夹具 + fix 规则 8 夹具 + 预检 + 引擎链 + 缺字回归）全过；坏工程集 5/5；DCGAN 真实管线（latexmk→lualatex 驱动，3 轮编排收敛，16 页 PDF，随包 .bbl 被 natbib 直接 `\input`，repair --safe 两规则，同源码树连续两构建 `byte_identical=true`，0 未解析引用）复现无回归。
+
+## 1.8.0 — 2026-12-03
+
+竞争情报提炼的优化落地（情报源：builder-doctor / zzu / SH-tex-ledger 等写作13直解仓库的亮点对照）：
+
+- **字节可复现**：`_run_engine`/`_build_sequence` 注入 env `max_print_line=10000` 防日志折行（长路径/长消息折行会错位 file:line 与 `^Package:` 抽取）；XeLaTeX 追加 `-output-comment` 去掉 XDV 分钟戳注释；`SOURCE_DATE_EPOCH` 调用方已设置时保留、否则置 1704067200（记录实际使用值）。实测：xelatex 无防护时跨分钟两构建哈希不同（a50aebcb…/fa8db6e1…），本包配置下连续两构建 `byte_identical=true`（pdflatex/xelatex/latexmk 三链均验证）。
+- **引擎回退链**：`_detect_engine` 默认链改为 latexmk→xelatex→pdflatex→lualatex→tectonic（`% !TEX program` 指令与 case.json engine 仍优先、只在二进制真实存在时采用）；正文含 CJK 优先 xelatex（注释/verbatim 中的中文不触发）；latexmk 驱动级失败（引擎未产生日志）时该步骤标 `superseded`+原因、回退直引擎重试，链路写入 `build.json.engine_chain` 与 `result.degradations`（where=build.engine_fallback）；latexmk 底层引擎记入 `latexmk_engine`；latexmk 驱动时 rerun/bib 轮次由其内部编排，最终状态判定改读引擎 `.log` 最后一轮（避免把早轮已收敛警告误判为最终问题），bibtex 级报错行单独保留。
+- **预检三件套**：prep 解包时检测 Linux 文件名大小写冲突（`prep.filename_case_conflict`）与 GBK/GB18030 编码（UTF-8 解码失败 + GBK/GB18030 可解 + CJK/TeX 标记；高置信即 CJK≥2 且含 TeX 标记时在 work/src 自动转码 UTF-8、orig 保留原始字节，`prep.encoding_transcoded`），写入 `project.json.preflight`；构建失败时与日志互证升级为 `encoding_gbk`/`filename_case_conflict` 根因。build 后缺字检测：日志 `Missing character` 逐码点 `fc-list :charset=` 查系统字体（`build.json.missing_glyphs`），系统无字 → 错误级 `missing_glyph`（check 进 fail_count），仅当前字体缺 → 警告级提示。
+- **repair 扩展 fix --safe 规则库**（`repair --safe`，`run` 在构建失败时自动启用）：label 紧跟 caption、`[h]`→`[htbp]`、重复 `\usepackage` 去重（后续带不同选项保守保留）、hyperref 放最后、XeLaTeX/LuaLaTeX 下移除 inputenc、`$$`→`\[..\]`（注释/verbatim 等长掩码跳过、奇数个不配对整条不动）、`{\bf}`→`\textbf`（纯文本内容）；**逐规则验证：应用后重跑静态 lint，新增问题即回退该条**（repair.json 记 applied/skipped/reverted）。
+- **--require**：task.md/case.json 措辞「必须/务必/必填/必写/不得/不许/required/must/mandatory/shall」的台账项播种时标 `required:true`；`check --require` 把这些未完成项（noted/pending/in_progress）升级为错误级检查；默认模式仍只警告不否决交付。
+- **坏工程自评集**：`tests/bad_projects/`（缺宏包 \url、GBK 编码+大小写冲突、$$、label/[h]/重复宏包/hyperref 顺序、inputenc 引擎错配）+ `tests/run_bad_projects.py`（隔离端到端断言根因定位与修复），`selftest --bad-projects` 5/5 通过；selftest 新增 fix 规则单元夹具（7 规则 + 奇数 $$ 不动）、预检夹具（GBK/大小写冲突/UTF-8 不误报）、引擎链夹具（CJK 优先 xelatex、指令/案例引擎优先、默认链头 latexmk）。
+- **错误分类补充**：`missing_bib`（bibtex `I couldn't open database file` 等，提示用随包 .bbl 以 \input 接入）、unicode 引擎下 inputenc 的 `engine_mismatch`；`_classify_log` 把 bibtex/biber 级错误行单独成块。
+- **文档**：新增 `docs/usage-gain.md`（「无 skill 基线直接一次编译 vs 本包」实测对照：writing13 ResNet 真实案例 + 5 坏工程，首次成功率 0/6→6/6、根因定位 6/6、修复轮数、字节复现证据，方法/样本/数字真实）；SKILL.md/README 同步（引擎链、预检、repair --safe、check --require、文件清单）。
+- 验证：包内 selftest（9 lint 夹具 + fix 规则 8 夹具 + 预检 + 引擎链 + run 重跑保护）全过；坏工程集 5/5；writing13 ResNet 真实管线复现（新 work 目录）：首轮 build 报 missing_bib+50 undefined_cite → repair --safe 移动 hyperref → 1 次最小修复（\bibliography→\input .bbl）→ 连续两构建 byte_identical=true、50 引用全部解析、12 页 PDF、8 页预览、契约回填、check/check --require fail_count=0；示例工程经 latexmk 驱动 run → status=ok。
+
 ## 1.7.4 — 2026-12-01
 
 修复（真实论文源码端到端测试发现，材料：arXiv 1512.03385 ResNet CVPR2016 源码）：

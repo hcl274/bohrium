@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.2.2 — 2026-12-03
+
+- **修复 AUTO_EXTRACT 兜底查询的 results/evidence 越界**：v1.2.1 只给补位查询补了 evidence，但 `results` 仍为全量、`evidence.covers` 只覆盖前 20 条（hub 邻居查询同理只覆盖前 10 条），当孤立节点/邻居超过截断上限时仍会被自家 check 记 `query_evidence_partial_coverage`（DCGAN×SRGAN 兜底实测 fail 1）。现 results 与 evidence 同界截断，并在孤立节点为空时退化为全量节点查询（避免空 results 触发 `missing_results`），AUTO_EXTRACT 基线实测 fail 0。
+- 版本 1.2.1 → 1.2.2（graph.py / build_corpus.py / SKILL.md frontmatter）。selftest 17/17 负例 + 正例全通过；DCGAN×SRGAN 模型路径（38 节点/16 边/5 查询/2 对齐，status=ok）与 AUTO_EXTRACT 兜底路径（partial，fail 0）双双复测通过。
+
+## v1.2.1 — 2026-12-03
+
+- **修复 AUTO_EXTRACT 基线自相矛盾**：兜底查询补齐第 3 条时（如「孤立节点」补位查询）旧版只给 results 不给 evidence，被自家 check 记 `query_results_without_evidence`（fail）——确定性兜底图永不满足自身校验。现补位查询为每个结果绑定节点自身 quote 证据（`covers` 全覆盖），AUTO_EXTRACT 基线可自洽通过校验（新案例 DCGAN×SRGAN 复测：fail 0，status 仍按设计封顶 partial）。
+- **修复 corpus 构建对「文本层可读但结构损坏 PDF」的硬失败**：pdftotext 以非 0 退出码结束但已抽出 ≥ min_chars 文本（如缺 trailer dictionary 的 PDF）时，旧版直接判缺口退出码 1；现按可用文本继续构建，同时把工具报错写入 `corpus-gaps.md`（非阻断提示，要求人工复核文本完整性），不再静默也非一刀切拒绝。
+- **修复成功重建后残留陈旧 corpus-gaps.md**：上一次失败运行留下的缺口声明在后续成功构建后不再残留（成功且无提示时删除；有非阻断提示时重写为该次提示）。
+- 版本 1.2.0 → 1.2.1（graph.py / build_corpus.py / SKILL.md frontmatter）。selftest 17/17 负例 + 正例全通过；DCGAN×SRGAN 全新自测案例（38 节点/16 边/5 查询/2 对齐，status=ok）与 AUTO_EXTRACT 兜底路径（partial）双双复测通过。
+
+## v1.2.0 — 2026-12-03
+
+- **证据自动取证（evince 子命令）**：模型只给 `source_id + paragraph_id + surface`（原文表述锚点），脚本从该段落取含 surface 的整句作 quote，边优先取覆盖两端名称的整句/最小区间；模型手写 quote 仅作兜底（仍须逐字通过段落级校验）。消除逐字造假与「修 quote」的模型请求消耗。check/finalize 自动先跑 evince（幂等），写 `work/evince_report.json`。
+- **情境层隔离**：vocab.json 新增 `layers`（concept / source_scoped）与新实体类型 `study`/`dataset`/`value`（情境层）。source_scoped 类型跨篇 `same_as` 一律拒绝并记 `source_scoped_cross_paper_same_as`——两篇论文各自的实验情境/数据集/数值（如都报 71%）永不合并。
+- **确定性兜底（AUTO_EXTRACT）**：finalize 前若无 part_*.json，用段落扫描 + 词表 + cue 正则产出基线图（写 `part_auto.json`，provenance=AUTO_EXTRACT，status 上限 partial）；任何异常仍退出码 0、保存 partial result。
+- **关系签名 + 必填 qualifiers**：vocab.json 每种关系带主/宾类型白名单与必填 qualifiers（新增 `reports_value` 关系，必填 `metric`；compares/outperforms/contradicts 必填 `conditions`），check 不符即拒（`relation_type_mismatch` / `missing_qualifier_*`）。
+- **三档证据强度 direct/reported/hedged**：转述标 reported、推测标 hedged，两者必须带 conditions；direct 的 quote 含转述/推测 cue 判 `direct_with_attribution_cue`/`direct_with_hedge_cue`（防升格）。旧值 indirect/cited 由 evince 自动迁移为 reported。
+- **边证据两端覆盖升 fail**：边 quote 缺任一端实体表述即拒（`edge_quote_missing_endpoint_name`），evince 自动尝试扩 quote 至两端；不再是 warning。
+- **自动查询执行（query 子命令）**：7 个模板从图取参（度数最高节点、最多关系等）真实遍历，输出 rows + evidence + limits 到 `query_results.json`（finalize 自动执行）。
+- **增值产物**：finalize 导出 `nodes.csv`、`edges.csv`、`graph.trig`（TriG）、`coverage.md`，纯标准库文本生成，无第三方依赖。
+- **docs/usage-gain.md**：真实案例（Attention Is All You Need × BERT，247 段）「无 skill 基线 vs 本包」对照，量化实体/关系/证据覆盖率差。
+- selftest 从 11 个负例扩展到 17 个（边两端覆盖、情境层隔离、关系签名、必填 qualifiers、防升格、reported 缺 conditions 反例）+ 正例覆盖三档强度/reports_value/情境层对齐回归；demo 夹具通过全部新检查。
+- 文档：SKILL.md/README/schema.json/conflict_strategy.md/query_playbook.md 同步 v1.2.0 规则。
+
 ## v1.1.2 — 2026-12-01
 
 - 修复 `build_corpus.py` 段落切分：旧版先把整篇文本归一成单行、再按 2500 字符硬切，导致表格行被混入 run-on 文本、页码/章节号被混进段落开头（如 "2 During …"）。现改为在原始文本上按空行/换页切段：

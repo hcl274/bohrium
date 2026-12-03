@@ -9,16 +9,16 @@
 
 | 赛题 | 目录 | Skill 版本 |
 |---|---|---|
-| 阅读01｜文献文档解析 | `reading01-skill-submission/submission` | 1.10.5 |
+| 阅读01｜文献文档解析 | `reading01-skill-submission/submission` | 1.10.7 |
 | 阅读03｜文献翻译 | `reading03-skill-submission/submission` | 1.3.7 |
 | 阅读10｜文献总结与结构化笔记 | `reading10-skill-submission/submission` | 1.3.7 |
 | 阅读14｜Nanopublication | `reading14-skill-submission/submission` | 1.1.6 |
-| 阅读15｜文献知识图谱构建 | `reading15-skill-submission/submission` | 1.1.2 |
-| 写作02｜学术语言润色 | `writing02-skill-submission/submission` | 1.3.3 |
-| 写作04｜参考文献与引用管理 | `writing04-skill-submission/submission` | 1.4.3 |
-| 写作08｜引言与相关工作写作 | `writing08-skill-submission/submission` | 1.3.2 |
-| 写作09｜方法与实验章节写作 | `writing09-skill-submission/submission` | 2.5.0 |
-| 写作13｜LaTeX 写作与编译 | `writing13-skill-submission/submission` | 1.7.4 |
+| 阅读15｜文献知识图谱构建 | `reading15-skill-submission/submission` | 1.2.2 |
+| 写作02｜学术语言润色 | `writing02-skill-submission/submission` | 1.4.1 |
+| 写作04｜参考文献与引用管理 | `writing04-skill-submission/submission` | 1.5.1 |
+| 写作08｜引言与相关工作写作 | `writing08-skill-submission/submission` | 1.4.1 |
+| 写作09｜方法与实验章节写作 | `writing09-skill-submission/submission` | 2.6.1 |
+| 写作13｜LaTeX 写作与编译 | `writing13-skill-submission/submission` | 1.8.1 |
 
 ## 说明
 

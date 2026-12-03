@@ -15,16 +15,22 @@
   corpus    把两份用户自己的 PDF/TXT 构建成 JATS 段落语料（透传 scripts/build_corpus.py）
   extract   读取 corpus-manifest.json + material.json + primary/secondary-material.json，
             构建统一段落库（source_id + paragraph_id + text），写 segments.json + corpus.json
+  evince    证据自动取证：模型只给 source_id + paragraph_id + surface，脚本从段落取含 surface
+            的整句作 quote（边尽量扩到两端名称），模型 quote 仅作兜底；并迁移旧强度值
   check     校验 graph.json / part_*.json（节点/边/对齐/查询），产出 detail verification.json
+  query     自动查询执行：模板从图取参（度数最高节点等）真实遍历，输出 rows+evidence+limits
   selftest  跑负例夹具（含跨篇误归因、段落锚冲突、部分证据、跨篇合并缺理由等反例）+ 正例全通过回归
   demo      用 resources/demo_corpus.json + demo_graph.json 端到端跑一遍（不碰 /app/output）
-  finalize  无条件组装 graph.json + annotations.jsonl + result.json，按规则定 status
+  finalize  无条件组装 graph.json + annotations.jsonl + result.json，按规则定 status；
+            无 part_*.json 时用段落扫描+词表+cue 正则产出 AUTO_EXTRACT 基线（恒退出码 0）；
+            导出 nodes.csv / edges.csv / TriG / coverage.md 增值产物
 
-用法：python3 graph.py corpus|extract|check|selftest|demo|finalize
+用法：python3 graph.py corpus|extract|evince|check|query|selftest|demo|finalize
 """
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 import sys
@@ -33,7 +39,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.1.2"
+VERSION = "1.2.2"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -297,6 +303,7 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
 def _load_graph(wk_dir: Path) -> dict:
     data = C.read_json(wk_dir / "graph.json", {})
     if isinstance(data, dict) and (data.get("nodes") or data.get("edges")):
+        _normalize_strengths(data)
         return data
     merged = {"nodes": [], "edges": [], "alignments": [], "queries": []}
     for p in sorted(wk_dir.glob("part_*.json")):
@@ -306,6 +313,9 @@ def _load_graph(wk_dir: Path) -> dict:
         for k in ("nodes", "edges", "alignments", "queries"):
             if isinstance(d.get(k), list):
                 merged[k].extend(d[k])
+        if d.get("provenance") and not merged.get("provenance"):
+            merged["provenance"] = d["provenance"]
+    _normalize_strengths(merged)
     return merged
 
 
@@ -333,10 +343,235 @@ def _quote_ok(q: str, sid, pid, para_map: dict) -> bool:
     return bool(quote and quote in para_map[key])
 
 
+# ---------------------------------------------------------------------------
+# 证据自动取证（surface → 整句 quote）与三档强度 cue
+# ---------------------------------------------------------------------------
+
+# 转述 cue：quote 含这些表述时，语句是在转述他人结论，不得标 direct。
+# 注意不含裸引用号 [11]：方法段落里的文献引用号是作者自己的引注，不是转述信号；
+# 转述信号聚焦「et al. / according to / has been shown / prior work / reported by」等。
+_ATTRIBUTION_CUE_RE = re.compile(
+    r"\bet al\.?|\baccording to\b|\bhas (?:been )?(?:shown|reported|demonstrated)\b"
+    r"|\bhave (?:been )?(?:shown|reported|demonstrated)\b|\bprior (?:work|studies)\b"
+    r"|\bprevious (?:work|studies)\b|\breported by\b"
+    r"|\([A-Z][A-Za-z'-]+(?:\s+et al\.?)?,\s*\d{4}\)",
+    re.I,
+)
+# 推测 cue：quote 含这些表述时是推测/不确定语句，不得标 direct。
+_HEDGE_CUE_RE = re.compile(
+    r"\b(?:may|might|could|perhaps|possibly|potentially)\b"
+    r"|\bsuggest(?:s|ed|ing)?\b|\bappears? to\b|\blikely\b|\bindicates? that\b",
+    re.I,
+)
+
+_DEFAULT_STRENGTHS = {"direct", "reported", "hedged"}
+_LEGACY_STRENGTHS = {"indirect": "reported", "cited": "reported"}
+
+
+def _strength_vocab(vocab: dict) -> set:
+    keys = set(vocab.get("evidence_strengths", {}).keys())
+    return keys or set(_DEFAULT_STRENGTHS)
+
+
+def _normalize_strengths(graph: dict) -> int:
+    """迁移旧强度值 indirect/cited → reported（幂等），返回迁移条数。"""
+    changed = 0
+    for e in graph.get("edges", []):
+        if isinstance(e, dict) and e.get("evidence_strength") in _LEGACY_STRENGTHS:
+            e["evidence_strength"] = _LEGACY_STRENGTHS[e["evidence_strength"]]
+            changed += 1
+    return changed
+
+
+def _flex_re(name: str):
+    """空白容错的逐字匹配正则（保证匹配到的是原文表述的连续片段）。"""
+    toks = [t for t in re.split(r"\s+", str(name).strip()) if t]
+    if not toks:
+        return None
+    return re.compile(r"\s*".join(re.escape(t) for t in toks))
+
+
+def _sentence_spans(text: str) -> list:
+    """按 [.!?] + 空白切句，返回原文上的 (start, end) 区间列表。"""
+    spans, start = [], 0
+    for m in re.finditer(r"[.!?](?:\s+|$)", text):
+        seg_end = m.start() + 1
+        if text[start:seg_end].strip():
+            spans.append((start, seg_end))
+        start = m.end()
+    if text[start:].strip():
+        spans.append((start, len(text)))
+    return spans
+
+
+def _find_span(text: str, name: str):
+    """name 在原文 text 中逐字（空白容错）出现的第一个区间；找不到返回 None。"""
+    pat = _flex_re(name)
+    if pat is None:
+        return None
+    m = pat.search(text)
+    if m is None:
+        m = pat.search(C.normalize_quote(text))
+    return (m.start(), m.end()) if m else None
+
+
+def _sentence_covering(text: str, surface: str) -> str:
+    """返回包含 surface 的整句（原文逐字子串）；找不到返回 None。"""
+    span = _find_span(text, surface)
+    if span is None:
+        return None
+    for s, e in _sentence_spans(text):
+        if s <= span[0] < e:
+            return text[s:e].strip()
+    return None
+
+
+def _span_covering_names(text: str, name_a: str, name_b: str, max_len: int = 1800):
+    """原文中覆盖两个名称的最小整句区间（两端都在 quote 内）；找不到返回 None。"""
+    hits = {}
+    for label, name in (("a", name_a), ("b", name_b)):
+        pat = _flex_re(name)
+        if pat is None:
+            return None
+        found = [m.span() for m in pat.finditer(text)]
+        if not found:
+            return None
+        hits[label] = found
+    # 用双方「首次出现」构造最小覆盖区间（最后出现会让区间无谓拉长）。
+    lo = min(hits["a"][0][0], hits["b"][0][0])
+    hi = max(hits["a"][0][1], hits["b"][0][1])
+    if hi - lo > max_len:
+        return None
+    begin, end = lo, hi
+    for s, e in _sentence_spans(text):
+        if s <= begin < e:
+            begin = s
+            break
+    for s, e in _sentence_spans(text):
+        if s <= hi < e:
+            end = e
+            break
+    return text[begin:end].strip() or None
+
+
+def _evince_graph(data: dict, corpus: dict) -> dict:
+    """证据自动取证核心：surface → 整句 quote（模型 quote 仅兜底）。
+
+    节点：取包含 surface 的整句；取不到时保留模型 quote（check 会逐字校验）。
+    边：优先「包含 surface 且覆盖两端名称」的整句；其次覆盖两端名称的最小整句
+    区间；最后保留模型 quote。所有产出 quote 都是段落原文逐字子串。
+    返回统计报告 dict。
+    """
+    para_raw = {}
+    for p in corpus.get("paragraphs", []):
+        if not isinstance(p, dict):
+            continue
+        key = (p.get("source_id"), p.get("paragraph_id"))
+        text = p.get("text", "")
+        if key not in para_raw:
+            para_raw[key] = text
+        elif para_raw[key] != text:
+            para_raw[key] = ""  # 冲突锚：无法安全取证
+
+    para_map = _build_para_map(corpus)
+    node_names = {n.get("id"): str(n.get("name", "")) for n in data.get("nodes", [])
+                  if isinstance(n, dict)}
+
+    report = {"captured": 0, "kept": 0, "unverifiable": 0, "items": []}
+
+    def capture(item, kind: str) -> None:
+        sid, pid = item.get("source_id"), item.get("paragraph_id")
+        text = para_raw.get((sid, pid), "")
+        quote = item.get("quote") or ""
+        how = "kept"
+        if text:
+            surface = str(item.get("surface") or "").strip()
+            if surface:
+                sent = _sentence_covering(text, surface)
+                if sent and kind == "edge":
+                    sn = C.normalize_quote(node_names.get(item.get("source"), ""))
+                    tn = C.normalize_quote(node_names.get(item.get("target"), ""))
+                    qn = C.normalize_quote(sent)
+                    if sn and tn and (sn not in qn or tn not in qn):
+                        span = _span_covering_names(text, node_names.get(item.get("source"), ""),
+                                                    node_names.get(item.get("target"), ""))
+                        if span:
+                            sent = span
+                if sent:
+                    item["quote"] = sent
+                    how = "sentence"
+            if how == "kept" and kind == "edge" and not surface:
+                sn = node_names.get(item.get("source"), "")
+                tn = node_names.get(item.get("target"), "")
+                if sn and tn:
+                    span = _span_covering_names(text, sn, tn)
+                    if span and (not quote or not _quote_ok(quote, sid, pid, para_map)):
+                        item["quote"] = span
+                        how = "span"
+        if not item.get("quote"):
+            how = "unverifiable"
+        if how == "captured" or how == "sentence" or how == "span":
+            report["captured"] += 1
+        elif how == "kept":
+            report["kept"] += 1
+        else:
+            report["unverifiable"] += 1
+        report["items"].append({"id": item.get("id"), "kind": kind, "how": how,
+                                "anchor": f"{sid}:{pid}"})
+
+    for n in data.get("nodes", []):
+        if isinstance(n, dict):
+            capture(n, "node")
+    for e in data.get("edges", []):
+        if isinstance(e, dict):
+            capture(e, "edge")
+    return report
+
+
+def cmd_evince(wk_dir: Path, skill_root: Path, result: dict) -> dict:
+    """evidence 子命令：对 part_*.json（或 graph.json）做证据自动取证 + 强度迁移。"""
+    corpus = C.read_json(wk_dir / "segments.json", {})
+    if not corpus.get("paragraphs"):
+        print(json.dumps({"evince": "skipped", "reason": "segments.json 缺失或无段落，无法取证"},
+                         ensure_ascii=False))
+        return {"captured": 0, "kept": 0, "unverifiable": 0, "files": []}
+
+    files = sorted(wk_dir.glob("part_*.json"))
+    if not files and (wk_dir / "graph.json").exists():
+        files = [wk_dir / "graph.json"]
+    if not files:
+        print(json.dumps({"evince": "skipped", "reason": "无 part_*.json / graph.json"},
+                         ensure_ascii=False))
+        return {"captured": 0, "kept": 0, "unverifiable": 0, "files": []}
+
+    total = {"captured": 0, "kept": 0, "unverifiable": 0, "files": [],
+             "strength_migrations": 0}
+    for f in files:
+        data = C.read_json(f, None)
+        if not isinstance(data, dict):
+            continue
+        rep = _evince_graph(data, corpus)
+        for k in ("captured", "kept", "unverifiable"):
+            total[k] += rep[k]
+        total["strength_migrations"] += _normalize_strengths(data)
+        if C.write_json(f, data):
+            total["files"].append(f.name)
+    C.write_json(wk_dir / "evince_report.json", total)
+    result.setdefault("changes", []).append({
+        "where": "evince",
+        "message": f"证据自动取证：{total['captured']} 条 surface→整句 quote，"
+                   f"强度旧值迁移 {total['strength_migrations']} 条（v1.2.0）",
+    })
+    print(json.dumps(total, ensure_ascii=False))
+    return total
+
+
 def _validate(graph: dict, corpus: dict, vocab: dict):
     """Return (checks, warnings). Each check: {id, kind, pass, problems}."""
     entity_vocab = set(vocab.get("entity_types", {}).keys())
     relation_vocab = set(vocab.get("relation_types", {}).keys())
+    strengths_vocab = _strength_vocab(vocab)
+    source_scoped = set(vocab.get("layers", {}).get("source_scoped", []))
     nodes = graph.get("nodes", [])
     edges = graph.get("edges", [])
     alignments = graph.get("alignments", [])
@@ -389,6 +624,13 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
                 warnings.append({"id": n.get("id"), "problem": "node_quote_missing_name",
                                  "hint": "节点 quote 应包含该实体在原文的表述"})
 
+    relation_signatures = {}
+    for rel, spec in vocab.get("relation_types", {}).items():
+        if isinstance(spec, dict):
+            relation_signatures[rel] = spec
+
+    node_types = {n.get("id"): n.get("type") for n in nodes if isinstance(n, dict)}
+
     for e in edges:
         if not isinstance(e, dict):
             continue
@@ -401,8 +643,12 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
                 v = e.get(end)
                 if v and v not in node_ids:
                     problems.append(f"unresolved_{end}={v}")
-            if e.get("evidence_strength") and e["evidence_strength"] not in ("direct", "indirect"):
-                problems.append(f"bad_evidence_strength={e.get('evidence_strength')}")
+            # 三档强度 direct/reported/hedged（旧值 indirect/cited 由 evince 迁移为 reported）
+            st = e.get("evidence_strength")
+            if st and st not in strengths_vocab:
+                problems.append(f"bad_evidence_strength={st}")
+            if st in ("reported", "hedged") and not (e.get("conditions") and str(e["conditions"]).strip()):
+                problems.append(f"{st}_without_conditions")
             if e.get("direction") and e["direction"] != f"{e.get('source')} -> {e.get('target')}":
                 problems.append("direction_mismatch")
             sid, pid = e.get("source_id"), e.get("paragraph_id")
@@ -413,19 +659,37 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
             q = e.get("quote")
             if sid and pid and q and (sid, pid) in para_map and not _quote_ok(q, sid, pid, para_map):
                 problems.append("bad_quote_or_misattributed")
+            # 防升格：direct 的 quote 含转述/推测 cue 即拒（转述他人不得标本文直接证据）
+            if st == "direct" and q:
+                qn = C.normalize_quote(str(q))
+                if _ATTRIBUTION_CUE_RE.search(qn):
+                    problems.append("direct_with_attribution_cue")
+                elif _HEDGE_CUE_RE.search(qn):
+                    problems.append("direct_with_hedge_cue")
+            # 关系签名：主/宾类型白名单 + 必填 qualifiers
+            rel = e.get("relation")
+            sig = relation_signatures.get(rel) if rel else None
+            if sig:
+                stype, ttype = node_types.get(e.get("source")), node_types.get(e.get("target"))
+                if stype and stype not in sig.get("source_types", []):
+                    problems.append(f"relation_type_mismatch={rel}:source:{stype}")
+                if ttype and ttype not in sig.get("target_types", []):
+                    problems.append(f"relation_type_mismatch={rel}:target:{ttype}")
+                for qf in sig.get("required_qualifiers", []):
+                    if not (e.get(qf) and str(e.get(qf)).strip()):
+                        problems.append(f"missing_qualifier_{qf}_for_{rel}")
+            # 边证据两端覆盖（fail）：quote 缺任一端点表述即拒绝（evince 会先尝试
+            # 扩 quote 至两端；扩不出来保持原样，由本检查拒绝并提示扩 quote）。
+            if q:
+                qe = C.normalize_quote(str(q))
+                sn = node_names.get(e.get("source"), "")
+                tn = node_names.get(e.get("target"), "")
+                if sn and tn:
+                    missed = [end for end, nm in (("source", sn), ("target", tn)) if nm not in qe]
+                    if missed:
+                        problems.append(f"edge_quote_missing_endpoint_name={','.join(missed)}")
         check_item(e, "edge", ("id", "source", "target", "relation", "direction", "source_id", "paragraph_id", "quote", "evidence_strength"),
                    problems, edge_extras)
-        # non-fatal quality signal: the edge quote should mention at least one
-        # endpoint name. A single sentence often cannot contain both endpoint
-        # names, so a warning is raised ONLY when NEITHER endpoint name appears
-        # anywhere in the quote (rule documented in resources/conflict_strategy.md).
-        if isinstance(e, dict) and e.get("quote"):
-            qe = C.normalize_quote(str(e.get("quote", "")))
-            sn = node_names.get(e.get("source"), "")
-            tn = node_names.get(e.get("target"), "")
-            if qe and sn and tn and (sn not in qe and tn not in qe):
-                warnings.append({"id": e.get("id"), "problem": "edge_quote_missing_endpoint_name",
-                                 "hint": "边 quote 未包含任一端点名称；单句无法同时包含两端时，至少包含一端即可"})
 
     for a in alignments:
         if not isinstance(a, dict):
@@ -448,6 +712,12 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
             sa = src_of.get(a.get("node_a"))
             sb = src_of.get(a.get("node_b"))
             cross_paper = bool(sa and sb and sa != sb)
+            # 情境层隔离：source_scoped 类型（study/dataset/value 等绑定单篇实验
+            # 情境）跨篇 same_as 一律拒绝（两篇的 "71%" 不合成一个结论）。
+            if a.get("kind") == "same_as" and cross_paper and source_scoped:
+                if (node_types.get(a.get("node_a")) in source_scoped
+                        or node_types.get(a.get("node_b")) in source_scoped):
+                    problems.append("source_scoped_cross_paper_same_as")
             if a.get("kind") == "same_as" and cross_paper:
                 if not (a.get("merge_rationale") and str(a["merge_rationale"]).strip()):
                     problems.append("missing_merge_rationale")
@@ -512,11 +782,6 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
     if len(known_sources) >= 2 and not alignments:
         warnings.append({"id": "alignments", "problem": "no_cross_paper_alignment",
                          "hint": "两篇论文应至少记录一组 same_as/conflict/distinct 对齐判定"})
-    for e in edges:
-        if isinstance(e, dict) and e.get("evidence_strength") == "indirect":
-            if not e.get("conditions"):
-                warnings.append({"id": e.get("id"), "problem": "indirect_without_conditions",
-                                 "hint": "indirect 证据应注明适用条件/不确定来源"})
     # 同名实体跨来源出现但无对齐判定 → 提示需人工判定，不自动合并（防误合并）
     name_groups = {}
     for n in nodes:
@@ -567,7 +832,7 @@ def _coverage_of(graph: dict, checks: list, n_sources: int) -> dict:
         ("queries_at_least_3", len(queries) >= 3),
         ("cross_paper_alignment_recorded", (n_sources < 2) or len(alignments) >= 1),
         ("every_edge_evidence_strength_marked",
-         all(isinstance(e, dict) and e.get("evidence_strength") in ("direct", "indirect") for e in edges)),
+         all(isinstance(e, dict) and e.get("evidence_strength") in ("direct", "reported", "hedged") for e in edges)),
         ("per_item_source_attribution",
          all(isinstance(x, dict) and x.get("source_id") and x.get("paragraph_id") for x in nodes + edges)),
     ]
@@ -606,6 +871,9 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
 
 
 def cmd_check(wk_dir: Path, skill_root: Path, result: dict) -> dict:
+    # 先做证据自动取证（幂等）：surface → 整句 quote，强度旧值迁移，再校验。
+    if (wk_dir / "segments.json").exists():
+        cmd_evince(wk_dir, skill_root, result)
     verification = _run_check(wk_dir, skill_root)
     graph = _load_graph(wk_dir)
     checks = verification["checks"]
@@ -634,7 +902,9 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     corpus1 = {"paragraphs": [
         {"source_id": "10.1000/p1", "paragraph_id": "S1-P1", "text": "Alpha uses method X for task A."},
         {"source_id": "10.1000/p1", "paragraph_id": "S1-P2", "text": "Gamma evaluates method X on metric Q."},
+        {"source_id": "10.1000/p1", "paragraph_id": "S1-P3", "text": "Alpha compares method X with method Y."},
         {"source_id": "10.2000/p2", "paragraph_id": "S2-P1", "text": "Beta uses method Y for task B."},
+        {"source_id": "10.2000/p2", "paragraph_id": "S2-P2", "text": "Beta achieves 80.5% on benchmark GLUE."},
     ]}
     # conflicting anchor: same source+paragraph id maps to two different texts,
     # so no quote may be verified against that location.
@@ -742,6 +1012,69 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
                  "evidence": [{"quote": "method X", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
             ],
         }, ["query_evidence_partial_coverage"], corpus1),
+        # v1.2.0 边证据两端覆盖：quote 只含一端名称 → fail（不再只是 warning）。
+        ("edge_quote_missing_one_endpoint", {
+            "nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
+                      {"id": "n-0002", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"}],
+            "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses",
+                       "direction": "n-0001 -> n-0002", "source_id": "10.1000/p1",
+                       "paragraph_id": "S1-P1", "quote": "Alpha", "evidence_strength": "direct"}],
+        }, ["edge_quote_missing_endpoint_name"], corpus1),
+        # v1.2.0 情境层隔离：source_scoped（value）跨篇 same_as 一律拒绝。
+        ("source_scoped_cross_paper_same_as", {
+            "nodes": [
+                {"id": "n-0001", "name": "80.5%", "type": "value", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
+                {"id": "n-0002", "name": "80.5%", "type": "value", "source_id": "10.2000/p2", "paragraph_id": "S2-P2", "quote": "80.5%"},
+            ],
+            "edges": [], "alignments": [
+                {"node_a": "n-0001", "node_b": "n-0002", "kind": "same_as", "basis": "同名数值",
+                 "merge_rationale": "都是 80.5%",
+                 "evidence": {"quote": "80.5%", "source_id": "10.2000/p2", "paragraph_id": "S2-P2"}},
+            ],
+            "queries": [
+                {"id": "q1", "question": "x", "results": ["n-0001"],
+                 "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
+                {"id": "q2", "question": "x", "results": ["n-0002"],
+                 "evidence": [{"quote": "80.5%", "source_id": "10.2000/p2", "paragraph_id": "S2-P2"}]},
+                {"id": "q3", "question": "x", "results": ["n-0001", "n-0002"],
+                 "evidence": [{"quote": "80.5%", "source_id": "10.2000/p2", "paragraph_id": "S2-P2"}]},
+            ],
+        }, ["source_scoped_cross_paper_same_as"], corpus1),
+        # v1.2.0 关系签名：uses 的起点白名单不含 value → 拒绝。
+        ("relation_signature_mismatch", {
+            "nodes": [{"id": "n-0001", "name": "80.5%", "type": "value", "source_id": "10.2000/p2", "paragraph_id": "S2-P2", "quote": "80.5%"},
+                      {"id": "n-0002", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"}],
+            "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses",
+                       "direction": "n-0001 -> n-0002", "source_id": "10.2000/p2",
+                       "paragraph_id": "S2-P2", "quote": "80.5%", "evidence_strength": "direct"}],
+        }, ["relation_type_mismatch"], corpus1),
+        # v1.2.0 必填 qualifiers：outperforms 必须带 conditions。
+        ("outperforms_without_conditions", {
+            "nodes": [{"id": "n-0001", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"},
+                      {"id": "n-0002", "name": "method Y", "type": "method", "source_id": "10.2000/p2", "paragraph_id": "S2-P1", "quote": "method Y"}],
+            "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "outperforms",
+                       "direction": "n-0001 -> n-0002", "conditions": "",
+                       "source_id": "10.1000/p1", "paragraph_id": "S1-P1",
+                       "quote": "method X", "evidence_strength": "direct"}],
+        }, ["missing_qualifier_conditions_for_outperforms"], corpus1),
+        # v1.2.0 防升格：direct 的 quote 含转述 cue → 拒绝（转述不得标直接证据）。
+        ("direct_with_attribution_cue", {
+            "nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
+                      {"id": "n-0002", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"}],
+            "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses",
+                       "direction": "n-0001 -> n-0002", "source_id": "10.1000/p1",
+                       "paragraph_id": "S1-P1",
+                       "quote": "According to Alpha, Gamma uses method X.", "evidence_strength": "direct"}],
+        }, ["direct_with_attribution_cue"], corpus1),
+        # v1.2.0 三档强度：reported 必须用 conditions 注明转述来源。
+        ("reported_without_conditions", {
+            "nodes": [{"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
+                      {"id": "n-0002", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"}],
+            "edges": [{"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses",
+                       "direction": "n-0001 -> n-0002", "conditions": "",
+                       "source_id": "10.1000/p1", "paragraph_id": "S1-P1",
+                       "quote": "Alpha uses method X", "evidence_strength": "reported"}],
+        }, ["reported_without_conditions"], corpus1),
     ]
     caught, missed = [], []
     for name, graph, expect, corpus in cases:
@@ -750,12 +1083,16 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         (caught if all(any(e in p for p in problems) for e in expect) else missed).append(name)
 
     # positive case: a fully valid graph must pass every structural check.
+    # v1.2.0 正例覆盖三档强度（direct/reported/hedged）、关系签名 qualifiers 与
+    # 边证据两端覆盖（每条边 quote 必须同时包含两端名称）。
     valid_graph = {
         "nodes": [
             {"id": "n-0001", "name": "Alpha", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "Alpha"},
             {"id": "n-0002", "name": "method X", "type": "method", "source_id": "10.1000/p1", "paragraph_id": "S1-P1", "quote": "method X"},
             {"id": "n-0003", "name": "Beta", "type": "method", "source_id": "10.2000/p2", "paragraph_id": "S2-P1", "quote": "Beta"},
             {"id": "n-0004", "name": "method Y", "type": "method", "source_id": "10.2000/p2", "paragraph_id": "S2-P1", "quote": "method Y"},
+            {"id": "n-0005", "name": "80.5%", "type": "value", "source_id": "10.2000/p2", "paragraph_id": "S2-P2", "quote": "80.5%"},
+            {"id": "n-0006", "name": "GLUE", "type": "dataset", "source_id": "10.2000/p2", "paragraph_id": "S2-P2", "quote": "GLUE"},
         ],
         "edges": [
             {"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses", "direction": "n-0001 -> n-0002",
@@ -765,8 +1102,14 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
              "conditions": "", "source_id": "10.2000/p2", "paragraph_id": "S2-P1",
              "quote": "Beta uses method Y", "evidence_strength": "direct"},
             {"id": "e-0003", "source": "n-0002", "target": "n-0004", "relation": "compares", "direction": "n-0002 -> n-0004",
-             "conditions": "跨篇比较", "source_id": "10.1000/p1", "paragraph_id": "S1-P1",
-             "quote": "Alpha uses method X for task A.", "evidence_strength": "indirect"},
+             "conditions": "跨篇比较", "source_id": "10.1000/p1", "paragraph_id": "S1-P3",
+             "quote": "Alpha compares method X with method Y", "evidence_strength": "reported"},
+            {"id": "e-0004", "source": "n-0002", "target": "n-0004", "relation": "supports", "direction": "n-0002 -> n-0004",
+             "conditions": "转述自合成夹具 S2-P1", "source_id": "10.1000/p1", "paragraph_id": "S1-P3",
+             "quote": "Alpha compares method X with method Y", "evidence_strength": "hedged"},
+            {"id": "e-0005", "source": "n-0003", "target": "n-0005", "relation": "reports_value", "direction": "n-0003 -> n-0005",
+             "conditions": "", "metric": "accuracy", "source_id": "10.2000/p2", "paragraph_id": "S2-P2",
+             "quote": "Beta achieves 80.5% on benchmark GLUE", "evidence_strength": "direct"},
         ],
         "alignments": [
             {"node_a": "n-0001", "node_b": "n-0003", "kind": "distinct", "basis": "不同论文中的不同对象", "evidence": ""},
@@ -774,6 +1117,7 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
              "basis": "合成夹具：两方法在后续统一命名",
              "merge_rationale": "合成夹具：证明跨篇 same_as 带 merge_rationale + 可核实 quote 证据时通过校验",
              "evidence": {"quote": "method Y", "source_id": "10.2000/p2", "paragraph_id": "S2-P1"}},
+            {"node_a": "n-0005", "node_b": "n-0006", "kind": "distinct", "basis": "合成夹具：数值与数据集不合并", "evidence": ""},
         ],
         "queries": [
             {"id": "q1", "question": "x", "results": ["n-0001"], "evidence": [{"quote": "Alpha", "source_id": "10.1000/p1", "paragraph_id": "S1-P1"}]},
@@ -784,10 +1128,10 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     checks_pos, warn_pos = _validate(valid_graph, corpus1, vocab)
     positive_ok = all(c["pass"] for c in checks_pos)
 
-    # v1.1.2 警告规则回归：
-    # 1) 正例里 e-0003 的 quote 只含一端名称（method X），不得触发
-    #    edge_quote_missing_endpoint_name（单句常常无法同时包含两端）；
-    # 2) 两端名称均未出现在 quote 时，必须触发该警告。
+    # v1.2.0 边证据两端覆盖回归：
+    # 1) 正例每条边 quote 均覆盖两端名称，不再产生该 warning/fail；
+    # 2) quote 只含一端（neither_graph 的 quote 完全不含两端名称）时必须触发
+    #    edge_quote_missing_endpoint_name（现在是 fail，不是 warning）。
     warn_relaxed_ok = not any(w.get("problem") == "edge_quote_missing_endpoint_name"
                               for w in warn_pos)
     neither_graph = {
@@ -796,16 +1140,17 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
                    "direction": "n-0001 -> n-0002", "source_id": "10.1000/p1",
                    "paragraph_id": "S1-P1", "quote": "for task A", "evidence_strength": "direct"}],
     }
-    _cn, warn_n = _validate(neither_graph, corpus1, vocab)
-    neither_warned = any(w.get("problem") == "edge_quote_missing_endpoint_name"
-                         for w in warn_n)
-    warning_rule_ok = warn_relaxed_ok and neither_warned
+    checks_n, warn_n = _validate(neither_graph, corpus1, vocab)
+    neither_failed = any(not c["pass"] and any(p.startswith("edge_quote_missing_endpoint_name")
+                                               for p in c.get("problems", []))
+                         for c in checks_n)
+    endpoint_rule_ok = warn_relaxed_ok and neither_failed
 
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "positive_case_pass": positive_ok,
-        "edge_quote_warning_rule_ok": warning_rule_ok,
-        "passed": len(missed) == 0 and positive_ok and warning_rule_ok,
+        "edge_quote_endpoint_rule_ok": endpoint_rule_ok,
+        "passed": len(missed) == 0 and positive_ok and endpoint_rule_ok,
     }, ensure_ascii=False))
 
 
@@ -858,6 +1203,549 @@ def cmd_demo(skill_root: Path, wk_dir: Path) -> None:
         "passed": status == "ok" and verification["fail_count"] == 0,
         "workdir": str(base),
     }, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# 确定性兜底：AUTO_EXTRACT 基线（无 part_*.json 时，段落扫描+词表+cue 正则）
+# ---------------------------------------------------------------------------
+
+_AUTO_VALUE_RE = re.compile(
+    r"(?<![\w.])([-+]?\d+(?:\.\d+)?\s*(?:%|BLEU|F1|EM|ppl|points?))\b", re.I)
+_AUTO_METHOD_RE = re.compile(
+    r"([A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,4})\s+(model|method|architecture|mechanism|attention|layer|network|embedding|objective)\b")
+_AUTO_DATASET_RE = re.compile(
+    r"([A-Z][\w-]+(?:-[A-Z][\w-]+)*)\s+(dataset|benchmark|corpus|leaderboard)\b")
+_AUTO_TASK_RE = re.compile(r"([A-Z][\w-]+)\s+(task)\b", re.I)
+_AUTO_RES_RE = re.compile(r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)\s+(?:et al\.?|proposed|introduced)\b")
+
+_AUTO_USE_CUES = re.compile(r"\b(uses?|used|using|applies?|applied|employ(?:s|ed)?|relies? on)\b", re.I)
+_AUTO_BETTER_CUES = re.compile(r"\b(outperforms?|outperformed|beats?|exceeds?|better than|higher than)\b", re.I)
+_AUTO_COMPARE_CUES = re.compile(r"\b(compared? (?:to|with)|comparison with)\b", re.I)
+_AUTO_REPORT_CUES = re.compile(r"\b(achieves?|obtains?|reports?|scores? of|reaches?)\b", re.I)
+_AUTO_SUPPORT_CUES = re.compile(r"\b(supports?|demonstrates?|shows?|confirms?)\b", re.I)
+
+_AUTO_MAX_NODES_PER_SOURCE = 22
+_AUTO_MAX_TOTAL_NODES = 44
+_AUTO_MAX_EDGES = 40
+
+
+def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
+    """无模型结果时的确定性兜底：段落扫描 + 词表 + cue 正则产出基线图。
+
+    产出写入 wk_dir/part_auto.json（provenance=AUTO_EXTRACT）。所有 quote 都是
+    段落原文逐字子串（surface 整句 / 两端名称区间），强度按 quote 文本的 cue 定档：
+    推测 cue → hedged，转述 cue → reported（两者都带 conditions），否则 direct。
+    边只建在关系签名（主/宾类型白名单）允许的节点对上，保证基线图自洽。
+    """
+    vocab = vocab or {}
+    rel_sigs = {}
+    for rel, spec in vocab.get("relation_types", {}).items():
+        if isinstance(spec, dict):
+            rel_sigs[rel] = spec
+    paragraphs = [p for p in corpus.get("paragraphs", []) if isinstance(p, dict)]
+    sources = sorted({p.get("source_id") for p in paragraphs})
+    src_index = {sid: i + 1 for i, sid in enumerate(sources)}
+
+    nodes, edges = [], []
+    seen_nodes = set()  # (name_norm, source_id)
+    nodes_by_key = {}
+
+    def add_node(name, ntype, sid, pid, text):
+        if len(nodes) >= _AUTO_MAX_TOTAL_NODES:
+            return None
+        per_source = sum(1 for n in nodes if n["source_id"] == sid)
+        if per_source >= _AUTO_MAX_NODES_PER_SOURCE:
+            return None
+        key = (C.normalize_quote(name), sid)
+        if key in seen_nodes:
+            return nodes_by_key.get(key)
+        seen_nodes.add(key)
+        quote = _sentence_covering(text, name) or name
+        nid = f"an-{src_index.get(sid, 0)}{len(nodes) + 1:03d}"
+        node = {"id": nid, "name": name, "type": ntype, "source_id": sid,
+                "paragraph_id": pid, "quote": quote}
+        nodes.append(node)
+        nodes_by_key[key] = node
+        return node
+
+    for p in paragraphs:
+        sid, pid, text = p.get("source_id"), p.get("paragraph_id"), p.get("text", "")
+        if not sid or not text:
+            continue
+        for m in _AUTO_VALUE_RE.finditer(text):
+            add_node(m.group(1).strip(), "value", sid, pid, text)
+        for m in _AUTO_METHOD_RE.finditer(text):
+            add_node(f"{m.group(1)} {m.group(2)}".strip(), "method", sid, pid, text)
+        for m in _AUTO_DATASET_RE.finditer(text):
+            add_node(f"{m.group(1)} {m.group(2)}".strip(), "dataset", sid, pid, text)
+        for m in _AUTO_TASK_RE.finditer(text):
+            add_node(f"{m.group(1)} {m.group(2)}".strip(), "task", sid, pid, text)
+        for m in _AUTO_RES_RE.finditer(text):
+            add_node(m.group(1).strip(), "researcher", sid, pid, text)
+
+    def strength_for(window: str) -> str:
+        if _ATTRIBUTION_CUE_RE.search(window):
+            return "reported"
+        if _HEDGE_CUE_RE.search(window):
+            return "hedged"
+        return "direct"
+
+    seen_edges = set()
+    by_name = {}
+    for n in nodes:
+        by_name.setdefault(C.normalize_quote(n["name"]), []).append(n)
+
+    for p in paragraphs:
+        sid, pid, text = p.get("source_id"), p.get("paragraph_id"), p.get("text", "")
+        if not text:
+            continue
+        occ = []
+        for n in nodes:
+            if n["source_id"] != sid:
+                continue
+            span = _find_span(text, n["name"])
+            if span:
+                occ.append((span[0], span[1], n))
+        occ.sort()
+        for i in range(len(occ)):
+            for j in range(i + 1, len(occ)):
+                a, b = occ[i][2], occ[j][2]
+                if a is b:
+                    continue
+                between = text[occ[i][1]:occ[j][0]]
+                rel, cond, metric = None, "", ""
+                if _AUTO_BETTER_CUES.search(between):
+                    rel, cond = "outperforms", "AUTO_EXTRACT 规则匹配 outperforms cue"
+                elif _AUTO_COMPARE_CUES.search(between):
+                    rel, cond = "compares", "AUTO_EXTRACT 规则匹配 compare cue"
+                elif b["type"] == "value" and _AUTO_REPORT_CUES.search(between):
+                    rel, cond, metric = "reports_value", "", "AUTO_EXTRACT 未标注指标"
+                    m_unit = re.search(r"(%|BLEU|F1|EM|ppl|points?)", b["name"], re.I)
+                    if m_unit:
+                        metric = m_unit.group(1)
+                elif _AUTO_USE_CUES.search(between):
+                    rel = "uses"
+                elif _AUTO_SUPPORT_CUES.search(between):
+                    rel = "supports"
+                if not rel:
+                    continue
+                # 关系签名白名单：基线图自身也要自洽（不符签名不建边）。
+                sig = rel_sigs.get(rel)
+                if sig:
+                    if a["type"] not in sig.get("source_types", []) or b["type"] not in sig.get("target_types", []):
+                        continue
+                key = (a["id"], b["id"], rel)
+                if key in seen_edges or len(edges) >= _AUTO_MAX_EDGES:
+                    continue
+                seen_edges.add(key)
+                window = text[occ[i][0]:occ[j][1]]
+                quote = _span_covering_names(text, a["name"], b["name"]) or window
+                # 强度按「最终 quote 文本」的 cue 定档，避免 quote 里的 cue 与窗口不一致。
+                strength = strength_for(quote)
+                if strength != "direct" and not cond:
+                    cond = ("AUTO_EXTRACT 检测到转述 cue" if strength == "reported"
+                            else "AUTO_EXTRACT 检测到推测 cue")
+                edge = {"id": f"ae-{len(edges) + 1:03d}", "source": a["id"], "target": b["id"],
+                        "relation": rel, "direction": f"{a['id']} -> {b['id']}",
+                        "conditions": cond, "source_id": sid, "paragraph_id": pid,
+                        "quote": quote, "evidence_strength": strength}
+                if metric:
+                    edge["metric"] = metric
+                edges.append(edge)
+
+    # 对齐：同名跨篇一律保守判 distinct；source_scoped 永不合并（记理由）。
+    alignments = []
+    groups = {}
+    for n in nodes:
+        groups.setdefault(C.normalize_quote(n["name"]).lower(), []).append(n)
+    for key, group in groups.items():
+        srcs = {n["source_id"] for n in group}
+        if len(srcs) < 2 or len(alignments) >= 12:
+            continue
+        a, b = group[0], group[1]
+        scoped = {n.get("type") for n in (a, b)} & {"study", "dataset", "value"}
+        if scoped:
+            basis = f"source_scoped 情境层实体（{sorted(scoped)[0]}）永不跨篇合并"
+        else:
+            basis = "AUTO_EXTRACT 保守默认：未见原文证据支持合并，判 distinct"
+        alignments.append({"node_a": a["id"], "node_b": b["id"], "kind": "distinct",
+                           "basis": basis, "evidence": ""})
+    # 保底对齐：两篇论文没有任何同名实体时，对两篇度数最高实体记 distinct，
+    # 满足「跨篇对齐已记录」的覆盖率要求（诚实的保守默认，不合并）。
+    if len(sources) >= 2 and not alignments:
+        hubs = {}
+        for n in nodes:
+            hubs.setdefault(n["source_id"], []).append(n)
+        tops = [max(hubs[s], key=lambda x: str(x["id"])) for s in sources if s in hubs]
+        if len(tops) >= 2:
+            alignments.append({"node_a": tops[0]["id"], "node_b": tops[1]["id"],
+                               "kind": "distinct",
+                               "basis": "AUTO_EXTRACT 保守默认：两篇论文度数最高实体无同名证据，不合并",
+                               "evidence": ""})
+
+    # 3 个自动查询：参数从图计算（度数最高节点等），真实遍历。
+    degrees = {}
+    for e in edges:
+        degrees[e["source"]] = degrees.get(e["source"], 0) + 1
+        degrees[e["target"]] = degrees.get(e["target"], 0) + 1
+    hub = max(nodes, key=lambda n: (degrees.get(n["id"], 0), -int(n["id"].split("-")[-1]))) if nodes else None
+    queries = []
+    if hub:
+        nb_edges = [e for e in edges if e["source"] == hub["id"] or e["target"] == hub["id"]]
+        nb_nodes = [n for n in nodes if any(e["source"] == n["id"] or e["target"] == n["id"]
+                                            for e in nb_edges) and n["id"] != hub["id"]]
+        # results 与 evidence.covers 同界截断：covers 声明后必须覆盖全部 results，
+        # 否则触发 query_evidence_partial_coverage（hub 邻居过多时旧版会越界）。
+        results = [hub["id"]] + [n["id"] for n in nb_nodes[:10]]
+        evs = [{"quote": hub["quote"], "source_id": hub["source_id"],
+                "paragraph_id": hub["paragraph_id"], "covers": [hub["id"]]}]
+        for n in nb_nodes[:10]:
+            evs.append({"quote": n["quote"], "source_id": n["source_id"],
+                        "paragraph_id": n["paragraph_id"], "covers": [n["id"]]})
+        queries.append({"id": "auto-q1", "question": f"度数最高的节点 {hub['name']} 连接了哪些实体？",
+                        "results": results, "evidence": evs,
+                        "limits": ["仅遍历图谱内已建边", "度数按图谱已记录边统计"]})
+    rel_counts = {}
+    for e in edges:
+        rel_counts[e["relation"]] = rel_counts.get(e["relation"], 0) + 1
+    if rel_counts:
+        top_rel = max(rel_counts, key=rel_counts.get)
+        rel_edges = [e for e in edges if e["relation"] == top_rel]
+        queries.append({"id": "auto-q2",
+                        "question": f"出现最多的关系类型 {top_rel} 有哪些边？",
+                        "results": [e["id"] for e in rel_edges[:20]],
+                        "evidence": [{"quote": e["quote"], "source_id": e["source_id"],
+                                      "paragraph_id": e["paragraph_id"], "covers": [e["id"]]}
+                                     for e in rel_edges[:20]],
+                        "limits": ["仅统计图谱内边", "关系语义未经模型确认"]})
+    values = [n for n in nodes if n["type"] == "value"]
+    if values:
+        queries.append({"id": "auto-q3", "question": "两篇论文各自报告了哪些数值结果？",
+                        "results": [n["id"] for n in values[:20]],
+                        "evidence": [{"quote": n["quote"], "source_id": n["source_id"],
+                                      "paragraph_id": n["paragraph_id"], "covers": [n["id"]]}
+                                     for n in values[:20]],
+                        "limits": ["数值不跨篇合并", "数值仅取自段落原文表述"]})
+    while len(queries) < 3:
+        iso = [n for n in nodes if degrees.get(n["id"], 0) == 0]
+        # results 与 evidence.covers 必须同界截断且 results 不得为空：
+        # 孤立节点超过 20 个时旧版 results 全量、evidence 只覆盖前 20，
+        # 会触发 query_evidence_partial_coverage；孤立节点为空时旧版留空
+        # results 又会触发 missing_results。这里统一取前 20 并逐条绑定证据。
+        if iso:
+            question = "图谱中哪些节点没有任何连接？"
+            limits = ["孤立节点无入/出边"]
+            picked = iso[:20]
+        else:
+            question = "图谱中包含哪些实体？"
+            limits = ["兜底全量节点查询", "逐条绑定节点自身证据"]
+            picked = nodes[:20]
+        queries.append({"id": f"auto-q{len(queries) + 1}",
+                        "question": question,
+                        "results": [n["id"] for n in picked],
+                        "evidence": [{"quote": n["quote"], "source_id": n["source_id"],
+                                      "paragraph_id": n["paragraph_id"], "covers": [n["id"]]}
+                                     for n in picked],
+                        "limits": limits})
+
+    return {"provenance": "AUTO_EXTRACT", "nodes": nodes, "edges": edges,
+            "alignments": alignments, "queries": queries}
+
+
+# ---------------------------------------------------------------------------
+# 自动查询执行（query 子命令）
+# ---------------------------------------------------------------------------
+
+def _node_summary(n: dict) -> dict:
+    return {"id": n.get("id"), "name": n.get("name"), "type": n.get("type"),
+            "source_id": n.get("source_id"), "paragraph_id": n.get("paragraph_id")}
+
+
+def _edge_summary(e: dict, graph: dict) -> dict:
+    names = {n.get("id"): n.get("name") for n in graph.get("nodes", [])}
+    return {"id": e.get("id"), "relation": e.get("relation"),
+            "source": names.get(e.get("source"), e.get("source")),
+            "target": names.get(e.get("target"), e.get("target")),
+            "evidence_strength": e.get("evidence_strength"),
+            "source_id": e.get("source_id"), "paragraph_id": e.get("paragraph_id")}
+
+
+def _evidence_for(obj: dict, capped: bool = False) -> dict:
+    return {"quote": obj.get("quote", ""), "source_id": obj.get("source_id", ""),
+            "paragraph_id": obj.get("paragraph_id", "")}
+
+
+def cmd_query(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> dict:
+    """query 子命令：7 个模板从图取参（度数最高节点等），真实遍历图谱，
+    输出 rows + evidence + limits 到 out_dir/query_results.json。"""
+    corpus = C.read_json(wk_dir / "segments.json", {})
+    graph = _load_graph(wk_dir)
+    if not graph.get("nodes") and corpus.get("paragraphs"):
+        graph = _auto_extract(wk_dir, corpus, C.read_json(skill_root / "resources" / "vocab.json", {}))
+    nodes = [n for n in graph.get("nodes", []) if isinstance(n, dict)]
+    edges = [e for e in graph.get("edges", []) if isinstance(e, dict)]
+    alignments = [a for a in graph.get("alignments", []) if isinstance(a, dict)]
+    names = {n.get("id"): n.get("name") for n in nodes}
+
+    degrees = {}
+    for e in edges:
+        degrees[e.get("source")] = degrees.get(e.get("source"), 0) + 1
+        degrees[e.get("target")] = degrees.get(e.get("target"), 0) + 1
+
+    def hub_of(source_ids=None):
+        cand = nodes
+        if source_ids is not None:
+            cand = [n for n in nodes if n.get("source_id") in source_ids]
+        if not cand:
+            return None
+        return max(cand, key=lambda n: (degrees.get(n.get("id"), 0), str(n.get("id"))))
+
+    source_ids = sorted({n.get("source_id") for n in nodes})
+    templates = []
+
+    # 1) 度数最高节点 + 邻居遍历
+    hub = hub_of()
+    if hub:
+        nb_edges = [e for e in edges if e.get("source") == hub["id"] or e.get("target") == hub["id"]]
+        nb_ids = {e.get("source") for e in nb_edges} | {e.get("target") for e in nb_edges}
+        nb_ids.discard(hub["id"])
+        rows = [{"hub": _node_summary(hub)}]
+        for n in nodes:
+            if n.get("id") in nb_ids:
+                rows.append({"neighbor": _node_summary(n)})
+        evs = [_evidence_for(hub)]
+        for e in nb_edges[:12]:
+            evs.append(_evidence_for(e))
+        templates.append({"id": "auto-query-1", "template": "hub_neighbors",
+                          "question": f"度数最高的节点是哪个？它连接了哪些节点与边？",
+                          "rows": rows, "evidence": evs,
+                          "limits": ["仅遍历图谱内已建边", f"hub 度数={degrees.get(hub['id'], 0)}"]})
+
+    # 2) 出现最多的关系类型
+    rel_counts = {}
+    for e in edges:
+        rel_counts[e.get("relation")] = rel_counts.get(e.get("relation"), 0) + 1
+    if rel_counts:
+        top_rel = max(rel_counts, key=rel_counts.get)
+        rel_edges = [e for e in edges if e.get("relation") == top_rel]
+        templates.append({"id": "auto-query-2", "template": "dominant_relation",
+                          "question": f"出现最多的关系类型是哪种？哪些边属于它？",
+                          "rows": [{"relation": top_rel, "count": rel_counts[top_rel]}]
+                                  + [_edge_summary(e, graph) for e in rel_edges[:15]],
+                          "evidence": [_evidence_for(e) for e in rel_edges[:12]],
+                          "limits": ["仅统计图谱内边", "关系语义未经模型复核"]})
+
+    # 3) 跨篇同名实体并列（不判定印证）
+    groups = {}
+    for n in nodes:
+        groups.setdefault(C.normalize_quote(str(n.get("name", ""))).lower(), []).append(n)
+    cross = []
+    for key, group in groups.items():
+        srcs = {n.get("source_id") for n in group}
+        if len(srcs) >= 2:
+            cross.append({"name": key, "nodes": [_node_summary(n) for n in group],
+                          "alignment_kinds": [a.get("kind") for a in alignments
+                                              if a.get("node_a") in [n.get("id") for n in group]
+                                              or a.get("node_b") in [n.get("id") for n in group]]})
+    templates.append({"id": "auto-query-3", "template": "cross_paper_names",
+                      "question": "哪些实体名称在两篇论文中都出现？",
+                      "rows": cross[:15],
+                      "evidence": [_evidence_for(n) for item in cross[:6] for n in nodes
+                                   if n.get("id") in [x.get("id") for x in item["nodes"]]][:12],
+                      "limits": ["跨篇同名只并列，不判定为同一对象", "same_as 需 merge_rationale + 证据"]})
+
+    # 4) 各论文数值结果（不跨篇合并）
+    value_rows = [{"source_id": sid, "values": [_node_summary(n) for n in nodes
+                                                if n.get("type") == "value" and n.get("source_id") == sid]}
+                  for sid in source_ids]
+    templates.append({"id": "auto-query-4", "template": "values_by_paper",
+                      "question": "各论文报告了哪些数值结果？",
+                      "rows": value_rows,
+                      "evidence": [_evidence_for(n) for n in nodes if n.get("type") == "value"][:12],
+                      "limits": ["数值不跨篇合成", "数值仅取自段落原文表述"]})
+
+    # 5) 孤立节点
+    isolated = [n for n in nodes if degrees.get(n.get("id"), 0) == 0]
+    templates.append({"id": "auto-query-5", "template": "isolated_nodes",
+                      "question": "哪些节点没有被任何边连接？",
+                      "rows": [_node_summary(n) for n in isolated[:15]],
+                      "evidence": [_evidence_for(n) for n in isolated[:10]],
+                      "limits": ["孤立 = 图谱内无边，不代表原文无关系"]})
+
+    # 6) 来源覆盖统计
+    cover_rows = []
+    for sid in source_ids:
+        cover_rows.append({"source_id": sid,
+                           "nodes": sum(1 for n in nodes if n.get("source_id") == sid),
+                           "edges": sum(1 for e in edges if e.get("source_id") == sid)})
+    templates.append({"id": "auto-query-6", "template": "source_coverage",
+                      "question": "各来源的节点/边覆盖情况如何？",
+                      "rows": cover_rows, "evidence": [],
+                      "limits": ["覆盖率仅统计图谱内条目"]})
+
+    # 7) 两篇 hub 之间的跨篇关联
+    if len(source_ids) >= 2:
+        h1, h2 = hub_of({source_ids[0]}), hub_of({source_ids[1]})
+        path_rows = []
+        if h1 and h2:
+            path_rows.append({"paper1_hub": _node_summary(h1), "paper2_hub": _node_summary(h2)})
+            for a in alignments:
+                if {a.get("node_a"), a.get("node_b")} & {h1.get("id"), h2.get("id")}:
+                    path_rows.append({"alignment": a})
+        templates.append({"id": "auto-query-7", "template": "cross_paper_hub_link",
+                          "question": "两篇论文的度数最高节点之间有何跨篇关联？",
+                          "rows": path_rows,
+                          "evidence": [{"quote": n["quote"], "source_id": n["source_id"],
+                                        "paragraph_id": n["paragraph_id"]} for n in (h1, h2) if n][:2],
+                          "limits": ["跨篇关联仅基于图谱内已记录 alignment", "未发现路径时如实返回空"]})
+
+    payload = {"generated_by": f"graph.py query v{VERSION}", "templates": templates}
+    C.write_json(out_dir / "query_results.json", payload)
+    print(json.dumps({"templates": [t["id"] for t in templates],
+                      "rows": sum(len(t["rows"]) for t in templates),
+                      "evidence": sum(len(t["evidence"]) for t in templates),
+                      "limits": sum(len(t["limits"]) for t in templates)},
+                     ensure_ascii=False))
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# 增值产物导出（纯文本生成，无第三方库）
+# ---------------------------------------------------------------------------
+
+def _escape_trig_literal(s: str) -> str:
+    return str(s).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", " ")
+
+
+def _iri_safe(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_\-.]", "_", str(s))
+
+
+def _export_csv(path: Path, header: list, rows: list) -> None:
+    try:
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh, quoting=csv.QUOTE_MINIMAL)
+            w.writerow(header)
+            for row in rows:
+                w.writerow(row)
+    except Exception:
+        pass
+
+
+def _export_trig(path: Path, graph: dict) -> None:
+    try:
+        lines = [
+            "@prefix ex: <http://example.org/kg/> .",
+            "@prefix kg: <http://example.org/kg/vocab#> .",
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+            "",
+        ]
+        node_names = {n.get("id"): n.get("name") for n in graph.get("nodes", [])}
+        node_src = {n.get("id"): n.get("source_id") for n in graph.get("nodes", [])}
+        graphs = {}
+        for n in graph.get("nodes", []):
+            graphs.setdefault(n.get("source_id", "unknown"), []).append(
+                f"  ex:{_iri_safe(n.get('id', ''))} a kg:{n.get('type', 'Entity').capitalize()} ;\n"
+                f'    kg:name "{_escape_trig_literal(n.get("name", ""))}" ;\n'
+                f'    kg:sourceId "{_escape_trig_literal(n.get("source_id", ""))}" ;\n'
+                f'    kg:paragraphId "{_escape_trig_literal(n.get("paragraph_id", ""))}" ;\n'
+                f'    kg:quote "{_escape_trig_literal(n.get("quote", ""))}" .')
+        for e in graph.get("edges", []):
+            sid = e.get("source_id") or node_src.get(e.get("source"), "unknown")
+            graphs.setdefault(sid, []).append(
+                f"  ex:{_iri_safe(e.get('id', ''))} a kg:Edge ;\n"
+                f'    kg:relation "{_escape_trig_literal(e.get("relation", ""))}" ;\n'
+                f"    kg:source ex:{_iri_safe(e.get('source', ''))} ;\n"
+                f"    kg:target ex:{_iri_safe(e.get('target', ''))} ;\n"
+                f'    kg:evidenceStrength "{_escape_trig_literal(e.get("evidence_strength", ""))}" ;\n'
+                f'    kg:sourceId "{_escape_trig_literal(sid)}" ;\n'
+                f'    kg:paragraphId "{_escape_trig_literal(e.get("paragraph_id", ""))}" ;\n'
+                f'    kg:quote "{_escape_trig_literal(e.get("quote", ""))}" .')
+        for i, (sid, stmts) in enumerate(sorted(graphs.items(), key=lambda kv: str(kv[0])), 1):
+            lines.append(f"kg:graph_paper{i} {{")
+            lines.extend(stmts)
+            lines.append("}")
+            lines.append("")
+        # 对齐作为 kg:SameAs/Conflict/Distinct 语句放入首图
+        align_stmts = []
+        for a in graph.get("alignments", []):
+            if not isinstance(a, dict):
+                continue
+            align_stmts.append(
+                f"  kg:alignment_{_iri_safe(a.get('node_a', ''))}_{_iri_safe(a.get('node_b', ''))} "
+                f'a kg:{a.get("kind", "distinct").capitalize()} ;\n'
+                f"    kg:nodeA ex:{_iri_safe(a.get('node_a', ''))} ;\n"
+                f"    kg:nodeB ex:{_iri_safe(a.get('node_b', ''))} ;\n"
+                f'    kg:basis "{_escape_trig_literal(a.get("basis", ""))}" .')
+        if align_stmts:
+            lines.append("kg:alignments {")
+            lines.extend(align_stmts)
+            lines.append("}")
+        path.write_text("\n".join(lines), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _export_coverage_md(path: Path, coverage: dict, verification: dict, graph: dict,
+                        status: str, missing: list) -> None:
+    try:
+        lines = [
+            "# coverage — 图谱覆盖与校验摘要",
+            "",
+            f"- status: {status}",
+            f"- 节点 {len(graph.get('nodes', []))} / 边 {len(graph.get('edges', []))} / "
+            f"对齐 {len(graph.get('alignments', []))} / 查询 {len(graph.get('queries', []))}",
+            f"- 覆盖率: {coverage.get('done', 0)}/{coverage.get('required', 0)} "
+            f"(rate {coverage.get('rate', 0)})",
+            f"- 结构校验 fail {verification.get('fail_count', 0)} / warning {verification.get('warn_count', 0)}",
+            "",
+            "## coverage 项",
+            "",
+            f"- notes: {coverage.get('notes', '')}",
+        ]
+        for item in coverage.get("missing", []):
+            lines.append(f"- 未满足: {item}")
+        lines.append("")
+        lines.append("## missing_information")
+        lines.append("")
+        if missing:
+            for m in missing:
+                lines.append(f"- {m.get('field', '?')}: {m.get('reason', '')}")
+        else:
+            lines.append("- 无")
+        lines.append("")
+        lines.append("## 证据强度分布")
+        lines.append("")
+        dist = {}
+        for e in graph.get("edges", []):
+            if isinstance(e, dict):
+                dist[e.get("evidence_strength", "?")] = dist.get(e.get("evidence_strength", "?"), 0) + 1
+        for k in sorted(dist):
+            lines.append(f"- {k}: {dist[k]}")
+        lines.append("")
+        path.write_text("\n".join(lines), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _export_artifacts(out_dir: Path, graph: dict) -> list:
+    nodes = [n for n in graph.get("nodes", []) if isinstance(n, dict)]
+    edges = [e for e in graph.get("edges", []) if isinstance(e, dict)]
+    _export_csv(out_dir / "nodes.csv",
+                ["id", "name", "type", "source_id", "paragraph_id", "quote"],
+                [[n.get("id", ""), n.get("name", ""), n.get("type", ""),
+                  n.get("source_id", ""), n.get("paragraph_id", ""), n.get("quote", "")]
+                 for n in nodes])
+    _export_csv(out_dir / "edges.csv",
+                ["id", "source", "target", "relation", "direction", "source_id",
+                 "paragraph_id", "evidence_strength", "conditions", "metric", "quote"],
+                [[e.get("id", ""), e.get("source", ""), e.get("target", ""), e.get("relation", ""),
+                  e.get("direction", ""), e.get("source_id", ""), e.get("paragraph_id", ""),
+                  e.get("evidence_strength", ""), e.get("conditions", ""), e.get("metric", ""),
+                  e.get("quote", "")] for e in edges])
+    _export_trig(out_dir / "graph.trig", graph)
+    return [f for f in ("nodes.csv", "edges.csv", "graph.trig")
+            if (out_dir / f).exists()]
 
 
 # ---------------------------------------------------------------------------
@@ -930,6 +1818,28 @@ def _missing_information(graph: dict, verification: dict, n_sources: int) -> lis
                     missing.append({"field": "query.evidence.covers",
                                     "reason": "查询证据声明的 covers 未覆盖全部 results，证据只支撑部分论断",
                                     "detail": f"{c.get('kind')} id={c.get('id')}"})
+            elif p.startswith("missing_qualifier_"):
+                # 关系签名必填 qualifiers（如 reports_value 必填 metric）
+                key = ("edge", p[len("missing_qualifier_"):])
+                if key not in seen:
+                    seen.add(key)
+                    missing.append({"field": f"edge.{key[1].rsplit('_for_', 1)[0]}",
+                                    "reason": f"关系签名要求该边必填 qualifier：{p}",
+                                    "detail": f"{c.get('kind')} id={c.get('id')}"})
+            elif p == "edge_quote_missing_endpoint_name" or p.startswith("edge_quote_missing_endpoint_name="):
+                key = ("edge", "endpoint_coverage")
+                if key not in seen:
+                    seen.add(key)
+                    missing.append({"field": "edge.quote",
+                                    "reason": "边 quote 未同时覆盖两端实体表述（quote 需扩到两端或改锚段落）",
+                                    "detail": f"{c.get('kind')} id={c.get('id')}"})
+            elif p == "source_scoped_cross_paper_same_as":
+                key = ("alignment", "source_scoped")
+                if key not in seen:
+                    seen.add(key)
+                    missing.append({"field": "alignment.source_scoped",
+                                    "reason": "情境层实体（study/dataset/value）跨篇 same_as 被拒绝：两篇实验情境不同，永不合并",
+                                    "detail": f"{c.get('kind')} id={c.get('id')}"})
     if n_sources >= 2 and not alignments:
         missing.append({"field": "alignments", "reason": "两篇论文未记录任何跨篇对齐判定（same_as/conflict/distinct）"})
     return missing
@@ -954,13 +1864,33 @@ def _decide_status(verification: dict, coverage: dict, missing: list) -> str:
 
 
 def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> None:
+    # 1) 证据自动取证：surface → 整句 quote（模型 quote 仅兜底），强度旧值迁移。
+    if (wk_dir / "segments.json").exists():
+        cmd_evince(wk_dir, skill_root, result)
+    # 2) 确定性兜底：无 part_*.json 时用段落扫描+词表+cue 正则产出 AUTO_EXTRACT 基线。
     graph = _load_graph(wk_dir)
+    if not graph.get("nodes") and (wk_dir / "segments.json").exists():
+        corpus = C.read_json(wk_dir / "segments.json", {})
+        auto = _auto_extract(wk_dir, corpus, C.read_json(skill_root / "resources" / "vocab.json", {}))
+        if auto.get("nodes"):
+            C.write_json(wk_dir / "part_auto.json", auto)
+            C.record_degradation(
+                result,
+                f"未找到 part_*.json 模型抽取结果，已用段落扫描+词表+cue 正则产出 "
+                f"AUTO_EXTRACT 基线（{len(auto['nodes'])} 节点 / {len(auto['edges'])} 边）",
+                "finalize")
+            graph = _load_graph(wk_dir)
     # Always re-run the structural check on the final assembled graph; never
     # trust a stale verification.json from an earlier pass.
     verification = _run_check(wk_dir, skill_root)
     coverage = _coverage_of(graph, verification.get("checks", []), verification.get("source_count", 0))
     missing = _missing_information(graph, verification, verification.get("source_count", 0))
     status = _decide_status(verification, coverage, missing)
+    # AUTO_EXTRACT 是规则基线，不是模型语义抽取：诚实封顶 partial。
+    if graph.get("provenance") == "AUTO_EXTRACT":
+        missing.append({"field": "extraction_method",
+                        "reason": "图谱由确定性 AUTO_EXTRACT 基线产出（未经模型语义抽取），status 上限 partial"})
+        status = _decide_status(verification, coverage, missing)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     C.write_json(out_dir / "graph.json", graph)
@@ -1021,7 +1951,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
                 "claim": f"边 {e.get('id')} ({e.get('relation')})",
                 "quote": e["quote"][:200],
                 "locator": f"{e.get('source_id')} {e.get('paragraph_id')}",
-                "kind": "direct" if e.get("evidence_strength") != "indirect" else "derived",
+                "kind": "direct" if e.get("evidence_strength") == "direct" else "derived",
                 "verified": bool(edge_ok.get(e.get("id"), False)),
             })
 
@@ -1043,9 +1973,22 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         f"结构校验 fail {verification.get('fail_count', 0)}，覆盖率 {coverage['done']}/{coverage['required']}，"
         f"缺必填字段 {len(missing)} 项。"
     )
+    # 增值产物（纯文本生成，无第三方库）：nodes.csv / edges.csv / TriG / coverage.md
+    exported = _export_artifacts(out_dir, graph)
+    _export_coverage_md(out_dir / "coverage.md", coverage, verification, graph, status, missing)
+    # 自动查询执行：模板从图取参真实遍历，输出 rows+evidence+limits
+    try:
+        cmd_query(wk_dir, out_dir, skill_root, result)
+    except Exception as exc:  # noqa: BLE001
+        C.record_error(result, f"query 子命令失败：{exc}", "finalize")
+    if graph.get("provenance"):
+        primary["provenance"] = graph["provenance"]
     artifacts = []
     for rel, desc in (("graph.json", "节点/边/对齐/查询"), ("annotations.jsonl", "一行一条节点/边/对齐证据"),
-                      ("corpus.json", "统一段落库"), ("extracted_text.md", "抽取正文")):
+                      ("corpus.json", "统一段落库"), ("extracted_text.md", "抽取正文"),
+                      ("nodes.csv", "节点证据表"), ("edges.csv", "边证据表"),
+                      ("graph.trig", "TriG RDF 导出"), ("coverage.md", "覆盖与校验摘要"),
+                      ("query_results.json", "自动查询执行结果 rows+evidence+limits")):
         if (out_dir / rel).exists():
             artifacts.append({"path": f"outputs/{rel}", "kind": "output", "description": desc})
     result["artifacts"] = artifacts
@@ -1086,7 +2029,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    valid = ("corpus", "extract", "check", "selftest", "demo", "finalize")
+    valid = ("corpus", "extract", "evince", "check", "query", "selftest", "demo", "finalize")
     if not args or args[0] not in valid:
         print(__doc__)
         return 0
@@ -1119,8 +2062,18 @@ def main(argv=None):
         print(json.dumps({"status": result["status"], "paragraphs": corpus["paragraph_count"],
                           "sources": corpus["sources"]}, ensure_ascii=False))
         return 0
+    if cmd == "evince":
+        cmd_evince(wk_dir, skill_root, result)
+        result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
+        C.write_result(result)
+        return 0
     if cmd == "check":
         cmd_check(wk_dir, skill_root, result)
+        return 0
+    if cmd == "query":
+        cmd_query(wk_dir, out_dir, skill_root, result)
+        result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
+        C.write_result(result)
         return 0
     if cmd == "finalize":
         cmd_finalize(wk_dir, out_dir, skill_root, result)

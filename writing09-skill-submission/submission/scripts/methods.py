@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.5.0)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.6.1)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
 自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
 把正文每个数字/版本/命令/模型名/划分比例回映射到事实库，抓无来源数字/版本
 (N01/V01)、串条件值(X01/T02)、捏造命令(P02)、捏造 GPU(N02)、占位符(M01)、
-冲突值(【待作者确认】)、缺节/节空/节过短(D01/D02/D03)、无来源划分比例(R01)。
+冲突值(【待作者确认】)、缺节/节空/节过短(D01/D02/D03)、无来源划分比例(R01)、
+含糊词(W01)。N01 对模型名/数据集名(ResNet-50/CIFAR-10)、DOI、arXiv 编号、
+日期与图表号做标识符豁免，降误报；build 先对自写句做去模板化(humanize，
+不动 > 引文行/代码块)，再逐字(空白规范化)校验每条事实 quote 是材料原文的
+连续片段(Q01，找回失败→退回 file:line 重取或标 uncertainty)。
 笔记类材料额外支持 Markdown 参数表、软件版本（PyTorch 2.0.1）、代码块命令、
 统计显著性（p<0.05、91.2±0.3）与划分比例（8:2）抽取；所有 JSON 落盘经
 NaN/Infinity 清洗（allow_nan=False），不会写出非法 JSON。
-finalize 组装 methods.md + docx + PDF 预览 + 参数表 + fact_map + 问题清单 +
-result.json。
+finalize 组装 methods.md + 参数表(含逐字 quote) + fact_map + 问题清单 +
+result.json；docx/PDF 预览默认关闭（WEEKLY_METHODS_BINARIES=1 才生成）。
 
 子命令：
   extract   自动抽取事实 → work/facts.json + facts.md + 冲突/缺口 + 早期 result
@@ -55,7 +59,18 @@ VALUE_PRECEDENCE = ["log", "cli", "env", "config", "code", "requirements", "data
 NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+|\.\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?(?:[x×]10\^?\{?[-+]?\d+\}?)?%?")
 VERSION_RE = re.compile(r"\bv\d+\.\d+(?:\.\d+)?[a-z0-9.\-]*\b|\b\d+\.\d+\.\d+[a-z0-9.\-]*\b", re.I)
 CLI_RE = re.compile(r"--([A-Za-z0-9_\-]+)(?:[=\s]+)(\"[^\"]*\"|'[^']*'|\S+)")
-PLACEHOLDER_RE = re.compile(r"(?:XX|TBD|TODO|N/A|NA|unknown|待定|待补|未知|未报告|placeholder|not\s+reported)", re.I)
+# 拉丁短词两侧要求词边界：NA/N-A 不能再命中 convolutional/alternating/
+# unavailable 等单词内部的 "na"（真实材料高频误报）。
+PLACEHOLDER_RE = re.compile(
+    r"\b(?:XX|TBD|TODO|N/A|NA|unknown|placeholder)\b|not\s+reported|"
+    r"待定|待补|未知|未报告", re.I)
+# 含糊词（vague terms）：方法/实验章节里的模糊量词与约数词。正文自写句命中即
+# fail(W01)；> 引文行与代码块不检查（引文是材料原文，必须逐字保留）。
+VAGUE_TERM_RE = re.compile(
+    r"适当|若干|较大|较多|适量|大致|大约|大概|略微|稍微|大体(?:上)?|"
+    r"\bapproximately\b|\bapprox\.?\b|\bseveral\b|\broughly\b|\bnumerous\b|"
+    r"\bquite\s+a\s+few\b|\ba\s+number\s+of\b|\ba\s+couple\s+of\b|\bcountless\b|"
+    r"\ba\s+lot\s+of\b", re.I)
 GPU_RE = re.compile(
     r"\b(?:NVIDIA\s+)?(?:A100(?:-SXM4-\d+GB)?|A800|V100|P100|P40|P4|H100|H200|"
     r"K80|K40|M40|M60|T4|A40|L40|RTX\s*\d+|GTX\s*\d+|3090|4090|"
@@ -114,7 +129,11 @@ def num_token_spans(text):
             continue
         if m.end() < len(text) and (text[m.end()].isalpha() or text[m.end()] == "_"):
             if not UNIT_AFTER.match(text[m.end():]):
-                continue
+                # 形状写法 5x5 / 3x3 / 1x1（x/× 后跟数字）是核尺寸等实验数值，
+                # 不是标识符，不能静默跳过（否则无来源形状值逃过 N01）。
+                nxt = text[m.end():]
+                if not (len(nxt) > 1 and nxt[0] in "x×" and nxt[1].isdigit()):
+                    continue
         tok = m.group(0)
         v = parse_num_full(tok)
         if v is None:
@@ -1565,12 +1584,21 @@ def _add_stat_gap(gaps, facts, materials):
 
 
 def _coverage_result(state):
-    """Keep six-element coverage and satisfy the shared result.json schema."""
+    """Keep six-element coverage and satisfy the shared result.json schema.
+
+    Also records per-file read status (files_read / files_not_read) so the
+    reviewer can see exactly which materials were parsed and which failed
+    (e.g. image-only PDF), instead of guessing from aggregate coverage.
+    """
     six = dict(state.get("coverage", {}))
     done = sum(1 for el in SIX_ELEMENTS if six.get(el))
     missing = [el for el in SIX_ELEMENTS if not six.get(el)]
+    sources = state.get("sources") or []
+    files_read = sorted({str(s["file"]) for s in sources if s.get("readable")})
+    files_not_read = sorted({str(s["file"]) for s in sources if not s.get("readable")})
     six.update({"required": len(SIX_ELEMENTS), "done": done,
                 "rate": done / len(SIX_ELEMENTS), "missing": missing,
+                "files_read": files_read, "files_not_read": files_not_read,
                 "notes": "六类要素按实际抽取事实计算；0 表示材料缺口，不代表已补写。"})
     return six
 
@@ -1864,6 +1892,119 @@ _SECTION_REF_BEFORE_RE = re.compile(
 _SECTION_REF_AFTER_RE = re.compile(
     r"^\s*(?:节|章|小节|部分|section|chapter|appendix|subsection)\b", re.I)
 
+# N01 标识符豁免白名单：模型名/数据集名（ResNet-50、CIFAR-10、GPT-2）、
+# DOI（10.1145/…）、arXiv 编号（2005.14165v4）、日期（2024-01-15）与图表号
+# （图 3 / Table 2 / 图 1-2）不是实验数值，不参与数值溯源（Quanta-Byte 方案）。
+# 掩码只作用于正文扫描，事实抽取与回映射不动。
+_N01_EXEMPT_RE = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9._-]*-\d+(?:-\d+)*(?:\.\d+)?\b"   # ResNet-50 / CIFAR-10 / GPT-2 / stage-1 / stage-1-2
+    r"|\b(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b"          # 日期 2024-01-15 / 2024/01/15
+    r"|\b(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?\b"  # 2024 年 1 月 15 日
+    r"|10\.\d{4,9}/[^\s,，。;；:：()\[\]]+"                   # DOI 10.1145/1234567.8910112
+    r"|(?:arxiv|arXiv)[: ]?\s*\d{4}\.\d{4,5}(?:v\d+)?\b"     # arXiv 2005.14165 / 2005.14165v4
+    r"|(?:图|表|Figure|Fig\.?|Table|Algorithm|Eq\.?|Listing)\s*\d+(?:[.-]\d+)*\b"  # 图 3 / Table 2 / Algorithm 1
+)
+
+# ---------------------------------------------------------------------------
+# humanize 去模板化：只处理自写句（非 > 引文行、非代码块），删除/替换 LLM 腔
+# 模板短语；引文行与代码块是材料原文，逐字保留不动。
+# ---------------------------------------------------------------------------
+_HUMANIZE_ZH = [
+    (re.compile(r"(?:，)?值得注意的是，?"), ""),
+    (re.compile(r"(?:，)?值得一提的是，?"), ""),
+    (re.compile(r"(?:，)?需要强调的是，?"), ""),
+    (re.compile(r"(?:，)?不难发现，?"), ""),
+]
+_HUMANIZE_EN_LEAD = re.compile(
+    r"^(?P<ind>\s*)(?:It is worth noting that|It is noteworthy that|"
+    r"It should be noted that|It is important to note that|Notably,|Note that,)\s*",
+    re.I)
+# 句中形式要求前面有逗号/分号/句点：句首形式由 _HUMANIZE_EN_LEAD 处理，
+# 避免把句首短语替换成残留空格。
+_HUMANIZE_EN_MID = re.compile(
+    r"(?:,|;|\.)\s*it is worth noting that\s+", re.I)
+_HUMANIZE_VERB = re.compile(r"\bdelve into\b|\bdives into\b|\bdive into\b", re.I)
+# robust 只删「填词式」用法（robust and reliable / robust framework 类），
+# 「robust to noise」等有实质语义的搭配不自动改写，由 W01/H01 之外的人工
+# 审查保留；规则保守，避免把技术词误删。
+_HUMANIZE_ROBUST_PAIR = re.compile(
+    r"\brobust\s+and\s+(reliable|efficient|scalable|flexible|accurate)\b", re.I)
+_HUMANIZE_ROBUST_FILLER = re.compile(
+    r"\brobust\s+(?=(?:framework|pipeline|approach|solution|tool|methodology|"
+    r"system|platform|architecture|method)\b)", re.I)
+_HUMANIZE_INORDER = re.compile(r"\bin order to\b", re.I)
+
+
+def _humanize_line(line):
+    """单行去模板化。返回 (新行, 替换次数)。"""
+    n = 0
+    out = line
+    for rx, repl in _HUMANIZE_ZH:
+        out, k = rx.subn(repl, out)
+        n += k
+    out, k = _HUMANIZE_EN_MID.subn("", out)
+    n += k
+    m = _HUMANIZE_EN_LEAD.search(out)
+    if m:
+        tail = out[m.end():]
+        if tail and tail[0].isalpha():
+            tail = tail[0].upper() + tail[1:]
+        out = m.group("ind") + tail
+        n += 1
+    out, k = _HUMANIZE_VERB.subn(lambda mm: "examine", out)
+    n += k
+    out, k = _HUMANIZE_ROBUST_PAIR.subn(r"\1", out)
+    n += k
+    out, k = _HUMANIZE_ROBUST_FILLER.subn("", out)
+    n += k
+    # 「In order to」位于句首（行首或句点之后）时替换为句首大写 To，
+    # 避免产出 ". to make ..." 这类小写开头的病句。
+    def _inorder_repl(m):
+        prefix = out[:m.start()]
+        if prefix.strip() == "" or prefix.rstrip().endswith((".", "!", "?", "。", "！", "？")):
+            return "To"
+        return "to"
+    out, k = _HUMANIZE_INORDER.subn(_inorder_repl, out)
+    n += k
+    # 删除后可能残留的空逗号/双空格，整理但不吞词。
+    out = re.sub(r"[，,]\s*[，,]", "，", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return out, n
+
+
+def humanize_draft(text):
+    """对 draft 全文去模板化（只动自写句，> 引文行与代码块不动）。
+
+    返回 (新文本, edits)。edits = [{line, before, after}]，供 review.md 展示
+    与 result.changes 记录；纯删除/替换，不引入新数值，因此不会与 N01 冲突。
+    """
+    lines = text.splitlines()
+    out_lines, edits = [], []
+    in_code = False
+    for ln, line in enumerate(lines, 1):
+        s = line.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            out_lines.append(line)
+            continue
+        if in_code or s.startswith(">"):
+            out_lines.append(line)
+            continue
+        new, n = _humanize_line(line)
+        out_lines.append(new)
+        if n:
+            edits.append({"line": ln, "before": line, "after": new})
+    return "\n".join(out_lines), edits
+
+
+def _mask_exempt_identifiers(line):
+    """把 N01 豁免白名单区间替换成等长空格（保持列号不变）。"""
+    chars = list(line)
+    for m in _N01_EXEMPT_RE.finditer(line):
+        for i in range(m.start(), m.end()):
+            chars[i] = " "
+    return "".join(chars)
+
 
 def _extract_prose_numbers(text):
     out = []
@@ -1873,12 +2014,16 @@ def _extract_prose_numbers(text):
         if s.startswith("```"):
             in_code = not in_code
             continue
-        if in_code or not s or s.startswith("#"):
+        # > 引文行是材料原文的逐字摘录，与 W01/humanize 一致不参与数值溯源；
+        # 否则引文里 784/10,000/5-10x 等材料原文数字会被误报 N01。
+        if in_code or not s or s.startswith("#") or s.startswith(">"):
             continue
         # 有序列表的行首序号（1. 2. 3.）不是正文数值，跳过。
         marker = re.match(r"^(\s*)(\d{1,3})[.)、]\s+", line)
         marker_col = len(marker.group(1)) if marker else -1
-        for tok, val, pct, start in num_token_spans(line):
+        # 标识符豁免白名单：模型名/数据集名/DOI/arXiv/日期/图表号不参与 N01。
+        scan_line = _mask_exempt_identifiers(line)
+        for tok, val, pct, start in num_token_spans(scan_line):
             if start == marker_col:
                 continue
             # 章节引用豁免（7.1 节 / Section 7.1）。
@@ -1895,10 +2040,12 @@ def _extract_prose_versions(text):
     out = []
     in_code = False
     for ln, line in enumerate(text.splitlines(), 1):
-        if line.strip().startswith("```"):
+        s = line.strip()
+        if s.startswith("```"):
             in_code = not in_code
             continue
-        if in_code:
+        # > 引文行是材料原文，逐字保留不参与版本溯源（与数值扫描一致）。
+        if in_code or s.startswith(">"):
             continue
         for m in VERSION_RE.finditer(line):
             out.append({"line": ln, "token": m.group(0), "col": m.start()})
@@ -1949,8 +2096,12 @@ def _scope_from_context(line, col):
                   token_window, re.I)):
         return "general"
 
+    # 「tested」只在作评测动词（tested on/against/with）时绑定 test 作用域；
+    # 形容词用法（the tested machine learning problems）不是测试集证据，
+    # 否则默认超参数会被错标成 test 专用值并触发 T02 假歧义。
     pattern = re.compile(
-        r"测试|\btest(?:ing|ed)?\b|验证|校验|\bval(?:id(?:ation)?)?\b|\beval\b|\bdev\b|"
+        r"测试|\btest(?:ing)?\b|\btested\s+(?=(?:on|against|with)\b)|验证|校验|"
+        r"\bval(?:id(?:ation)?)?\b|\beval\b|\bdev\b|"
         r"训练|\btrain(?:ing)?\b|基线|对照|\bbaseline\b|\bbase\b", re.I)
     mentions = []
     for m in pattern.finditer(line):
@@ -2086,6 +2237,22 @@ def analyze_draft(draft, facts, conflicts, gaps, check_sections=True):
             issues.append({"code": "M01", "line": ln, "token": m.group(0),
                            "message": f"占位符/未报告值 {m.group(0)}。"})
 
+    # 含糊词 W01：只拦自写句（> 引文行与代码块是材料原文，逐字保留不检查）。
+    vague_terms = 0
+    in_code = False
+    for ln, line in enumerate(lines, 1):
+        s = line.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or s.startswith(">"):
+            continue
+        for m in VAGUE_TERM_RE.finditer(line):
+            vague_terms += 1
+            issues.append({"code": "W01", "line": ln, "token": m.group(0),
+                           "message": (f"含糊词 {m.group(0)}：方法与实验章节需要确定的数量/"
+                                       f"范围/阈值，不能写模糊量词；给出材料中的具体值或改『未报告』。")})
+
     # 命令：比较完整规范化命令，不能用共享的 `python` 或脚本名冒充精确来源。
     cmd_facts = [f for f in facts if f["kind"] == "command"]
 
@@ -2167,6 +2334,7 @@ def analyze_draft(draft, facts, conflicts, gaps, check_sections=True):
         "unsourced_commands": command_unsourced,
         "prose_ratios": ratio_total,
         "mapped_ratios": ratio_mapped,
+        "vague_terms": vague_terms,
         "sections_missing": sections_missing,
         "sections_empty": sections_empty,
         "sections_short": sections_short,
@@ -2248,7 +2416,8 @@ def _extract_prose_ratios(draft):
         if s.startswith("```"):
             in_code = not in_code
             continue
-        if in_code:
+        # > 引文行是材料原文，不参与比例溯源（与数值/版本扫描一致）。
+        if in_code or s.startswith(">"):
             continue
         if not re.search(r"划分|比例|split|ratio|train|test|val", line, re.I):
             continue
@@ -2317,6 +2486,27 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
         add("V-RATIO", "正文划分比例可回溯", ratios, mapped_ratios,
             max(0, ratios - mapped_ratios))
 
+    # 含糊词（W01）与去模板化（humanize）：build 每轮都执行扫描，
+    # 零命中也要写台账（checked=1/passed=1），否则干净终稿的
+    # verification.checks 会缺 V-VAGUE/V-STYLE 条目。
+    vague = int(review.get("vague_terms", 0))
+    if vague:
+        add("V-VAGUE", "正文自写句无含糊词", vague, 0, vague)
+    else:
+        add("V-VAGUE", "正文自写句无含糊词", 1, 1, 0)
+    humanized = int(review.get("humanized", 0))
+    if humanized:
+        add("V-STYLE", "AI 腔模板短语已自动去除（引文不动）", humanized, humanized, 0)
+    else:
+        add("V-STYLE", "AI 腔模板短语已自动去除（引文不动）", 1, 1, 0)
+
+    # quote 逐字纪律（Q01）
+    q_checked = int(review.get("quote_checked", 0))
+    if q_checked:
+        q_ok = int(review.get("quote_verified", 0)) + int(review.get("quote_repaired", 0))
+        add("V-QUOTE", "事实 quote 为材料原文连续片段", q_checked,
+            max(0, min(q_ok, q_checked)), int(review.get("quote_unverified", 0)))
+
     valid_params = 0
     for row in param_rows or []:
         if all(str(row.get(k, "")).strip() for k in ("name", "value", "source")):
@@ -2362,7 +2552,110 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
     return checks
 
 
+# ---------------------------------------------------------------------------
+# quote 逐字纪律（evidence discipline，情报来源 CFZWzsc「证据不可以自由」）
+# ---------------------------------------------------------------------------
+
+def _quote_corpus_for(fact, in_dir, wk_dir):
+    """事实对应材料文件的原文。PDF 用 extract 落盘的 pdftotext 文本层
+    （quote 正是从该文本抽取的），其余材料直接读输入文件。"""
+    rel = str(fact.get("file") or "")
+    if rel:
+        pdf_txt = wk_dir / "pdf_text" / (Path(rel).name + ".txt")
+        if pdf_txt.is_file():
+            return C.read_text(pdf_txt)
+        p = in_dir / rel
+        if p.is_file():
+            return C.read_text(p)
+    return ""
+
+
+def _quote_verified(fact, corpus):
+    """quote 是否是材料原文的连续片段（空白规范化后子串匹配）。
+
+    先做保留连字符的严格匹配（''Arithmetic 2D-'' 行尾破折号不得被吞），
+    失败再退到软连字符拼合变体（''impor-''/''tant'' 换行断词）。
+    """
+    q = C.normalize_quote(str(fact.get("quote") or ""))
+    if not q:
+        return True  # 无 quote 不算伪造；file:line locator 仍可核。
+    c = C.normalize_quote_corpus(corpus)
+    if q in c:
+        return True
+    qj = re.sub(r"-\s+", "", q)
+    cj = re.sub(r"-\s+", "", c)
+    return bool(qj) and qj in cj
+
+
+def _repair_quote(fact, corpus):
+    """找回校验失败时退回 file:line 原文行重取。
+
+    Returns (fact, status)，status ∈ {verified, repaired, unverified}。
+    """
+    if _quote_verified(fact, corpus):
+        return fact, "verified"
+    lines = corpus.splitlines()
+    try:
+        ln = int(fact.get("line") or 0)
+    except (TypeError, ValueError):
+        ln = 0
+    if 0 < ln <= len(lines):
+        repaired = dict(fact)
+        repaired["quote"] = lines[ln - 1].strip()[:200]
+        if _quote_verified(repaired, corpus):
+            repaired["quote_status"] = "repaired"
+            return repaired, "repaired"
+    fact = dict(fact)
+    fact["quote_status"] = "unverified"
+    return fact, "unverified"
+
+
+def verify_fact_quotes(facts, in_dir, wk_dir):
+    """对全部事实做 quote 逐字找回校验（空白规范化后必须命中材料原文）。
+
+    失败 → 退回 file:line 原文行重取（repaired）；仍失败 → quote_status=
+    unverified，由 finalize 写入 uncertainty，build 记 Q01（warn）。
+    返回 (updated_facts, report)。
+    """
+    report = {"checked": 0, "verified": 0, "repaired": 0, "unverified": 0,
+              "repaired_details": [], "unverified_details": []}
+    corpora = {}
+    out = []
+    for f in facts:
+        quote = str(f.get("quote") or "").strip()
+        if not quote:
+            out.append(f)
+            continue
+        rel = str(f.get("file") or "")
+        if rel not in corpora:
+            corpora[rel] = _quote_corpus_for(f, in_dir, wk_dir)
+        corpus = corpora[rel]
+        report["checked"] += 1
+        if _quote_verified(f, corpus):
+            f2 = dict(f)
+            f2["quote_status"] = "verified"
+            out.append(f2)
+            report["verified"] += 1
+            continue
+        f2, status = _repair_quote(dict(f), corpus)
+        out.append(f2)
+        if status == "repaired":
+            report["repaired"] += 1
+            report["repaired_details"].append({
+                "id": f2.get("id"), "file": f2.get("file"), "line": f2.get("line"),
+                "old_quote": quote[:120],
+                "new_quote": str(f2.get("quote") or "")[:200]})
+        else:
+            report["unverified"] += 1
+            report["unverified_details"].append({
+                "id": f2.get("id"), "file": f2.get("file"), "line": f2.get("line"),
+                "quote": quote[:120],
+                "reason": "quote 不是材料原文的连续片段，且 file:line 原文行重取失败（材料可能已变更或行号失效）。"})
+    return out, report
+
+
 def cmd_build(wk_dir, result):
+    in_dir = C.input_dir()
     state = C.read_json(wk_dir / "facts.json", {})
     facts = state.get("facts", [])
     conflicts = state.get("conflicts", [])
@@ -2373,7 +2666,37 @@ def cmd_build(wk_dir, result):
         print(json.dumps({"status": "failed", "reason": "no draft.md"}, ensure_ascii=False))
         return
 
+    # 1) humanize 去模板化：只动自写句（> 引文行与代码块不动），在回映射
+    #    校验之前执行，保证交付正文不含 AI 腔模板短语。
+    humanize_edits = []
+    if draft.strip():
+        new_draft, humanize_edits = humanize_draft(draft)
+        if new_draft != draft:
+            draft = new_draft
+            try:
+                draft_path.write_text(draft, encoding="utf-8")
+            except OSError:
+                pass
+
+    # 2) quote 逐字找回校验（空白规范化）；失败 → 退回 file:line 重取或标
+    #    uncertainty。修复结果写回 facts.json/state.json，finalize 随之生效。
+    facts, quote_report = verify_fact_quotes(facts, in_dir, wk_dir)
+    state["facts"] = facts
+    # 每轮 build 都把 quote 校验结果（verified/repaired/unverified）持久化，
+    # 交付的 fact_map.json 才带逐条 quote_status，而不是只在异常时落盘。
+    C.write_json(wk_dir / "facts.json", state)
+    C.write_json(wk_dir / "state.json", state)
+
     issues, fact_map, stats = analyze_draft(draft, facts, conflicts, gaps)
+    # Q01（warn）：quote 找回失败/修复的台账条目，不阻断文本交付但必须可见。
+    for d in quote_report.get("repaired_details", []):
+        issues.append({"code": "Q01", "line": int(d.get("line") or 0), "token": str(d.get("id")),
+                       "message": (f"事实 {d['id']}（{d['file']}:{d['line']}）的 quote 不是材料原文的"
+                                   f"连续片段，已退回 file:line 原文行重取。")})
+    for d in quote_report.get("unverified_details", []):
+        issues.append({"code": "Q01", "line": int(d.get("line") or 0), "token": str(d.get("id")),
+                       "message": (f"事实 {d['id']}（{d['file']}:{d['line']}）的 quote 无法在材料原文中"
+                                   f"找回，已标 uncertainty；请核对材料或人工确认该事实。")})
     review = {
         "draft_has_text": bool(draft.strip()),
         "prose_numbers": stats["prose_numbers"],
@@ -2386,13 +2709,21 @@ def cmd_build(wk_dir, result):
         "unsourced_commands": stats["unsourced_commands"],
         "prose_ratios": stats["prose_ratios"],
         "mapped_ratios": stats["mapped_ratios"],
+        "vague_terms": stats["vague_terms"],
+        "humanized": len(humanize_edits),
+        "humanize_edits": humanize_edits,
+        "quote_checked": quote_report["checked"],
+        "quote_verified": quote_report["verified"],
+        "quote_repaired": quote_report["repaired"],
+        "quote_unverified": quote_report["unverified"],
+        "quote_unverified_details": quote_report["unverified_details"],
         "sections_missing": stats["sections_missing"],
         "sections_empty": stats["sections_empty"],
         "sections_short": stats["sections_short"],
         "conflicts": len(conflicts), "gaps": len(gaps),
         "issues": issues,
-        "fail_count": len([i for i in issues if i["code"] not in ("C1", "M01", "T02", "D03")]),
-        "warn_count": len([i for i in issues if i["code"] in ("C1", "M01", "T02", "D03")]),
+        "fail_count": len([i for i in issues if i["code"] not in ("C1", "M01", "T02", "D03", "Q01")]),
+        "warn_count": len([i for i in issues if i["code"] in ("C1", "M01", "T02", "D03", "Q01")]),
     }
     C.write_json(wk_dir / "fact_map.json", {"fact_map": fact_map, "facts": facts})
     C.write_json(wk_dir / "check_report.json", review)
@@ -2403,9 +2734,16 @@ def cmd_build(wk_dir, result):
           f"- 正文版本 {review['prose_versions']} 个，无来源版本 {review['unsourced_versions']} 个。",
           f"- 划分比例 {review['prose_ratios']} 个，有来源 {review['mapped_ratios']} 个。",
           f"- 六段章节：缺节 {review['sections_missing']}，节空 {review['sections_empty']}，节过短 {review['sections_short']}。",
+          f"- 含糊词 {review['vague_terms']} 个（W01 fail）；AI 腔模板已自动去除 {review['humanized']} 处。",
+          f"- quote 逐字校验：查 {review['quote_checked']} 条，原文命中 {review['quote_verified']}，"
+          f"退回重取 {review['quote_repaired']}，无法找回 {review['quote_unverified']}。",
           f"- 冲突 {len(conflicts)}，缺口 {len(gaps)}，fail {review['fail_count']}，warn {review['warn_count']}。", "", "## 问题"]
     for i in issues:
         md.append(f"- [{i['code']}] L{i['line']} `{i['token']}` — {i['message']}")
+    if humanize_edits:
+        md.append("\n## 去模板化（自动，只动自写句）")
+        for e in humanize_edits:
+            md.append(f"- L{e['line']} `{e['before']}` → `{e['after']}`")
     (wk_dir / "review.md").write_text("\n".join(md), encoding="utf-8")
 
     result["verification"] = {
@@ -2416,6 +2754,9 @@ def cmd_build(wk_dir, result):
     C.write_result(result)
     print(json.dumps({"prose_numbers": review["prose_numbers"], "mapped": review["mapped"],
                       "unsourced": review["unsourced"], "conflicts": len(conflicts),
+                      "vague_terms": review["vague_terms"], "humanized": review["humanized"],
+                      "quote_checked": review["quote_checked"],
+                      "quote_unverified": review["quote_unverified"],
                       "fail": review["fail_count"], "warn": review["warn_count"]}, ensure_ascii=False))
     return review
 
@@ -2768,6 +3109,8 @@ def _parameter_rows(facts, conflicts):
             "name": _canon_key(f["key"]), "value": f["value"], "unit": _unit_of(f["value"]),
             "object": _object_of(f), "scope": canon_scope(f.get("scope")),
             "source": f"{f['file']}:{f['line']}",
+            # quote 强制为材料原文的连续片段（空白规范化后找回校验，见 Q01）。
+            "quote": str(f.get("quote") or ""),
             "status": "conflicting" if f.get("id") in conflict_ids else "ok",
         })
     order = {"data": 0, "training": 1, "evaluation": 2, "environment": 3,
@@ -2823,17 +3166,23 @@ def cmd_finalize(wk_dir, out_dir, result):
             if not pdf_ok:
                 C.record_degradation(result, "methods_preview.pdf 未生成或 %PDF/EOF 校验失败；不影响正文内容。", "finalize.pdf")
 
-    # 参数表（名称/取值/单位/作用对象/作用域/来源/状态）
+    # 参数表（名称/取值/单位/作用对象/作用域/来源/quote/状态）；quote 为
+    # 材料原文连续片段（build 已做逐字找回校验）。result.json 里的参数表用
+    # 短 quote（80 字符），完整 quote 在 param_table.csv/.md。
     param_rows = _parameter_rows(facts, conflicts)
     _write_csv(out_dir, "param_table.csv",
-               ["name", "value", "unit", "object", "scope", "source", "status"], param_rows)
+               ["name", "value", "unit", "object", "scope", "source", "quote", "status"], param_rows)
     if param_rows:
-        md = ["| name | value | unit | object | scope | source | status |",
-              "|---|---|---|---|---|---|---|"]
+        md = ["| name | value | unit | object | scope | source | quote | status |",
+              "|---|---|---|---|---|---|---|---|"]
         for r in param_rows:
+            quote = str(r.get("quote") or "").replace("|", "\\|").replace("\n", " ")
             md.append(f"| {r['name']} | {r['value']} | {r['unit']} | {r['object']} | "
-                      f"{r['scope']} | {r['source']} | {r['status']} |")
+                      f"{r['scope']} | {r['source']} | {quote} | {r['status']} |")
         (out_dir / "param_table.md").write_text("\n".join(md), encoding="utf-8")
+    slim_param_rows = [
+        {**r, "quote": str(r.get("quote") or "")[:80]} for r in param_rows
+    ]
 
     # fact_map
     C.write_json(out_dir / "fact_map.json", {"facts": facts, "map": C.read_json(wk_dir / "fact_map.json", {})})
@@ -2869,7 +3218,8 @@ def cmd_finalize(wk_dir, out_dir, result):
     # 必填字段判定：status 由「必填字段是否非空 + 证据校验」共同决定，不由乐观决定。
     fact_map_data = C.read_json(wk_dir / "fact_map.json", {})
     questions_list = [q for q in qmd if q.startswith("- ")]
-    contract_vals = _fill_contract_values(contract, draft, param_rows, fact_map_data, questions_list,
+    # result.json 保持精简：契约参数表用短 quote 行；完整 quote 在 CSV/MD。
+    contract_vals = _fill_contract_values(contract, draft, slim_param_rows, fact_map_data, questions_list,
                                           existing=result)
     contract_missing_info = [
         {"field": k, "reason": _missing_reason(k, draft, param_rows, fact_map_data)}
@@ -2931,7 +3281,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     _fm_map = _fm.get("map") if isinstance(_fm, dict) else _fm
     _fm_count = len(_fm_map) if isinstance(_fm_map, list) else len(_fm)
     result["primary_result"] = {
-        "facts": slim_facts, "parameters": param_rows, "conflicts": conflicts, "gaps": gaps,
+        "facts": slim_facts, "parameters": slim_param_rows, "conflicts": conflicts, "gaps": gaps,
         "coverage": state.get("coverage", {}),
         "fact_map": {"count": _fm_count, "see": "outputs/fact_map.json"},
     }
@@ -2972,13 +3322,22 @@ def cmd_finalize(wk_dir, out_dir, result):
     uncertainties.extend(f"材料解析缺口：{i['file']}：{i['reason']}" for i in state.get("extraction_issues", []))
     if contract_missing_info:
         uncertainties.append("存在空必填契约字段，详见 missing_information。")
+    # quote 找回失败的逐条不确定性（Q01）
+    for d in review.get("quote_unverified_details", []):
+        uncertainties.append(
+            f"事实 {d.get('id')}（{d.get('file')}:{d.get('line')}）的 quote 无法在材料原文中找回：{d.get('reason')}")
     result["uncertainty"] = uncertainties
-    result["changes"] = [{"action": "generated", "artifact": "methods.md", "source": "work/draft.md"}] if draft else []
+    changes = [{"action": "generated", "artifact": "methods.md", "source": "work/draft.md"}] if draft else []
+    if review.get("humanized", 0):
+        changes.append({"action": "humanized", "artifact": "work/draft.md",
+                        "count": review.get("humanized", 0),
+                        "note": "自动去除自写句中的 AI 腔模板短语（> 引文行/代码块不动），明细见 review.md。"})
+    result["changes"] = changes
     started = state.get("extract_started_at")
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.5.0"},
+        "script_versions": {"methods.py": "2.6.1"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -3088,6 +3447,24 @@ def cmd_selftest(wk_dir, result):
         ("section_ref_zh_exempt", "实验结果详见 7.1 节。", [], "NONE"),
         ("section_ref_en_exempt", "See Section 7.1 for details.", [], "NONE"),
         ("plain_number_still_n01", "学习率为 7.1。", [], "N01"),
+        # v2.6.0 故障注入：含糊词（只拦自写句，> 引文行不动）、标识符豁免
+        # （模型名/数据集名/DOI/arXiv/日期/图表号不参与 N01，普通数值照拦）。
+        ("vague_term_w01", "学习率设为适当的值，训练若干轮。", [], "W01"),
+        ("vague_term_en_w01", "We trained for several epochs with approximately 2e-4 learning rate.", [], "W01"),
+        ("vague_term_quote_line_exempt", "> 训练时适当调整学习率，见笔记原文。", [], "NONE"),
+        ("identifier_names_exempt", "使用 ResNet-50 主干在 CIFAR-10 上训练。", [], "NONE"),
+        ("doi_date_figure_exempt", "结果见 Table 2 与图 3；论文 DOI 10.1145/1234567.8910112，"
+                                    "检索日期 2024-01-15（arXiv:2005.14165v4）。", [], "NONE"),
+        ("value_after_identifier_still_n01", "ResNet-50 的主干深度为 64。", [], "N01"),
+        # v2.6.1 回归：> 引文行不参与数值/版本溯源（引文是材料原文）；
+        # 5x5/3x3 形状数值不得静默跳过；Algorithm 编号按图表号豁免；
+        # NA/N-A 占位符只认整词，不命中 convolutional/alternating 内部 "na"。
+        ("quote_line_number_exempt", "> The vector has 784 dimensions, as in the paper.", [], "NONE"),
+        ("quote_line_version_exempt", "> PyTorch 2.0.1 was used, as logged.", [], "NONE"),
+        ("shape_token_5x5_n01", "卷积核大小为 5x5。", [], "N01"),
+        ("algorithm_numbering_exempt", "We follow the paper's Algorithm 1 defaults.", [], "NONE"),
+        ("placeholder_na_word_boundary", "Convolutional networks alternate layers.", [], "NONE"),
+        ("placeholder_na_standalone", "该值记录为 N/A。", [], "M01"),
     ]
     caught, missed = [], []
     for name, text, facts, expect in cases:
@@ -3187,6 +3564,47 @@ def cmd_selftest(wk_dir, result):
     ]
     extra_caught = [n for n, ok in extra_checks if ok]
     extra_missed = [n for n, ok in extra_checks if not ok]
+    # v2.6.0 故障注入（函数级）：humanize 只动自写句（> 引文行/代码块不动）、
+    # quote 逐字找回校验（伪造引文 → 退回重取或标 uncertainty）。
+    hm_text, hm_edits = humanize_draft(
+        "> 值得注意的是，引文逐字保留。\n"
+        "值得注意的是，正文去模板化。\n"
+        "It is worth noting that we delve into the results.\n"
+        "The robust and reliable pipeline integrates the data in order to run.\n"
+        "In order to reproduce the results.\n"
+        "```bash\npython train.py --lr 0.001\n```\n")
+    hm_lines = hm_text.splitlines()
+    corpus = "we use learning rate of 1e-3 for training\nsecond line lr 2e-4\n"
+    qf_ok = {"id": "Q1", "file": "n.md", "line": 1, "quote": "learning rate of 1e-3", "value": "1e-3"}
+    qf_repaired, q_status = _repair_quote(dict(qf_ok, quote="learning rate of 9e-4"), corpus)
+    qf_bad, q_status2 = _repair_quote({"id": "Q2", "file": "n.md", "line": 99,
+                                       "quote": "lr was 9e-4"}, corpus)
+    style_checks = [
+        ("humanize_quote_line_untouched", hm_lines[0] == "> 值得注意的是，引文逐字保留。"),
+        ("humanize_zh_removed", "值得注意的是" not in hm_lines[1]),
+        ("humanize_en_lead_removed", "It is worth noting" not in hm_text
+         and "We examine the results." in hm_text),
+        ("humanize_robust_inorder_removed", "robust and reliable" not in hm_text
+         and "in order to" not in hm_text
+         and "The reliable pipeline integrates the data to run." in hm_text),
+        ("humanize_codeblock_untouched", "python train.py --lr 0.001" in hm_text),
+        # v2.6.1 回归：句首 In order to 替换为大写 To，不产出 ". to ..." 小写句首。
+        ("humanize_inorder_sentence_start", "To reproduce the results." in hm_text
+         and ". to" not in hm_text),
+        ("humanize_edits_reported", len(hm_edits) == 4),
+        ("quote_verbatim_verified", _quote_verified(qf_ok, corpus)),
+        ("quote_forged_detected", not _quote_verified({"quote": "learning rate of 9e-4"}, corpus)),
+        ("quote_trailing_dash_kept", _quote_verified(
+            {"quote": "Arithmetic 2D-"},
+            "Figure G.43: Formatted dataset example for Arithmetic 2D-")),
+        ("quote_repair_from_line", q_status == "repaired"
+         and qf_repaired["quote"] == "we use learning rate of 1e-3 for training"
+         and _quote_verified(qf_repaired, corpus)),
+        ("quote_unrepairable_marked_uncertain", q_status2 == "unverified"
+         and qf_bad["quote_status"] == "unverified"),
+    ]
+    style_caught = [n for n, ok in style_checks if ok]
+    style_missed = [n for n, ok in style_checks if not ok]
     # v2.4.4 起 SKILL.md 统一用 /skills/weekly-skill/scripts/methods.py 绝对路径调用。
     # v2.4.3 新增抽取级自检：PDF 表格行过滤、GB/MB 与 ×-fold 单位值、
     # 散文 rank/alpha/dropout 保真、rank-4 连字符与数据集停用词防噪声。
@@ -3238,11 +3656,11 @@ def cmd_selftest(wk_dir, result):
     ]
     new_caught = [n for n, ok in new_checks if ok]
     new_missed = [n for n, ok in new_checks if not ok]
-    print(json.dumps({"cases": len(cases) + len(extract_checks) + len(extra_checks) + len(new_checks),
-                      "caught": caught + extract_caught + extra_caught + new_caught,
-                      "missed": missed + extract_missed + extra_missed + new_missed,
+    print(json.dumps({"cases": len(cases) + len(extract_checks) + len(extra_checks) + len(new_checks) + len(style_checks),
+                      "caught": caught + extract_caught + extra_caught + new_caught + style_caught,
+                      "missed": missed + extract_missed + extra_missed + new_missed + style_missed,
                       "caught_count": (len(caught) + len(extract_caught) + len(extra_caught)
-                                       + len(new_caught))},
+                                       + len(new_caught) + len(style_caught))},
                      ensure_ascii=False))
 
 

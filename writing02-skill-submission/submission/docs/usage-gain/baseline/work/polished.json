@@ -1,0 +1,32 @@
+{
+  "segments": [
+    {
+      "id": "seg-001",
+      "polished": "# Abstract"
+    },
+    {
+      "id": "seg-002",
+      "polished": "Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, Weizhu Chen\nMicrosoft Corporation"
+    },
+    {
+      "id": "seg-003",
+      "polished": "A significant paradigm of natural language processing consists of large-scale pre-training on general-domain data and adaptation to particular tasks or domains. As we pre-train larger models, full fine-tuning, which retrains all model parameters, becomes less feasible; using GPT-3 175B as an example, deploying independent instances of fine-tuned models, each with 175B parameters, is prohibitively expensive. We propose Low-Rank Adaptation (LoRA), which freezes the pretrained model weights and injects trainable rank decomposition matrices into each layer of the Transformer architecture [1]."
+    },
+    {
+      "id": "seg-004",
+      "polished": "Compared to GPT-3 175B fine-tuned with Adam, LoRA reduces the number of trainable parameters by 10,000× and the GPU memory requirement by 3×. For a large Transformer trained with Adam, we reduce the VRAM usage by up to 2/3 when the rank r is much smaller than d_model; on GPT-3 175B, the VRAM consumption during training goes from 1.2 TB to 350 GB. Setting r=4 while adapting only the query/value projections brings checkpoint size down by approximately four orders of magnitude, from 350GB down to 35MB. We also observe a 25% speedup during training on GPT-3 175B compared to full fine-tuning, and the number of trainable parameters can be as small as 0.02% of the pre-trained parameters."
+    },
+    {
+      "id": "seg-005",
+      "polished": "LoRA performs on-par or better than fine-tuning in model quality on RoBERTa (Liu et al., 2019), DeBERTa, GPT-2, and GPT-3 [2], despite having fewer trainable parameters, a higher training throughput, and, unlike adapters, without any added inference latency. Table 6 shows that ranks r=1, r=2, r=4, r=8, and r=64 all perform competitively, which suggests that LoRA is generally superior to full fine-tuning for every downstream task and may outperform adapters in most settings."
+    },
+    {
+      "id": "seg-006",
+      "polished": "## 1 Introduction"
+    },
+    {
+      "id": "seg-007",
+      "polished": "Fine-tuning updates all parameters of the pre-trained model (Figure 1), and the major downside is that the new model contains as many parameters as in the original model [4]. A key premise of our method is that finetuning moves the weights inside a low-dimensional manifold; we therefore avoid touching the original parameters and learn, for each dense layer, a compact corrective term. A very low rank suffices even when the full rank d is as high as 12,288. With a parameter budget of 18M on GPT-3 175B, r=8 adapts one type of attention weight or r=4 adapts two types, for all 96 layers."
+    }
+  ]
+}

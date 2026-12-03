@@ -1,28 +1,36 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.7.4）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.1）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
 
-  prep      发现稿件/模板/文献库，读稿件内容，写 project.json + 早期 partial result
+  prep      发现稿件/模板/文献库，读稿件内容，写 project.json + 早期 partial result；输入解包时做预检
+            （Linux 文件名大小写冲突、GBK/GB18030 编码探测并在 work/src 转码为 UTF-8）
   scaffold  把稿件初步转成可编译的 work/main.tex（Markdown→LaTeX 骨架，Agent 再精修）
   lint      静态检查 main.tex：花括号/数学定界符配对、重复 label、未定义 ref/cite、环境配对
   build     真实编译 main.tex（-file-line-error，日志转根因 file:line + 宏包映射；无编译器时 unverified）
+            引擎回退链 latexmk→直引擎→tectonic；latexmk 驱动级失败标 superseded 回退直引擎；
+            env max_print_line=10000 防日志折行；XeLaTeX 加 -output-comment；SOURCE_DATE_EPOCH 已有则保留；
+            缺字检测（log Missing character + fc-list 查系统字体）
   cites     句级引用审计：每个 \\cite 键的所在句子上下文 + .bib/.bibitem 命中情况，供人工核对引用是否支持该句
   preview   渲染 PDF 页面为 PNG 预览（pdftoppm），记录 visual check 状态，供人工目检版式/公式/表格
-  check     模板必填项 + lint + build 汇总
-  selftest  跑负例（数学不配对/重复label/未定义ref/缺必填项）
+  check     模板必填项 + lint + build 汇总；check --require 把 task 台账必填项（必写/必须/不得等）升级为错误级
+  selftest  跑负例（数学不配对/重复label/未定义ref/缺必填项）；selftest --bad-projects 跑 tests/bad_projects 坏工程自评集
   finalize  无条件组装 main.tex + BUILD.md + result.json（编译成功附 PDF 与页面预览）
-  run       推荐入口：prep→scaffold→lint→build→安全 repair→check→finalize
-  repair    只修复可判定的缺宏包/引擎错配，不改公式、表格与正文事实
+  run       推荐入口：prep→scaffold→lint→build→安全 repair(含 fix --safe 规则库)→check→finalize
+  repair    只修复可判定的缺宏包/引擎错配；repair --safe 追加逐规则验证的 fix 规则库
+            （label 紧跟 caption、[h]→[htbp]、重复 \\usepackage 去重、hyperref 放最后、
+             XeLaTeX 下移除 inputenc、$$→\\[..\\]、{\\bf}→\\textbf），改坏即回退
   doctor    探测引擎/文献工具/字体与 TeX 版本，写 doctor.json
 
-用法：python3 latex.py prep|scaffold|lint|build|cites|preview|check|selftest|finalize|run|repair|doctor
+用法：python3 latex.py prep|scaffold|lint|build|cites|preview|check[--require]|selftest[--bad-projects]|finalize|run|repair[--safe]|doctor
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -47,6 +55,15 @@ _REF_RE = re.compile(r"\\(?:ref|eqref|pageref|autoref|nameref|vref|[cC]ref)\{([^
 _CITE_RE = re.compile(r"\\(?:cite|citep|citet|citealt|citealp|citenum|citeauthor|citeyear|parencite|textcite|autocite|footcite|smartcite)\*?(?:\[[^\]]*\])*\{([^}]+)\}")
 _BIBITEM_RE = re.compile(r"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}")
 _ENV_RE = re.compile(r"\\(begin|end)\{([^}]+)\}")
+# CJK 内容探测（U+2E80–U+9FFF 汉字区 + 兼容/全角区）：CJK 内容优先 xelatex（pdfLaTeX 对
+# CJK 需额外字体配置且 UTF-8 直排常失败，XeLaTeX 原生支持）。
+_CJK_CHAR_RE = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
+# task.md/case.json 里表示「必做项」的措辞：check --require 把这些台账项升级为错误级检查。
+_REQUIRED_MARKER_RE = re.compile(
+    r"(必须|务必|必填|必写|不得|不许|required\b|must\b|mandatory\b|shall\b)", re.I)
+# TeX 日志缺字行（如 "Missing character: There is no 中 (U+4E2D) in font ..."）。
+_MISSING_CHAR_RE = re.compile(
+    r"Missing character: There is no (.*?) \(U\+([0-9A-Fa-f]+)\) in font (.*?)(?:!|\.)?$", re.M)
 
 
 # ---------------------------------------------------------------------------
@@ -58,7 +75,7 @@ def _discover(in_dir: Path) -> dict:
 
     task.md / case.json 是任务元数据，不是稿件材料，绝不能混进 manuscript。
     """
-    found = {"tex": [], "bib": [], "template": [], "manuscript": [], "pdfs": []}
+    found = {"tex": [], "bib": [], "bbl": [], "template": [], "manuscript": [], "pdfs": []}
     for rel in C.discover_inputs(in_dir)["files"]:
         name = Path(rel).name.lower()
         if name in ("task.md", "case.json") or name.endswith(".case.json") or name.endswith(".task.md"):
@@ -68,6 +85,8 @@ def _discover(in_dir: Path) -> dict:
             found["tex"].append(rel)
         elif low.endswith(".bib"):
             found["bib"].append(rel)
+        elif low.endswith(".bbl"):
+            found["bbl"].append(rel)
         elif low.endswith((".cls", ".sty", ".bst")):
             found["template"].append(rel)
         elif low.endswith((".md", ".markdown", ".txt", ".docx")):
@@ -296,13 +315,16 @@ def _seed_task_ledger(in_dir: Path, wk_dir: Path) -> dict:
             if req_key in seen_requirements:
                 continue
             seen_requirements.add(req_key)
+            # 必做项措辞（必须/务必/必填/不得/required/must/...）→ required=true；
+            # check --require 把这些项升级为错误级检查（默认仍只提示，不否决交付）。
             requirements.append({"id": f"R{len(requirements)+1:03d}", "text": s[:500],
                                  "target": None, "action": None, "evidence": [],
-                                 "status": "noted", "source": "auto"})
+                                 "status": "noted", "source": "auto",
+                                 "required": bool(_REQUIRED_MARKER_RE.search(s))})
     if not requirements and any(t.strip() for t in texts):
         requirements = [{"id": "R001", "text": "按 task.md/case.json 完成 LaTeX 产物并验证",
                          "target": None, "action": None, "evidence": [],
-                         "status": "noted", "source": "auto"}]
+                         "status": "noted", "source": "auto", "required": False}]
     ledger = {"requirements": requirements,
               "instruction": ("台账可选：完成一项后可填 target/action/evidence/status=done；"
                               "不能完成用 pending_human 并写 reason。未回填不会单独把已编译、"
@@ -913,6 +935,25 @@ def _bib_keys(bib_files: list) -> set:
     return keys
 
 
+def _bibitem_keys_from_bbl(src_dir: Path) -> set:
+    """Keys defined by \bibitem in shipped .bbl files (thebibliography blocks).
+
+    Real paper sources frequently ship only a .bbl (no .bib); those keys are as
+    valid as .bib entries and must not be reported as undefined_cite.
+    """
+    keys = set()
+    try:
+        paths = list(src_dir.rglob("*.bbl"))
+    except Exception:
+        return keys
+    for p in paths:
+        try:
+            keys.update(_BIBITEM_RE.findall(C.read_text(p) or ""))
+        except Exception:
+            continue
+    return keys
+
+
 def _collect_tex_project(main_tex: Path, src_dir: Path) -> dict:
     """Read the root file and recursively followed \\input/\\include subfiles."""
     if not main_tex or not main_tex.exists():
@@ -976,6 +1017,7 @@ def cmd_lint(wk_dir: Path, result: dict) -> dict:
         if ref not in label_names:
             issues.append(f"undefined_ref={ref}")
     bib_keys = _bib_keys([src / Path(p) for p in proj.get("bib_files", [])])
+    bibitem_keys.update(_bibitem_keys_from_bbl(src))
     for c in sorted(cited_keys):
         if c not in bibitem_keys and c not in bib_keys:
             issues.append(f"undefined_cite={c}")
@@ -1008,7 +1050,13 @@ def _detect_engine(tex_text: str, requested: str | None) -> tuple:
          present on PATH (never claim an engine we cannot run);
       2. case.json `engine` field — the task-specified distribution;
       3. unicode/CJK needs (fontspec/ctex/xeCJK/unicode-math) → xelatex → lualatex;
-      4. default preference → xelatex (CJK-friendly) → pdflatex → lualatex.
+      4. CJK 字符内容 → 优先 xelatex（pdfLaTeX 对 CJK 需额外字体配置，XeLaTeX 原生）；
+      5. default engine chain → latexmk（驱动，自动编排 rerun/bib 轮次）→
+         xelatex → pdflatex → lualatex → tectonic（最后兜底）。
+
+    latexmk 驱动级失败（引擎未产生日志）时由 cmd_build 标 superseded 并回退直引擎；
+    tectonic 仅当直引擎全缺时作为最后手段探测（其 CLI 与 TeX Live 引擎不同，
+    构建参数在 _run_engine 里特化）。
 
     Returns (None, None) when no engine binary is available, so the caller can
     honestly mark the build `unverified`.
@@ -1038,7 +1086,12 @@ def _detect_engine(tex_text: str, requested: str | None) -> tuple:
         name, path = _pick("xelatex", "lualatex")
         if name:
             return name, path
-    return _pick("xelatex", "pdflatex", "lualatex")
+    # 注释/verbatim 里的中文不算正文 CJK 需求（避免注释触发换引擎）。
+    if _CJK_CHAR_RE.search(_strip_latex_noncontent(t)):
+        name, path = _pick("xelatex", "lualatex")
+        if name:
+            return name, path
+    return _pick("latexmk", "xelatex", "pdflatex", "lualatex", "tectonic")
 
 
 _FLE_RE = re.compile(r"^\.?[./]*(.+?\.(?:tex|ltx|sty|cls|bbl|aux|bib|def|cfg|clo|tikz|toc|lof|lot|fd)):(\d+): (.*)$")
@@ -1152,6 +1205,12 @@ def _classify_log(log_text: str, rules: list, pkgs: dict, project: dict, src_dir
                 blocks.append(cur)
             cur = {"file": last_loc[0] if last_loc else None, "line": last_loc[1] if last_loc else None,
                    "msg": ln[1:].strip(), "lines": [ln]}
+        elif re.match(r"^(?:I couldn't open|Database file #|bibtex: )", ln.strip()):
+            # bibtex/biber 级错误行（无 file:line 前缀）也单独成块，供 missing_bib 等规则命中
+            if cur:
+                blocks.append(cur)
+            cur = {"file": last_loc[0] if last_loc else None, "line": last_loc[1] if last_loc else None,
+                   "msg": ln.strip(), "lines": [ln]}
         elif cur is not None:
             cur["lines"].append(ln)
     if cur:
@@ -1348,6 +1407,7 @@ def cmd_cites(wk_dir: Path, result: dict) -> dict:
     item_keys = set()
     for text in texts.values():
         item_keys.update(_BIBITEM_RE.findall(text))
+    item_keys.update(_bibitem_keys_from_bbl(_src_dir(wk_dir)))
     audit_list, unresolved = [], []
     for key in sorted(audits):
         resolved = key in bib_keys or key in item_keys
@@ -1427,9 +1487,46 @@ def _copy_tree(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst)
 
 
-def _run_engine(engine_path: str, main_name: str, cwd: Path, env: dict):
+def _engine_args(engine_name: str, main_name: str, trailer_id: str | None = None) -> list:
+    """Per-engine invocation args (mirrors what a human would run).
+
+    * xelatex: `-output-comment` 去掉 XDV 里的分钟戳注释（reproducible-builds 约定，
+      与 SOURCE_DATE_EPOCH 双保险）。
+    * tectonic: CLI 与 TeX Live 引擎不同（无 -interaction/-file-line-error），
+      只加 `--keep-logs` 保留日志供根因解析。
+    * 其余（pdflatex/lualatex/latexmk）：latexmk 会把未知参数原样转发给底层引擎
+      （实测 Running 'lualatex -interaction=nonstopmode -file-line-error
+      -no-shell-escape -recorder ...'），故共用同一组参数。
+    * 字节可复现（LuaTeX）：LuaTeX 的 PDF trailer /ID 由输出文件路径参与生成，
+      同一源码树在 build/001 与 build/002 两个目录构建必然字节不同。trailer_id
+      存在时用 `\\pdfvariable trailerid {32hex}` 固定该值（lualatex 直引擎用
+      「命令行首参以 \\ 开头 → 引擎按输入行执行 → \\input{主文件}」的方式注入，
+      jobname 仍由 \\input 打开的根文件决定；latexmk 用 -usepretex 等效注入），
+      \\ifdefined 守护使同一注入对 pdflatex/xelatex 是安全空操作。
+    """
+    pretex = ""
+    if trailer_id:
+        pretex = f"\\ifdefined\\pdfvariable\\pdfvariable trailerid {{{trailer_id}}}\\fi"
+    if engine_name == "tectonic":
+        return ["--keep-logs", main_name]
+    if engine_name == "latexmk":
+        args = ["-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape"]
+        if pretex:
+            args.append(f"-usepretex={pretex}")
+        return args + [main_name]
+    if engine_name == "lualatex" and pretex:
+        return ["-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape",
+                f"{pretex}\\input{{{main_name}}}"]
+    args = ["-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape"]
+    if engine_name == "xelatex":
+        args.insert(0, "-output-comment")
+    return args + [main_name]
+
+
+def _run_engine(engine_path: str, engine_name: str, main_name: str, cwd: Path, env: dict,
+                trailer_id: str | None = None):
     return subprocess.run(
-        [engine_path, "-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape", main_name],
+        [engine_path] + _engine_args(engine_name, main_name, trailer_id),
         cwd=str(cwd), capture_output=True, text=True, timeout=180, env=env)
 
 
@@ -1441,7 +1538,7 @@ _KEY_LINE_MARKERS = (
     "This is", "Output written", "No pages of output", "! ", "LaTeX Error",
     "LaTeX Warning", "Emergency stop", "I couldn't", "Database file", "I found no",
     "Warning--", "error", "not found", "can't find", "Permission denied",
-    "Reallocated", "TeX capacity",
+    "Reallocated", "TeX capacity", "Latexmk",
 )
 
 
@@ -1464,8 +1561,9 @@ def _key_log_lines(stdout: str, stderr: str, limit: int = 40) -> list:
 
 
 def _build_sequence(build_dir: Path, main_dir: Path, main_name: str, jobname: str,
-                    engine_path: str, bibtool: str | None,
-                    bibtool_path: str | None, rounds: list, env: dict):
+                    engine_path: str, engine_name: str, bibtool: str | None,
+                    bibtool_path: str | None, rounds: list, env: dict,
+                    trailer_id: str | None = None):
     """Run engine/bib rounds in an isolated dir; return (log_text, exit_code, steps).
 
     * engine runs from `main_dir` (the root file's directory), so \\input/\\include/
@@ -1476,7 +1574,7 @@ def _build_sequence(build_dir: Path, main_dir: Path, main_name: str, jobname: st
     * every step's command, exit code and key log lines are recorded; later steps are
       marked skipped when an engine pass fails.
     """
-    engine_args = ["-interaction=nonstopmode", "-file-line-error", "-recorder", "-no-shell-escape", main_name]
+    engine_args = _engine_args(engine_name, main_name, trailer_id)
     steps, log_parts, exit_code = [], [], None
     for idx, step in enumerate(rounds):
         if step == "bib":
@@ -1484,7 +1582,7 @@ def _build_sequence(build_dir: Path, main_dir: Path, main_name: str, jobname: st
             proc = _run_bibtool(bibtool_path, jobname, main_dir, env)
         else:
             cmd = [engine_path] + engine_args
-            proc = _run_engine(engine_path, main_name, main_dir, env)
+            proc = _run_engine(engine_path, engine_name, main_name, main_dir, env, trailer_id)
         rc = proc.returncode
         key_lines = _key_log_lines(proc.stdout or "", proc.stderr or "")
         steps.append({"step": step, "command": " ".join(cmd), "exit_code": rc,
@@ -1571,6 +1669,34 @@ def _extract_build_env(tex_log: Path, fls_file: Path | None) -> dict:
     return out
 
 
+def _missing_glyph_report(log_text: str) -> list:
+    """缺字检测：解析日志 `Missing character: There is no X (U+XXXX) in font F`，
+    再用 fc-list 查询系统是否有任何字体包含该码点。
+
+    * system_fonts_available=true：码点系统里有字，只是当前字体缺 → 换字体即可；
+    * system_fonts_available=false：系统字体均无该码点 → 该字符在 PDF 里必然丢失，
+      check 报 missing_glyph（错误级，不静默交付丢字 PDF）；
+    * fc-list 缺失/查询失败 → None（未验证，不妄断）。
+    """
+    items = []
+    if not log_text:
+        return items
+    fc = C.find_tool("fc-list")
+    for m in _MISSING_CHAR_RE.finditer(log_text):
+        ch, cp, font = m.group(1).strip(), m.group(2), m.group(3).strip()
+        avail, fonts = None, []
+        if fc:
+            rc, stdout, stderr = C.run_cmd([fc, f":charset={cp}"], timeout=30)
+            if rc == 0 and "Unable to parse" not in stderr:
+                fonts = [ln.strip() for ln in stdout.splitlines() if ln.strip()][:5]
+                avail = bool(fonts)
+        items.append({"char": ch, "codepoint": f"U+{cp}", "font": font,
+                      "system_fonts_available": avail, "candidate_fonts": fonts})
+        if len(items) >= 20:
+            break
+    return items
+
+
 def _discard_previous_output_pdf(wk_dir: Path, out_dir: Path) -> None:
     """A new build supersedes the old preview, including failed/unverified builds."""
     previous = C.read_json(wk_dir / "build.json", {}) or {}
@@ -1606,7 +1732,7 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     tex_text = C.read_text(main_tex) or ""
     engine, engine_path = _detect_engine(tex_text, proj.get("engine"))
     if not engine or not engine_path:
-        reason = ("find_tool('xelatex') 与 find_tool('pdflatex') 均未找到可用 TeX 引擎；"
+        reason = ("引擎回退链 latexmk→xelatex→pdflatex→lualatex→tectonic 均未在 PATH 找到可用引擎；"
                   "未做真实编译，产物标注 unverified，绝不谎报编译成功。")
         C.write_json(wk_dir / "build.json", {
             "status": "unverified", "reason": reason,
@@ -1616,7 +1742,7 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
             "root_causes": [], "log_path": None, "tex_log_path": None, "pdf": None,
         })
         result.setdefault("degradations", []).append(
-            "无可用 TeX 编译器（xelatex/pdflatex 均未探测到），未做真实编译，产物标注 unverified。")
+            "无可用 TeX 编译器（latexmk/xelatex/pdflatex/lualatex/tectonic 均未探测到），未做真实编译，产物标注 unverified。")
         result["coverage"] = result.get("coverage", {})
         result["coverage"]["build"] = "unverified"
         C.write_result(result)
@@ -1645,10 +1771,16 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     pkgs = C.read_json(C.skill_root() / "resources" / "packages.json", {})
     project = _parse_project(src_dir)
     env = dict(__import__("os").environ)
-    env["SOURCE_DATE_EPOCH"] = "1704067200"
-    # reproducible-builds.org 约定：SOURCE_DATE_EPOCH 去除时间戳来源，
-    # FORCE_SOURCE_DATE=1 让引擎在存在用户日期设置时也强制使用它。
+    # max_print_line=10000：TeX 读取该环境变量控制日志单行最大长度，防止长路径/长消息
+    # 折行后 file:line 根因正则与 ^Package: 抽取错位（字节可复现证据同时受益于稳定日志）。
+    env["max_print_line"] = "10000"
+    # reproducible-builds.org 约定：SOURCE_DATE_EPOCH 去除时间戳来源；
+    # 调用方已指定时保留其值（如构建服务传入的统一 epoch），不强行覆盖。
+    if not env.get("SOURCE_DATE_EPOCH"):
+        env["SOURCE_DATE_EPOCH"] = "1704067200"
+    # FORCE_SOURCE_DATE=1 让引擎在存在用户日期设置时也强制使用 SOURCE_DATE_EPOCH。
     env["FORCE_SOURCE_DATE"] = "1"
+    source_date_epoch = env["SOURCE_DATE_EPOCH"]
     # Add the root-file dir + project root to kpathsea search paths, so relative
     # \input/\usepackage/\documentclass and bibtex/biber .bib resolve both "next to
     # main" and "at project root" (trailing empty element = system default paths).
@@ -1671,6 +1803,12 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     unresolved_citations = []
     final_issues = {"citations": [], "references": [], "duplicate_labels": [],
                     "rerun_required": False, "overfull_boxes": []}
+    # 确定性 trailer /ID（LuaTeX）：同一源码树在各轮隔离目录构建时，LuaTeX 的
+    # trailer /ID 会因输出路径不同而变化，导致 byte_identical 恒为 false。
+    # 用源码树清单哈希的前 32 个 hex 字符固定 \pdfvariable trailerid，
+    # 使同树跨目录构建真正字节一致（pdflatex/xelatex 下该注入是空操作）。
+    src_manifest = _source_manifest(src_dir)
+    trailer_id = (src_manifest.get("sha256") or "")[:32]
     try:
         # bibliography/biblatex 声明可位于被 \input 的章节，而非主文件中。
         # 扫描当前源码树的所有 .tex，避免漏跑 bib 工具导致引用始终未收敛。
@@ -1682,6 +1820,17 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
             or bool(re.search(r"\\addbibresource", all_tex_text))
         bibtex_path = C.find_tool("bibtex")
         biber_path = C.find_tool("biber")
+        # 经典 \bibliography 声明了 .bib，但源码树里没有对应 .bib 而随包 .bbl 存在
+        # （arXiv 常见交付形态）：跳过 bibtex 步骤。bibtex 打不开数据库时会先把
+        # jobname.bbl 截断再报错，白白毁掉可用的随包 .bbl（latexmk 驱动同样跳过）。
+        bib_targets = re.findall(r"\\bibliography\s*\{([^}]+)\}", all_tex_text)
+        bib_files_available = any(
+            (build_dir / f"{t.strip()}.bib").exists() or (src_dir / f"{t.strip()}.bib").exists()
+            for group in bib_targets for t in group.split(",") if t.strip())
+        shipped_bbl = (main_dir / f"{jobname}.bbl").exists() or (src_dir / f"{jobname}.bbl").exists()
+        if uses_bib and not uses_biblatex and not bib_files_available and shipped_bbl:
+            backend_note = ("无 .bib 文件但随包 .bbl 存在：跳过 bibtex 步骤"
+                            "（避免 bibtex 打不开数据库时截断 .bbl），引擎轮次直接 \\input 现有 .bbl。")
         if uses_bib:
             m_backend = re.search(r"backend\s*=\s*(bibtex|biber)", all_tex_text)
             if uses_biblatex and not m_backend and not bibtex_path and not biber_path:
@@ -1696,21 +1845,106 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
                 elif bibtex_path:
                     bibtool, bibtool_path = "bibtex", bibtex_path
                     backend_note = "biblatex 需要 biber（默认后端）但 biber 不可用：以 bibtex 尝试并记录，未收敛时如实报告"
-            elif bibtex_path:
-                # 经典 BibTeX 链（\bibliographystyle + \bibliography）
+            elif bibtex_path and not (not bib_files_available and shipped_bbl and not uses_biblatex):
+                # 经典 BibTeX 链（\bibliographystyle + \bibliography）；
+                # 无 .bib 但随包 .bbl 存在时跳过（见上，防截断毁 .bbl）。
                 bibtool, bibtool_path = "bibtex", bibtex_path
         # 常规三轮/含文献四轮；最终日志另行检查是否仍需 rerun，不宣称固定轮次必收敛。
-        rounds = ["engine", "bib", "engine", "engine", "engine"] if (uses_bib and bibtool) else ["engine", "engine", "engine"]
+        rounds_direct = (["engine", "bib", "engine", "engine", "engine"]
+                         if (uses_bib and bibtool) else ["engine", "engine", "engine"])
+        if engine == "latexmk":
+            # latexmk 驱动：rerun/文献轮次由它内部编排（一次调用即收敛或报错），
+            # 不叠加显式 bib 步骤；其 stdout 会转发底层引擎输出（含 file:line）。
+            rounds = ["engine"]
+            if uses_bib:
+                backend_note = (backend_note or "") + "（latexmk 驱动：文献/rerun 轮次由 latexmk 自动编排）"
+        else:
+            rounds = rounds_direct
         log_text, exit_code, steps = _build_sequence(
-            build_dir, main_dir, main_name, jobname, engine_path, bibtool, bibtool_path, rounds, env)
+            build_dir, main_dir, main_name, jobname, engine_path, engine, bibtool, bibtool_path,
+            rounds, env, trailer_id)
+        final_attempt_log = log_text
+        if engine == "latexmk":
+            # latexmk 的 stdout 是所有轮次的拼接输出：最终状态判定（未解析 ref/cite、
+            # rerun、错误行）必须用引擎 .log（每次运行覆盖，只含最后一轮），否则早轮
+            # 已收敛的警告会被误判为最终问题；bibtex 级报错行不在引擎 .log 里，从
+            # latexmk stdout 单独保留。
+            _tex_log_now = main_dir / f"{jobname}.log"
+            if _tex_log_now.exists():
+                _engine_log_text = C.read_text(_tex_log_now, limit=2_000_000) or ""
+                _bib_lines = [ln for ln in log_text.splitlines()
+                              if re.match(r"^(?:Warning--|I couldn't|Database file #|This is BibTeX|"
+                                          r"The style file:|The top-level auxiliary file:|I found no)",
+                                          ln.strip())]
+                final_attempt_log = _engine_log_text + "\n" + "\n".join(_bib_lines)
+        engine_chain = [{"driver": engine, "path": engine_path, "exit_code": exit_code}]
+        latexmk_engine = None
+        if engine == "latexmk":
+            m_engine = re.search(r"Running '([a-zA-Z0-9]+)\s", log_text)
+            if m_engine:
+                latexmk_engine = m_engine.group(1)
+            # latexmk 驱动级失败（引擎未产生 .log，即文档从未真正编译）→ 标 superseded
+            # 并回退直引擎；文档本身有错（引擎日志存在）时直接解析日志，不做无谓重跑。
+            tex_log_probe = main_dir / f"{jobname}.log"
+            driver_failed = (exit_code not in (0, None)
+                             and (not tex_log_probe.exists() or tex_log_probe.stat().st_size == 0))
+            if driver_failed:
+                fallback = None
+                for cand in ("xelatex", "pdflatex", "lualatex"):
+                    fp = C.find_tool(cand)
+                    if fp:
+                        fallback = (cand, fp)
+                        break
+                if fallback:
+                    for s in steps:
+                        if not s.get("skipped"):
+                            s["superseded"] = True
+                            s["superseded_reason"] = "latexmk 驱动级失败（引擎未产生日志），按回退链改直引擎重试"
+                    log2, exit2, steps2 = _build_sequence(
+                        build_dir, main_dir, main_name, jobname, fallback[1], fallback[0],
+                        bibtool, bibtool_path, rounds_direct, env, trailer_id)
+                    log_text = log_text + "\n" + log2
+                    final_attempt_log = log2
+                    (build_dir / "build.log").write_text(log_text, encoding="utf-8")
+                    steps = steps + steps2
+                    exit_code = exit2
+                    engine, engine_path = fallback
+                    engine_chain.append({"driver": engine, "path": engine_path,
+                                         "exit_code": exit_code, "superseded": ["latexmk"]})
+                    C.record_degradation(
+                        result, "latexmk 驱动级失败（引擎未产生日志），已标 superseded 并回退直引擎重试。",
+                        "build.engine_fallback")
         commands = [s["command"] for s in steps]
-        final_issues = _final_build_issues(log_text)
+        # 状态判定只以最后一次有效尝试的日志为准（superseded 的 latexmk 输出不进判定）；
+        # 全量日志仍完整保存在 build/build.log 供复核。
+        final_issues = _final_build_issues(final_attempt_log)
         unresolved_citations = final_issues["citations"]
-        # 任意实际执行步骤非零都算构建失败；不能只看最后一步退出码。
-        failed_steps = [s for s in steps if not s.get("skipped") and s.get("exit_code") not in (0, None)]
-        if failed_steps or "Emergency stop" in log_text or "! " in log_text:
+        # 任意实际执行步骤非零都算构建失败；superseded（已被直引擎取代）的步骤不重复计入。
+        failed_steps = [s for s in steps
+                        if not s.get("skipped") and not s.get("superseded")
+                        and s.get("exit_code") not in (0, None)]
+        if failed_steps or "Emergency stop" in final_attempt_log or "! " in final_attempt_log:
             build_status = "error"
-            root_causes = _classify_log(log_text, rules, pkgs, project, src_dir)
+            root_causes = _classify_log(final_attempt_log, rules, pkgs, project, src_dir)
+            # 解包期预检与编译失败互证：主文件非 UTF-8 编码 / 文件名大小写冲突在
+            # 失败时升级为显式根因（预检结果来自 project.json.preflight，与日志独立）。
+            preflight = proj.get("preflight") or {}
+            enc_flags = [e for e in preflight.get("encoding", [])
+                         if str(e.get("file")) == str(main_rel)]
+            if enc_flags and any(not e.get("transcode") for e in enc_flags):
+                root_causes.append({
+                    "class": "encoding_gbk", "severity": "error", "file": main_rel, "line": None,
+                    "hint": "主文件为非 UTF-8（GBK/GB18030）编码且未被解包转码：转码为 UTF-8 后重编译。",
+                })
+            conflicts = preflight.get("filename_case_conflicts") or []
+            if conflicts and any(r.get("class") in ("missing_file", "missing_class", "missing_package")
+                                 for r in root_causes):
+                root_causes.append({
+                    "class": "filename_case_conflict", "severity": "error", "file": main_rel, "line": None,
+                    "hint": ("输入存在文件名大小写冲突（Linux 会解析为同一文件）："
+                             + "; ".join(c["lower"] for c in conflicts[:3])
+                             + "。统一大小写后重编译。"),
+                })
             # 多轮编译日志里，早期轮的 undefined ref/cite 常在后续轮收敛；
             # 只保留最终轮仍未解析的键，避免把已收敛的瞬态警告当成最终根因。
             if root_causes:
@@ -1752,7 +1986,18 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     tex_log = main_dir / f"{jobname}.log"
     fls_file = main_dir / f"{jobname}.fls"
     build_env = _extract_build_env(tex_log, fls_file if fls_file.exists() else None)
-    src_manifest = _source_manifest(src_dir)
+    # 预检第三件：缺字检测（引擎日志 "Missing character" + fc-list 查系统字体）。
+    missing_glyphs = _missing_glyph_report(C.read_text(tex_log, limit=2_000_000) if tex_log.exists() else "")
+    if build_status == "error":
+        unavail = [g for g in missing_glyphs if g.get("system_fonts_available") is False]
+        if unavail and not any(r.get("class") in ("missing_glyph", "missing_font") for r in root_causes):
+            g = unavail[0]
+            root_causes.append({
+                "class": "missing_glyph", "severity": "error", "file": main_rel, "line": None,
+                "hint": (f"字符 {g['char']!r}（{g['codepoint']}）在字体 {g['font']} 中缺失且系统字体均无该码点："
+                         "换字体或改用 LaTeX 命令表示，不能静默交付丢字 PDF。"),
+            })
+    # src_manifest 已在构建前计算（用于确定性 trailer ID），这里直接复用。
     # 字节可复现（弱证据）：同一源码树连续两次构建的 PDF 哈希一致 → True；
     # 哈希不一致 → False；无同树前次构建 → None（未验证，不宣称可复现）。
     byte_identical = None
@@ -1770,6 +2015,7 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
     record = {
         "build_no": build_no, "status": build_status, "engine": engine, "engine_path": engine_path,
         "bibtool": bibtool, "bibtool_path": bibtool_path, "backend_note": backend_note,
+        "engine_chain": engine_chain, "latexmk_engine": latexmk_engine,
         "commands": commands, "steps": steps, "exit_code": exit_code, "main": main_rel,
         "log_path": str(build_dir / "build.log"),
         "tex_log_path": str(tex_log) if tex_log.exists() else None,
@@ -1779,10 +2025,12 @@ def cmd_build(wk_dir: Path, out_dir: Path, result: dict) -> dict:
         "duplicate_labels": final_issues["duplicate_labels"],
         "rerun_required": final_issues["rerun_required"],
         "overfull_boxes": final_issues["overfull_boxes"],
+        "missing_glyphs": missing_glyphs,
         "root_causes": root_causes,
         "environment": build_env,
         "source_manifest": src_manifest,
-        "source_date_epoch": "1704067200", "byte_identical": byte_identical,
+        "trailer_id": trailer_id,
+        "source_date_epoch": source_date_epoch, "byte_identical": byte_identical,
     }
     C.write_json(wk_dir / "build.json", record)
     C.write_json(wk_dir / "builds" / f"{build_no:03d}.json", record)
@@ -1875,7 +2123,7 @@ def _ledger_evidence_exists(value, wk_dir: Path) -> bool:
     return any(p.exists() for p in candidates)
 
 
-def cmd_check(wk_dir: Path, result: dict) -> dict:
+def cmd_check(wk_dir: Path, result: dict, require: bool = False) -> dict:
     proj = C.read_json(wk_dir / "project.json", {})
     main_tex = _resolve_main_tex(proj, wk_dir)
     # 重新 lint 当前源码，不能复用修复前的 lint.json。
@@ -1883,6 +2131,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     texts = _collect_tex_project(main_tex, _src_dir(wk_dir))
     text = "\n".join(texts.values()) if texts else (proj.get("text") or "")
     issues = []
+    task_warnings = []
     req = C.read_json(C.skill_root() / "resources" / "template_required.json", {}).get("required_fields", {})
     # case.json/task.md 显式声明「不要求」的模板字段不强制（explicit waiver only）；
     # 无此声明时保持如实失败——契约要求的关键词缺失仍会报 missing_required=keywords。
@@ -1951,17 +2200,30 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     overflow = [x for x in build.get("overfull_boxes", []) if x.get("pt", 0) > 20.0]
     for box in overflow:
         issues.append(f"overfull_box={box.get('pt')}pt@line{box.get('lines')}")
+    # 缺字检查：系统字体均无该码点 → 该字符在 PDF 里必然丢失，错误级报告；
+    # 只是当前字体缺但系统有字（换字体可解）→ 警告级提示，不否决交付。
+    for g in build.get("missing_glyphs", []):
+        if g.get("system_fonts_available") is False:
+            issues.append(f"missing_glyph={g.get('char')}({g.get('codepoint')})@font={g.get('font')}")
+        else:
+            task_warnings.append(
+                f"glyph_missing_in_font={g.get('char')}({g.get('codepoint')})@font={g.get('font')}：系统有其他字体含该码点，换字体即可")
     # 题目台账是审计辅助，不是编译/交付的硬门槛。自动播种的台账通常没有
     # target/action，若据此把“已编译成功且契约完整”的交付降为 partial，会让
     # 正常 Agent 因未手工回填而输掉实际效果分。这里只产生警告，最终状态由
     # 编译、当前源码 lint、契约字段和源码/PDF 新鲜度决定。
+    # check --require 例外：task.md/case.json 措辞明确的必做项（必须/务必/必填/
+    # 不得/required/must/mandatory/shall）在 --require 下升级为错误级检查。
     task_ledger = C.read_json(wk_dir / "tasks.json", {})
-    task_warnings = []
     for item in task_ledger.get("requirements", []):
         state = item.get("status", "pending")
-        if state in ("pending", "in_progress"):
+        is_required = bool(item.get("required"))
+        if state in ("pending", "in_progress", "noted"):
             # 自动播种/尚未回填的任务只提示，不单独否决编译交付。
-            task_warnings.append(f"task_{state}={item.get('id')}")
+            if require and is_required:
+                issues.append(f"task_required_{state}={item.get('id')}:{item.get('text', '')[:80]}")
+            else:
+                task_warnings.append(f"task_{state}={item.get('id')}")
         elif state == "pending_human":
             # Agent 明确声明未完成：这是任务级缺口，仍不能静默得到 ok。
             issues.append(f"task_pending_human={item.get('id')}:{item.get('reason', '')}")
@@ -1985,6 +2247,7 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     verification_record = {"issues": issues, "fail_count": len(issues),
                            "warn_count": len(task_warnings), "warnings": task_warnings,
                            "waived_required_fields": sorted(waived),
+                           "task_require_mode": bool(require),
                            "visual_check": preview_state.get("visual_check") if preview_state else None,
                            "preview_pages": preview_state.get("pages", []) if preview_state else []}
     C.write_json(wk_dir / "verification.json", verification_record)
@@ -2045,7 +2308,166 @@ def _selftest_manual_fix_preserved() -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def cmd_selftest(wk_dir: Path, result: dict) -> None:
+def _selftest_fix_rules() -> dict:
+    """fix --safe 规则库单元夹具：每条规则命中即改、不命中不动、应用后 lint 不新增问题。"""
+    fixtures = [
+        ("label_after_caption",
+         "\\begin{figure}\n\\label{fig:x}\n\\caption{A box.}\n\\end{figure}\n",
+         "label_after_caption",
+         lambda t: "\\caption{A box.}" in t and t.find("\\caption") < t.find("\\label")),
+        ("float_h_to_htbp",
+         "\\begin{figure}[h]\nX\n\\end{figure}\n\\begin{table}[h]\nY\n\\end{table}\n",
+         "float_h_to_htbp",
+         lambda t: "[h]" not in t and t.count("[htbp]") == 2),
+        ("dedup_usepackage",
+         "\\usepackage{amsmath}\n\\usepackage{graphicx}\n\\usepackage{amsmath}\n",
+         "dedup_usepackage",
+         lambda t: t.count("amsmath") == 1 and t.count("graphicx") == 1),
+        ("hyperref_last",
+         "\\usepackage{hyperref}\n\\usepackage{xcolor}\n\\begin{document}\nx\n\\end{document}\n",
+         "hyperref_last",
+         lambda t: t.find("hyperref") > t.find("xcolor")),
+        ("remove_inputenc_xelatex",
+         "\\usepackage{fontspec}\n\\usepackage[utf8]{inputenc}\n\\begin{document}\nx\n\\end{document}\n",
+         "remove_inputenc_unicode_engine",
+         lambda t: "inputenc" not in t and "fontspec" in t),
+        ("dollar_display",
+         "Inline $E=mc^2$ stays.\n$$\nE = mc^2\n$$\n",
+         "dollar_display_to_bracket",
+         lambda t: "$$" not in t and t.count("\\[") == 1 and t.count("\\]") == 1
+         and "$E=mc^2$" in t),
+        ("bf_to_textbf",
+         "{\\bf Title} and {\\bf \\large kept}.\n",
+         "bf_to_textbf",
+         lambda t: "\\textbf{Title}" in t and "{\\bf \\large kept}" in t),
+    ]
+    results = []
+    for name, src, rule_name, predicate in fixtures:
+        before = _lint_text(src)
+        new_text, info, reverted = _apply_safe_fixes(src, "xelatex", {"loaded": []})
+        got = [i.get("rule") for i in info]
+        ok = (rule_name in got and predicate(new_text)
+              and not reverted and not (set(_lint_text(new_text)) - set(before)))
+        results.append({"case": name, "pass": ok, "applied_rules": got,
+                        "lint_delta": sorted(set(_lint_text(new_text)) - set(before))})
+    # dollar_display 对奇数个 $$ 必须整条不动（不配对不做半截替换）：
+    odd_text, odd_info = _fix_display_math("$$\nx\n")
+    results.append({"case": "dollar_odd_pair_untouched", "pass": odd_info == [] and odd_text == "$$\nx\n",
+                    "applied_rules": [], "lint_delta": []})
+    return {"pass": all(r["pass"] for r in results), "cases": results}
+
+
+def _selftest_preflight() -> dict:
+    """预检夹具：GBK 编码探测（可转码）+ Linux 文件名大小写冲突 + UTF-8 不误报。"""
+    tmp = Path(tempfile.mkdtemp(prefix="writing13_preflight_"))
+    try:
+        gbk_doc = "\\documentclass{article}\n\\begin{document}\n中文测试段落。\n\\end{document}\n"
+        (tmp / "main_gbk.tex").write_bytes(gbk_doc.encode("gbk"))
+        (tmp / "ok.tex").write_text(gbk_doc, encoding="utf-8")
+        (tmp / "Figure.eps").write_bytes(b"%!PS\n")
+        (tmp / "figure.eps").write_bytes(b"%!PS\n")
+        pf = _preflight_inputs(tmp)
+        enc = [e for e in pf["encoding"] if e["file"] == "main_gbk.tex"]
+        enc_ok = bool(enc and enc[0]["encoding"] in ("gbk", "gb18030") and enc[0]["transcode"])
+        utf8_ok = all(e["file"] != "ok.tex" for e in pf["encoding"])
+        conflict = [c for c in pf["filename_case_conflicts"] if c["lower"] == "figure.eps"]
+        conflict_ok = bool(conflict and len(conflict[0]["files"]) == 2)
+        return {"pass": enc_ok and utf8_ok and conflict_ok,
+                "gbk_detected": enc_ok, "utf8_no_false_positive": utf8_ok,
+                "case_conflict_detected": conflict_ok}
+    except Exception as exc:
+        return {"pass": False, "detail": f"{type(exc).__name__}: {exc}"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _selftest_check_glyph_warning() -> dict:
+    """回归（1.8.1）：check 遇「当前字体缺字但系统有字」（warning 级）不得崩溃。
+
+    1.8.0 在 task_warnings 初始化前就向它 append，触发 UnboundLocalError；
+    本夹具用最小工程 + 只含 warning 级缺字记录的 build.json 直接调用 cmd_check，
+    断言不抛异常、fail_count=0、警告如实落盘。
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="writing13_glyphwarn_"))
+    real_lint, real_preview = cmd_lint, cmd_preview
+    try:
+        (tmp / "src").mkdir(parents=True)
+        (tmp / "src" / "main.tex").write_text(
+            "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n",
+            encoding="utf-8")
+        C.write_json(tmp / "project.json", {
+            "main_rel": "main.tex", "has_source": True, "template_files": [],
+            "tex_files": ["main.tex"], "bib_files": [], "constraints": {}})
+        C.write_json(tmp / "build.json", {
+            "status": "ok", "engine": "pdflatex",
+            "missing_glyphs": [{"char": "x", "codepoint": "0041", "font": "F",
+                                "system_fonts_available": True}],
+            "unresolved_references": [], "unresolved_citations": [],
+            "rerun_required": False, "duplicate_labels": [],
+            "overfull_boxes": [], "root_causes": [], "log_path": None,
+            "tex_log_path": None, "pdf": None})
+        C.write_json(tmp / "tasks.json", {"requirements": []})
+        globals()["cmd_lint"] = lambda wkdir, result: {"issues": [], "fail_count": 0}
+        globals()["cmd_preview"] = lambda wkdir, result: {}
+        res = C.result_skeleton()
+        # cmd_check 自身会 print 一行结果；redirect 到缓冲，保持 selftest 单行 JSON 输出。
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = cmd_check(tmp, res)
+        warns = res.get("verification", {}).get("warnings", [])
+        warn_ok = any("glyph_missing_in_font" in str(w) for w in warns)
+        return {"pass": out.get("fail_count") == 0 and warn_ok,
+                "fail_count": out.get("fail_count"), "warning_recorded": warn_ok}
+    except Exception as exc:
+        return {"pass": False, "detail": f"{type(exc).__name__}: {exc}"}
+    finally:
+        globals()["cmd_lint"] = real_lint
+        globals()["cmd_preview"] = real_preview
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _selftest_engine_detect() -> dict:
+    """引擎链夹具：CJK 内容优先 xelatex；!TEX 指令优先；默认链含 latexmk。"""
+    real_find_tool = C.find_tool
+    fake = {"latexmk": "/opt/bin/latexmk", "xelatex": "/opt/bin/xelatex",
+            "pdflatex": "/opt/bin/pdflatex", "lualatex": "/opt/bin/lualatex",
+            "tectonic": "/opt/bin/tectonic"}
+    try:
+        C.find_tool = lambda *names: next((fake[n] for n in names if n in fake), None)
+        cjk, _ = _detect_engine("\\documentclass{article}\n中文内容。\n\\begin{document}x\\end{document}", None)
+        plain, _ = _detect_engine("\\documentclass{article}\n\\begin{document}x\\end{document}", None)
+        directive, _ = _detect_engine("% !TEX program = pdflatex\n\\documentclass{article}", None)
+        case_req, _ = _detect_engine("\\documentclass{article}", "pdflatex")
+        no_latexmk = dict(fake); no_latexmk.pop("latexmk")
+        C.find_tool = lambda *names: next((no_latexmk[n] for n in names if n in no_latexmk), None)
+        chain2, _ = _detect_engine("\\documentclass{article}\\begin{document}x\\end{document}", None)
+    finally:
+        C.find_tool = real_find_tool
+    return {"pass": cjk == "xelatex" and plain == "latexmk" and directive == "pdflatex"
+            and case_req == "pdflatex" and chain2 == "xelatex",
+            "cjk_prefers_xelatex": cjk, "default_chain_head": plain,
+            "directive_priority": directive, "case_engine_priority": case_req,
+            "chain_without_latexmk": chain2}
+
+
+def _selftest_bad_projects() -> dict:
+    """坏工程自评集：子进程跑 tests/run_bad_projects.py（真实入口、真实编译）。"""
+    runner = C.skill_root() / "tests" / "run_bad_projects.py"
+    if not runner.is_file():
+        return {"pass": False, "detail": "tests/run_bad_projects.py 不存在"}
+    try:
+        proc = subprocess.run([sys.executable, str(runner)], capture_output=True, text=True, timeout=1200)
+        out = proc.stdout or ""
+        try:
+            summary = json.loads(out.strip().splitlines()[-1])
+        except Exception:
+            summary = {"raw": out[-1500:], "stderr": (proc.stderr or "")[-500:]}
+        summary["runner_exit"] = proc.returncode
+        return summary
+    except Exception as exc:
+        return {"pass": False, "detail": f"{type(exc).__name__}: {exc}"}
+
+
+def cmd_selftest(wk_dir: Path, result: dict, bad_projects: bool = False) -> None:
     cases = [
         ("math_unpaired", "The formula $E=mc^2 has no close.", True),
         ("display_math_unpaired", "\\[x^2", True),
@@ -2073,11 +2495,25 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
         else:
             (false_positives if issues else clean).append(name)
     run_fixture = _selftest_manual_fix_preserved()
-    passed = not missed and not false_positives and run_fixture.get("pass")
+    fix_rules_fixture = _selftest_fix_rules()
+    preflight_fixture = _selftest_preflight()
+    glyph_warning_fixture = _selftest_check_glyph_warning()
+    engine_fixture = _selftest_engine_detect()
+    bad_projects_fixture = _selftest_bad_projects() if bad_projects else {"skipped": "未加 --bad-projects"}
+    passed = (not missed and not false_positives and run_fixture.get("pass")
+              and fix_rules_fixture.get("pass") and preflight_fixture.get("pass")
+              and glyph_warning_fixture.get("pass")
+              and engine_fixture.get("pass")
+              and (bad_projects_fixture.get("pass") is not False if bad_projects else True))
     print(json.dumps({"cases": len(cases), "caught": caught, "missed": missed,
                       "clean_negative": clean, "false_positives": false_positives,
                       "caught_count": len(caught), "pass": passed,
-                      "run_manual_fix_preserved": run_fixture}, ensure_ascii=False))
+                      "run_manual_fix_preserved": run_fixture,
+                      "fix_safe_rules": fix_rules_fixture,
+                      "preflight": preflight_fixture,
+                      "check_glyph_warning": glyph_warning_fixture,
+                      "engine_detect": engine_fixture,
+                      "bad_projects": bad_projects_fixture}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------
@@ -2107,6 +2543,66 @@ def _src_has_user_edits(src_dir: Path, in_dir: Path) -> bool:
             except Exception:
                 return True  # 读不出则不可贸然覆盖
     return False
+
+
+# 输入可预检的文件扩展名（文本类；图片/二进制不参与编码探测）。
+_PREFLIGHT_TEXT_EXTS = (".tex", ".bib", ".bbl", ".cls", ".sty", ".bst", ".txt", ".md")
+
+
+def _preflight_inputs(in_dir: Path) -> dict:
+    """解包期预检三件套里的前两件（缺字检测在 build 后做，见 _missing_glyph_report）。
+
+    * Linux 文件名大小写冲突：两个文件的相对路径只差大小写时，kpathsea/文件系统会把
+      它们解析为同一文件（如 Figure.eps 与 figure.eps），编译期表现为 File not found
+      或加载错图。这里在解包时按小写路径分组报出。
+    * GBK/GB18030 编码探测：文本文件 UTF-8 解码失败但 GBK/GB18030 可解码且内容含 CJK
+      字符或 TeX 标记时，标记为编码问题；CJK 字符较多（≥2）且含 TeX 标记时给
+      `transcode=true`，prep 解包时把该文件转码为 UTF-8 写入 work/src（orig 保留原始
+      字节，fact guard 会把它记为改动）。
+
+    只做探测与如实记录，不静默改 input；结果写进 project.json.preflight。
+    """
+    out = {"filename_case_conflicts": [], "encoding": [], "files_checked": 0}
+    files = [Path(rel) for rel in C.discover_inputs(in_dir)["files"]]
+    by_lower = {}
+    for rel in files:
+        by_lower.setdefault(str(rel).lower(), []).append(str(rel))
+    for low, group in sorted(by_lower.items()):
+        distinct = sorted(set(group))
+        if len(distinct) > 1:
+            out["filename_case_conflicts"].append({"lower": low, "files": distinct})
+    for rel in files:
+        if Path(rel).name.lower() in ("case.json", "task.md"):
+            continue
+        if not Path(rel).name.lower().endswith(_PREFLIGHT_TEXT_EXTS):
+            continue
+        out["files_checked"] += 1
+        try:
+            raw = (in_dir / rel).read_bytes()
+        except Exception:
+            continue
+        try:
+            raw.decode("utf-8")
+            continue
+        except UnicodeDecodeError:
+            pass
+        for enc in ("gbk", "gb18030"):
+            try:
+                dec = raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+            cjk_chars = len(_CJK_CHAR_RE.findall(dec))
+            tex_markers = bool(re.search(r"\\documentclass|\\begin\{|\\input|\\usepackage", dec))
+            if cjk_chars or tex_markers:
+                # 高置信（CJK ≥2 且含 TeX 标记）才允许解包时自动转码，避免把
+                # 偶发高字节序列误当 GBK 重编码。
+                out["encoding"].append({
+                    "file": str(rel), "encoding": enc, "cjk_chars": cjk_chars,
+                    "tex_markers": tex_markers,
+                    "transcode": bool(cjk_chars >= 2 and tex_markers),
+                })
+                break
+    return out
 
 
 def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> dict:
@@ -2141,16 +2637,21 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> dict:
     if not manuscript_text and case_text:
         manuscript_text = case_text
     constraints = _read_constraints(in_dir)
+    # 解包期预检：大小写冲突 + GBK/GB18030 编码探测（结果随 project.json 落盘，
+    # build/repair 依据它定位根因；缺字检测在 build 日志产生后进行）。
+    preflight = _preflight_inputs(in_dir)
     proj = {
         "main_rel": main_rel,
         "tex_files": list(found["tex"]),
         "bib_files": list(found["bib"]),
+        "bbl_files": list(found["bbl"]),
         "template_files": list(found["template"]),
         "manuscript_files": list(found["manuscript"]),
         "manuscript_text": manuscript_text,
         "engine": engine,
         "title": title,
         "constraints": constraints,
+        "preflight": preflight,
         "has_source": bool(found["tex"] or found["bib"] or manuscript_text or found["manuscript"]),
     }
     if not proj["has_source"]:
@@ -2176,15 +2677,38 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> dict:
             shutil.rmtree(src_dir, ignore_errors=True)
         # copy the ENTIRE input tree -> src (working, editable), preserving
         # relative structure (subfiles, figures, templates, bib).
+        transcode_map = {e["file"]: e for e in preflight.get("encoding", []) if e.get("transcode")}
+        transcoded = {}
         for rel in C.discover_inputs(in_dir)["files"]:
             # keep task metadata out of the editable source tree, but keep it in orig
             if Path(rel).name.lower() in ("case.json", "task.md"):
                 continue
             try:
                 (src_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+                enc = transcode_map.get(rel)
+                if enc:
+                    # 解包时转码：GBK/GB18030 → UTF-8 写入可编辑源码树；orig 保留原始
+                    # 字节作为 fact guard 基线（转码本身会被 changes.diff 记录）。
+                    (src_dir / rel).write_text(
+                        (in_dir / rel).read_bytes().decode("gb18030"), encoding="utf-8")
+                    transcoded[str(rel)] = {"from": enc["encoding"], "to": "utf-8"}
+                    continue
                 shutil.copy(in_dir / rel, src_dir / rel)
             except Exception:
                 pass
+        if transcoded:
+            C.record_degradation(
+                result,
+                "解包期检测到非 UTF-8（GBK/GB18030）文本文件并已在 work/src 转码为 UTF-8："
+                + ", ".join(f"{k}({v['from']}→{v['to']})" for k, v in sorted(transcoded.items()))
+                + "（work/orig 保留原始字节，改动会被 fact guard/changes.diff 记录）。",
+                "prep.encoding_transcoded")
+        for conflict in preflight.get("filename_case_conflicts", []):
+            C.record_degradation(
+                result,
+                "输入文件存在 Linux 文件名大小写冲突（会被解析为同一文件）："
+                f"{conflict['lower']} → {conflict['files']}",
+                "prep.filename_case_conflict")
     # orig 始终按当前 input 重建：它是 finalize 产出 changes.diff 的基线快照，
     # 重跑时也保持与 input 一致，保证 src 里的人工修复能被 diff 出来。
     if orig_dir.exists():
@@ -2823,7 +3347,7 @@ def _bibliography_records(records: list) -> list:
     return out
 
 
-_TEXT_SOURCE_SUFFIXES = {".tex", ".bib", ".sty", ".cls", ".bst", ".cfg", ".def", ".clo",
+_TEXT_SOURCE_SUFFIXES = {".tex", ".bib", ".bbl", ".sty", ".cls", ".bst", ".cfg", ".def", ".clo",
                          ".ltx", ".dtx", ".ins", ".md", ".markdown", ".txt"}
 
 
@@ -3074,11 +3598,33 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
             lines.append(f"- Overfull boxes：{build.get('overfull_boxes')}")
         if build.get("reason"):
             lines.append(f"- 未编译原因：{build.get('reason')}")
+        if build.get("engine_chain"):
+            chain = build["engine_chain"]
+            if len(chain) > 1:
+                lines.append(f"- 引擎回退链：{' → '.join(c.get('driver', '?') for c in chain)}"
+                             f"（{' 与 '.join(c.get('driver','?') for c in chain if c.get('superseded'))} 已标 superseded）")
+        if build.get("latexmk_engine"):
+            lines.append(f"- latexmk 底层引擎：{build['latexmk_engine']}")
+        preflight = proj.get("preflight") or {}
+        if preflight.get("encoding"):
+            lines.append("- 预检·编码：检测到非 UTF-8 文本文件 " +
+                         "、".join(f"{e['file']}({e['encoding']}" + ("→UTF-8 已转码" if e.get("transcode") else "·未转码") + ")"
+                                   for e in preflight["encoding"]))
+        if preflight.get("filename_case_conflicts"):
+            lines.append("- 预检·文件名大小写冲突：" +
+                         "；".join(f"{c['lower']}→{c['files']}" for c in preflight["filename_case_conflicts"][:5]))
+        if build.get("missing_glyphs"):
+            glyph_lines = [f"{g.get('char')}({g.get('codepoint')})@font={g.get('font')}"
+                           f"·系统字体{'有' if g.get('system_fonts_available') else ('无' if g.get('system_fonts_available') is False else '未验证')}"
+                           for g in build["missing_glyphs"][:10]]
+            lines.append("- 缺字检测：" + "；".join(glyph_lines))
         if source_stale:
             lines.append(f"- 交付复核：源码树已变为 {current_manifest.get('sha256')}，旧 PDF 已撤销，需重新编译。")
         for s in build.get("steps", []):
             rc = s.get("exit_code")
-            if s.get("skipped"):
+            if s.get("superseded"):
+                rc_txt = f"superseded（{s.get('superseded_reason', '')}）"
+            elif s.get("skipped"):
                 rc_txt = f"skipped（{s.get('reason', '')}）"
             else:
                 rc_txt = str(rc) if rc is not None else "?"
@@ -3312,57 +3858,279 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
 # main
 # ---------------------------------------------------------------------------
 
-def cmd_repair(wk_dir: Path, result: dict) -> dict:
-    """Apply only unambiguous compile repairs: missing packages and engine hints.
+# ---------------------------------------------------------------------------
+# fix --safe 规则库：每条规则独立验证（应用后静态 lint 不得新增问题），改坏即回退。
+# 全部是等价/保守改写：不删正文、不改公式语义、不改事实；命中才改，不命中不动。
+# ---------------------------------------------------------------------------
 
-    It never rewrites formulas, table cells, prose or theorem bodies.  The
-    resulting edit is visible in the normal orig/src diff and fact guard.
+def _mask_noncontent(text: str) -> str:
+    """把注释与 verbatim 类环境替换为等长空白掩码（保留换行），用于定位符替换时
+    保证索引与原文本对齐——$$ 出现在注释/verbatim 里不得被改写。"""
+    out = list(text)
+    env_re = re.compile(
+        r"\\begin\{(?:verbatim|lstlisting|minted|comment)\*?\}.*?\\end\{(?:verbatim|lstlisting|minted|comment)\*?\}",
+        flags=re.S)
+    for m in env_re.finditer(text):
+        for k in range(m.start(), m.end()):
+            if out[k] != "\n":
+                out[k] = " "
+    comment_re = re.compile(r"(?<!\\)(?:\\\\)*%[^\n]*")
+    for m in comment_re.finditer(text):
+        for k in range(m.start(), m.end()):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
+def _match_brace_close(text: str, open_idx: int):
+    """text[open_idx] == '{' 时返回配对 } 的索引（转义 \\{ \\} 不计数）；无配对返回 None。"""
+    depth, i, n = 0, open_idx, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\" and i + 1 < n and text[i + 1] in "{}":
+            i += 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _fix_label_before_caption(text: str):
+    r"""\label{X} 紧跟 \caption{...} 之前时移到 caption 之后（\ref 才能取到编号）。"""
+    cap_re = re.compile(r"\\caption\{")
+    out, applied, pos = text, [], 0
+    while True:
+        m = cap_re.search(out, pos)
+        if not m:
+            break
+        close = _match_brace_close(out, m.end() - 1)
+        if close is None:
+            pos = m.end()
+            continue
+        before = out[:m.start()]
+        lm = re.search(r"\\label\{[^{}]+\}[ \t]*(?:\r?\n[ \t]*)?$", before)
+        if lm:
+            label = lm.group(0)
+            label_core = re.sub(r"[ \t\r\n]*$", "", label)
+            cap_block = out[m.start():close + 1]
+            new = before[:lm.start()] + cap_block + label_core + out[close + 1:]
+            applied.append({"action": "label_after_caption",
+                            "detail": f"{label_core.strip()[:48]} 移到 \\caption 之后"})
+            pos = lm.start() + len(cap_block) + len(label_core)
+            out = new
+        else:
+            pos = m.end()
+    return out, applied
+
+
+def _fix_float_h(text: str):
+    """figure/table 的 [h] 补全为 [htbp]，降低 Too many unprocessed floats 风险。"""
+    pat = re.compile(r"(\\begin\{(?:figure|table)\*?\})\s*\[h\]")
+    hits = pat.findall(text)
+    if not hits:
+        return text, []
+    return pat.sub(r"\1[htbp]", text), [
+        {"action": "float_h_to_htbp", "detail": f"{len(hits)} 处 [h] → [htbp]"}]
+
+
+def _fix_dup_usepackage(text: str):
+    r"""重复 \usepackage 去重：保留首次加载（含选项），删除后续同选项/无选项的重复。
+
+    后续出现携带不同选项时保守保留（可能是有意覆盖；option clash 由日志分类处理）。"""
+    lines = text.splitlines(keepends=True)
+    seen, applied = {}, []
+    for i, ln in enumerate(lines):
+        m = re.search(r"\\usepackage(?:\[([^\]]*)\])?\{([^{}]+)\}", ln)
+        if not m:
+            continue
+        opts = (m.group(1) or "").strip()
+        pkgs = [p.strip() for p in m.group(2).split(",") if p.strip()]
+        keep = []
+        for p in pkgs:
+            if p in seen:
+                prev_line, prev_opts = seen[p]
+                if not opts or opts == prev_opts:
+                    applied.append({"action": "dedup_usepackage", "package": p,
+                                    "detail": f"第 {i + 1} 行重复加载（首载第 {prev_line} 行），移除"})
+                    continue
+            else:
+                seen[p] = (i + 1, opts)
+            keep.append(p)
+        if not keep:
+            lines[i] = ""
+        elif keep != pkgs:
+            opt_txt = f"[{opts}]" if opts else ""
+            lines[i] = "\\usepackage" + opt_txt + "{" + ", ".join(keep) + "}\n"
+    return "".join(lines), applied
+
+
+def _fix_hyperref_last(text: str):
+    r"""hyperref 移到最后一个 \usepackage 之后（packages.json load_order：应最后加载）。"""
+    lines = text.splitlines(keepends=True)
+    hr_re = re.compile(r"\\usepackage(?:\[[^\]]*\])?\{[^{}]*\bhyperref\b")
+    use_re = re.compile(r"\\usepackage(?:\[[^\]]*\])?\{")
+    hr_idx = [i for i, ln in enumerate(lines) if hr_re.search(ln)]
+    if not hr_idx:
+        return text, []
+    use_idx = [i for i, ln in enumerate(lines) if use_re.search(ln)]
+    if not use_idx or hr_idx[0] == use_idx[-1]:
+        return text, []
+    hr = hr_idx[0]
+    line = lines.pop(hr)
+    use_idx = [i for i, ln in enumerate(lines) if use_re.search(ln)]
+    if use_idx:
+        ins = use_idx[-1] + 1
+    else:
+        doc_idx = [i for i, ln in enumerate(lines) if "\\begin{document}" in ln]
+        ins = doc_idx[0] if doc_idx else len(lines)
+    lines.insert(ins, line)
+    return "".join(lines), [{"action": "hyperref_last",
+                             "detail": f"hyperref 从第 {hr + 1} 行移到第 {ins + 1} 行（最后加载）"}]
+
+
+def _fix_inputenc_xelatex(text: str, engine: str, project: dict):
+    r"""XeLaTeX/LuaLaTeX 下移除 \usepackage{inputenc}（unicode 引擎下多余且报错）。"""
+    unicode_markers = re.search(r"\\usepackage\{?(?:fontspec|unicode-math|xeCJK|ctex)\b", text) \
+        or _CJK_CHAR_RE.search(text)
+    if engine not in ("xelatex", "lualatex") and not unicode_markers:
+        return text, []
+    # 只删单独加载 inputenc 的行；与其它宏包合写在一行时保守保留（避免误删同行宏包）。
+    pat = re.compile(r"[ \t]*\\usepackage(?:\[[^\]]*\])?\{[ \t]*inputenc[ \t]*\}[ \t]*\r?\n?")
+    hits = pat.findall(text)
+    if not hits:
+        return text, []
+    return pat.sub("", text), [{"action": "remove_inputenc",
+                                "detail": f"unicode 引擎下移除 {len(hits)} 处 inputenc 加载"}]
+
+
+def _fix_display_math(text: str):
+    r"""$$...$$ → \[...\]：只改注释/verbatim 之外的成对 $$；奇数个不配对则整条不动。"""
+    if "$$" not in text:
+        return text, []
+    masked = _mask_noncontent(text)
+    toggles = list(re.finditer(r"(?<!\$)\$\$(?!\$)", masked))
+    if not toggles or len(toggles) % 2:
+        return text, []
+    out = list(text)
+    for i, m in enumerate(toggles):
+        out[m.start()] = "\\"
+        out[m.start() + 1] = "[" if i % 2 == 0 else "]"
+    return "".join(out), [{"action": "dollar_display",
+                           "detail": f"{len(toggles) // 2} 处 $$...$$ → \\[...\\]"}]
+
+
+def _fix_bf_group(text: str):
+    r"""{\bf x} → \textbf{x}（纯文本内容；含嵌套花括号/命令的不动，保守）。"""
+    pat = re.compile(r"\{\s*\\bf\s+([^{}\\]*)\}")
+    hits = pat.findall(text)
+    if not hits:
+        return text, []
+    new = pat.sub(lambda m: "\\textbf{" + m.group(1) + "}", text)
+    return new, [{"action": "bf_to_textbf", "detail": f"{len(hits)} 处 {{\\bf ...}} → \\textbf{{...}}"}]
+
+
+def _apply_safe_fixes(text: str, engine: str, project: dict):
+    """逐规则应用 fix --safe 规则库；每条规则应用后重跑静态 lint，新增问题即回退该条。
+
+    返回 (new_text, applied, reverted)。规则顺序无关紧要：lint 增量校验保证
+    「改坏即回退」，跨规则先后互相可见（后面的规则在已应用结果上验证）。
+    """
+    rules = [
+        ("label_after_caption", _fix_label_before_caption),
+        ("float_h_to_htbp", _fix_float_h),
+        ("dedup_usepackage", _fix_dup_usepackage),
+        ("hyperref_last", _fix_hyperref_last),
+        ("remove_inputenc_unicode_engine", lambda t: _fix_inputenc_xelatex(t, engine, project)),
+        ("dollar_display_to_bracket", _fix_display_math),
+        ("bf_to_textbf", _fix_bf_group),
+    ]
+    applied, reverted = [], []
+    for name, rule in rules:
+        try:
+            new_text, info = rule(text)
+        except Exception as exc:  # noqa: BLE001
+            reverted.append({"rule": name, "reason": f"{type(exc).__name__}: {exc}"})
+            continue
+        if not info:
+            continue
+        before, after = set(_lint_text(text)), set(_lint_text(new_text))
+        added = sorted(after - before)
+        if added:
+            reverted.append({"rule": name, "new_lint_issues": added,
+                             "resolved": sorted(before - after),
+                             "reason": "改坏即回退：应用后静态 lint 新增问题，未采用该条规则"})
+            continue
+        text = new_text
+        for item in info:
+            item.setdefault("rule", name)
+        applied.extend(info)
+    return text, applied, reverted
+
+
+def cmd_repair(wk_dir: Path, result: dict, safe: bool = False) -> dict:
+    """只修可判定的修复：缺宏包、引擎错配；--safe 追加逐规则验证的 fix 规则库。
+
+    它从不改公式、表格单元格、正文事实或引用键；产生的编辑全部进入
+    orig/src diff 与 fact guard。--safe 模式不要求构建失败（显式请求的
+    保守改写可独立运行）；默认模式仍只在构建失败后出手。
     """
     proj = C.read_json(wk_dir / "project.json", {})
     build = C.read_json(wk_dir / "build.json", {})
     main_tex = _resolve_main_tex(proj, wk_dir)
-    applied, skipped = [], []
-    if not main_tex or not main_tex.exists() or build.get("status") != "error":
-        return {"applied": applied, "skipped": skipped,
-                "reason": "no failed build / no main source"}
+    applied, skipped, reverted = [], [], []
+    if not main_tex or not main_tex.exists():
+        return {"applied": applied, "skipped": skipped, "reverted": reverted,
+                "reason": "no main source"}
     text = C.read_text(main_tex) or ""
     project = _parse_project(_src_dir(wk_dir))
-    loaded = {p for p, _ in project.get("loaded", [])}
-    package_names = set()
-    engine_mismatch = False
-    for e in build.get("root_causes", []):
-        cls = str(e.get("class", ""))
-        pkg = e.get("needs_package") or (e.get("explain") or {}).get("package")
-        if pkg:
-            name = re.split(r"[ (\[<]", str(pkg))[0].strip()
-            if name and name not in loaded:
-                package_names.add(name)
-        if cls in ("engine_mismatch", "font_missing") and re.search(r"pdflatex", str(build.get("engine") or "")):
-            engine_mismatch = True
-    if engine_mismatch and C.find_tool("xelatex") and not re.search(r"%\s*!TEX\s+program", text, re.I):
-        text = "% !TEX program = xelatex\n" + text
-        applied.append({"action": "set_engine", "value": "xelatex",
-                        "reason": "编译日志显示引擎/字体错配，且 xelatex 可用"})
-    for pkg in sorted(package_names):
-        # Avoid double-loading a package in the main file.
-        if re.search(r"\\usepackage(?:\[[^\]]*\])?\{(?:[^}]*\b" + re.escape(pkg) + r"\b[^}]*)\}", text):
-            skipped.append({"action": "add_package", "package": pkg, "reason": "already loaded"})
-            continue
-        marker = "\\begin{document}"
-        if marker not in text:
-            skipped.append({"action": "add_package", "package": pkg, "reason": "no begin{document}"})
-            continue
-        text = text.replace(marker, f"\\usepackage{{{pkg}}}\n" + marker, 1)
-        applied.append({"action": "add_package", "package": pkg,
-                        "reason": "undefined command/environment maps to this package"})
+    if build.get("status") == "error":
+        loaded = {p for p, _ in project.get("loaded", [])}
+        package_names = set()
+        engine_mismatch = False
+        for e in build.get("root_causes", []):
+            cls = str(e.get("class", ""))
+            pkg = e.get("needs_package") or (e.get("explain") or {}).get("package")
+            if pkg:
+                name = re.split(r"[ (\[<]", str(pkg))[0].strip()
+                if name and name not in loaded:
+                    package_names.add(name)
+            if cls in ("engine_mismatch", "font_missing") and re.search(r"pdflatex", str(build.get("engine") or "")):
+                engine_mismatch = True
+        if engine_mismatch and C.find_tool("xelatex") and not re.search(r"%\s*!TEX\s+program", text, re.I):
+            text = "% !TEX program = xelatex\n" + text
+            applied.append({"action": "set_engine", "value": "xelatex",
+                            "reason": "编译日志显示引擎/字体错配，且 xelatex 可用"})
+        for pkg in sorted(package_names):
+            # Avoid double-loading a package in the main file.
+            if re.search(r"\\usepackage(?:\[[^\]]*\])?\{(?:[^}]*\b" + re.escape(pkg) + r"\b[^}]*)\}", text):
+                skipped.append({"action": "add_package", "package": pkg, "reason": "already loaded"})
+                continue
+            marker = "\\begin{document}"
+            if marker not in text:
+                skipped.append({"action": "add_package", "package": pkg, "reason": "no begin{document}"})
+                continue
+            text = text.replace(marker, f"\\usepackage{{{pkg}}}\n" + marker, 1)
+            applied.append({"action": "add_package", "package": pkg,
+                            "reason": "undefined command/environment maps to this package"})
+    if safe:
+        engine = str(build.get("engine") or _detect_engine(text, proj.get("engine"))[0] or "")
+        text, safe_applied, reverted = _apply_safe_fixes(text, engine, project)
+        applied.extend(safe_applied)
     if applied:
         main_tex.write_text(text, encoding="utf-8")
-        C.write_json(wk_dir / "repair.json", {"applied": applied, "skipped": skipped})
+        C.write_json(wk_dir / "repair.json", {"applied": applied, "skipped": skipped,
+                                              "reverted": reverted})
     else:
         C.write_json(wk_dir / "repair.json", {"applied": [], "skipped": skipped,
+                                              "reverted": reverted,
                                               "reason": "no unambiguous repair"})
-    print(json.dumps({"applied": applied, "skipped": skipped}, ensure_ascii=False))
-    return {"applied": applied, "skipped": skipped}
+    print(json.dumps({"applied": applied, "skipped": skipped, "reverted": reverted}, ensure_ascii=False))
+    return {"applied": applied, "skipped": skipped, "reverted": reverted}
 
 
 def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
@@ -3382,7 +4150,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     for _ in range(2):
         if last.get("status") != "error":
             break
-        rep = cmd_repair(wk_dir, result)
+        rep = cmd_repair(wk_dir, result, safe=True)
         if not rep.get("applied"):
             break
         last = cmd_build(wk_dir, out_dir, result)
@@ -3390,7 +4158,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.7.4", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.8.1", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}
@@ -3407,8 +4175,8 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
 def cmd_doctor(wk_dir: Path, result: dict) -> None:
     """Report runtime capabilities without pretending a missing tool exists."""
     tools = {}
-    for name in ("xelatex", "pdflatex", "lualatex", "bibtex", "biber",
-                 "pdftotext", "pdfinfo", "kpsewhich"):
+    for name in ("latexmk", "xelatex", "pdflatex", "lualatex", "tectonic", "bibtex", "biber",
+                 "pdftotext", "pdfinfo", "kpsewhich", "fc-list"):
         tools[name] = C.find_tool(name)
     version = ""
     if tools.get("xelatex"):
@@ -3430,13 +4198,14 @@ def main(argv=None):
         print(__doc__)
         return 2
     cmd = args[0]
+    flags = args[1:]
     C.ensure_dirs()
     in_dir, wk_dir, out_dir = C.input_dir(), C.work_dir(), C.output_dir()
     result = C.load_result()
     t0 = time.time()
 
     if cmd == "selftest":
-        cmd_selftest(wk_dir, result)
+        cmd_selftest(wk_dir, result, bad_projects="--bad-projects" in flags)
         return 0
     if cmd == "ampersands":
         cmd_ampersands(wk_dir)
@@ -3479,7 +4248,7 @@ def main(argv=None):
         cmd_build(wk_dir, out_dir, result)
         return 0
     if cmd == "check":
-        cmd_check(wk_dir, result)
+        cmd_check(wk_dir, result, require="--require" in flags)
         return 0
     if cmd == "finalize":
         cmd_finalize(wk_dir, out_dir, result)
@@ -3488,7 +4257,7 @@ def main(argv=None):
         cmd_run(in_dir, wk_dir, out_dir, result)
         return 0
     if cmd == "repair":
-        cmd_repair(wk_dir, result)
+        cmd_repair(wk_dir, result, safe="--safe" in flags)
         return 0
     if cmd == "doctor":
         cmd_doctor(wk_dir, result)

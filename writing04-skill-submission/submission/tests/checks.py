@@ -80,6 +80,11 @@ def check_all(out_dir: Path) -> int:
         if any((m.get("field") or "") == field for m in result.get("missing_information", [])):
             fails.append(f"missing_information 不应再记录已回填真实值的字段 {field}")
 
+    # 1.5.0：论断支持五档计数（direct/partial/background/contradicts/unverified）
+    cv = (result.get("verification") or {}).get("claim_verification") or {}
+    if not isinstance(cv.get("support_counts"), dict) or "unverified" not in cv:
+        fails.append("verification.claim_verification 缺少五档支持计数（support_counts/unverified）")
+
     if fails:
         for f in fails:
             print(f"FAIL: {f}")

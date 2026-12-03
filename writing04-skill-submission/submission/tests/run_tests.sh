@@ -35,7 +35,12 @@ assert "dedup 合并 1 组" "$(grep -q '"merged_groups": 1' "$TMP/dedup.out" && 
 
 step "renumber（首次出现顺序重排）"
 "$PY" "$SCRIPTS/cite.py" renumber > "$TMP/renumber.out"
-assert "renumber 退出码 0" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+renumber_rc=$?
+assert "renumber 退出码 0" "$([ $renumber_rc -eq 0 ] && echo 1 || echo 0)"
+
+step "renumber 事务式审计快照（1.5.0）"
+audit_ok=$("$PY" -c "import json,sys; d=json.load(open('$TMP/work/citation_audit.json', encoding='utf-8')); print(1 if d.get('status')=='applied' and d.get('base_sha256') and d.get('after_sha256') and isinstance(d.get('before'), dict) and isinstance(d.get('after'), dict) else 0)" 2>/dev/null || echo 0)
+assert "citation_audit.json 状态 applied（base/after 哈希与 before/after 快照齐备）" "$audit_ok"
 
 step "place（段末整段引用重定位）"
 "$PY" "$SCRIPTS/cite.py" place > "$TMP/place.out"

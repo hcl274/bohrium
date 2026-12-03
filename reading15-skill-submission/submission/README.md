@@ -7,16 +7,21 @@
 
 基础 Agent 建图谱的六个失败模式，本 Skill 用结构 + 校验固定：
 
-1. 实体是模型常识补全 → 每个节点 `quote` 必须逐字在原文。
-2. 共现/综述转述/推测当直接证据 → `evidence_strength` 区分 direct/indirect。
-3. 关系方向反/忽略条件 → 受控关系词表 + `direction` + `conditions`。
-4. 同名误合并或重复建点 → `alignments[]`（same_as/conflict/distinct + basis）。
-5. 只交一堆节点边、没有真实查询 → 至少 3 个查询 + 结果 + 证据。
+1. 实体是模型常识补全 → 每个节点 `quote` 必须逐字在原文（v1.2.0 起由 `surface` 自动取证成整句 quote）。
+2. 共现/综述转述/推测当直接证据 → 三档强度 `direct/reported/hedged` + 防升格 cue 检查。
+3. 关系方向反/忽略条件 → 受控关系词表 + `direction` + `conditions` + 关系签名（主/宾类型白名单与必填 qualifiers）。
+4. 同名误合并或重复建点 → `alignments[]`（same_as/conflict/distinct + basis）+ 情境层隔离（study/dataset/value 跨篇 same_as 一律拒绝）。
+5. 只交一堆节点边、没有真实查询 → 至少 3 个查询 + 结果 + 证据；`query` 子命令 7 模板自动执行真实遍历。
 6. 跨篇来源混淆 → 每节点/边独立 `source_id` + `paragraph_id`（JATS 段落 ID，非 PDF 页码）。
 
 ## 方法
 
-实体/关系受控词表 + 规范化规则 + 冲突策略 + 证据规则 + 查询 playbook + 图谱 schema。单脚本多子命令（`corpus / extract / check / selftest / demo / finalize`）。`check` 对每条节点/边做**段落级**逐字校验：quote 必须在其自称的 `source_id + paragraph_id` 段落里出现，跨篇误归因判 `bad_quote_or_misattributed`；同一段落锚对应冲突文本时该位置无法核实任何引文；边必须声明 `direction` 与 `evidence_strength`；对齐/查询证据只填部分字段同样判失败；跨篇 `same_as` 合并必须有 `merge_rationale` + 可核实证据。
+实体/关系受控词表（含 concept/source_scoped 两层与关系签名）+ 规范化规则 + 冲突策略 + 证据规则 + 查询 playbook + 图谱 schema。单脚本多子命令（`corpus / extract / evince / check / query / selftest / demo / finalize`）。
+
+- **证据自动取证**：模型写 `surface`（原文表述锚点），`evince` 从锚段落取含 surface 的整句作 quote（边扩到两端名称），模型 quote 仅兜底——逐字造假被结构性地消除。
+- `check` 对每条节点/边做**段落级**逐字校验：quote 必须在其自称的 `source_id + paragraph_id` 段落里出现，跨篇误归因判 `bad_quote_or_misattributed`；同一段落锚对应冲突文本时该位置无法核实任何引文；边 quote 必须同时覆盖两端实体表述（缺一端判 fail）；跨篇 `same_as` 必须有 `merge_rationale` + 可核实证据，情境层实体跨篇 same_as 直接拒绝。
+- **确定性兜底**：模型没写 part_*.json 时，finalize 用段落扫描+词表+cue 正则产出 AUTO_EXTRACT 基线（status 上限 partial），任何异常退出码 0、保存 partial。
+- **增值产物**：`nodes.csv` / `edges.csv` / `graph.trig`（TriG）/ `coverage.md` / `query_results.json`，纯标准库生成。
 
 ## 依赖
 
@@ -39,6 +44,17 @@ python3 scripts/graph.py corpus \
 - 段落切分：空行/换页切段；孤立页码行与坐标轴刻度数字行丢弃；段落起始的页码/章节号伪影（如 "2 During …"）在后接正常句子时剥除；表格行（数值单元格密集）合并为独立段落并标 `kind="table"`，其余段落 `kind="prose"`；标题行独立成段、不并入下文。
 - 诚实性：PDF 无文本层（扫描件/图片，抽取正文 <200 字符）、pdftotext 缺失或失败时，不产出语料，写 `<out>/corpus-gaps.md` 声明缺口并以退出码 1 结束；TXT 输入直接读取，`--min-chars` 可调阈值。
 
+## 情境层隔离（source_scoped）
+
+实体分两层（`resources/vocab.json` 的 `layers`）：
+
+- **概念层**（researcher/material/method/task/metric/conclusion）：可跨篇判 `same_as`（必须 merge_rationale + 证据）；
+- **情境层**（study/dataset/value）：绑定单篇实验情境，**跨篇 `same_as` 一律拒绝**（记 `source_scoped_cross_paper_same_as`）。两篇论文各自报告的 "71%"、各自的数据集/实验设置不是同一对象，只能 distinct/conflict。
+
+## 三档证据强度
+
+- `direct` 论文自报事实；`reported` 转述他人结论（必填 conditions 注明来源）；`hedged` 推测表述（必填 conditions）。direct 的 quote 含转述/推测 cue 判 fail（防升格）。旧值 indirect/cited 自动迁移为 reported。
+
 ## 跨篇合并理由（merge_rationale）要求
 
 `kind=same_as` 且 `node_a/node_b` 属于**不同论文**时（即真正合并两个来源的实体），`check` 强制要求：
@@ -46,7 +62,7 @@ python3 scripts/graph.py corpus \
 - `merge_rationale`：非空字符串，显式记录「为什么两处实体是同一对象」；
 - `evidence`：`{quote, source_id, paragraph_id}` 完整记录，且 quote 必须通过段落级逐字校验。
 
-缺一记 `missing_merge_rationale` / `missing_merge_evidence`，进入 `missing_information` 并使 status 降级——同名即合并不可追溯的行为在机械校验层被拦下。`conflict/distinct` 判定不受此约束（不合并无需合并理由）。
+缺一记 `missing_merge_rationale` / `missing_merge_evidence`，进入 `missing_information` 并使 status 降级——同名即合并不可追溯的行为在机械校验层被拦下。情境层实体即使带齐两项也一律拒绝合并。`conflict/distinct` 判定不受此约束（不合并无需合并理由）。
 
 ## 输入 / 输出
 
@@ -56,17 +72,20 @@ python3 scripts/graph.py corpus \
   - `annotations.jsonl` 一行一条节点/边证据
   - `corpus.json` 统一段落库
   - `result.json` 16 字段结构化结果
+  - `nodes.csv` / `edges.csv` 证据表、`graph.trig` TriG 导出、`coverage.md` 覆盖摘要、`query_results.json` 自动查询结果
 
 ## 调用步骤
 
 ```bash
 python3 scripts/graph.py corpus    # 可选：把自己两份 PDF/TXT 构建成语料（见上）
 python3 scripts/graph.py extract   # 读材料建段落库（source_id 经 corpus-manifest 解析，不按文件顺序猜测）
-# 读 segments.json，分批写 work/part_1.json、part_2.json…（nodes/edges/alignments/queries）
-python3 scripts/graph.py check     # 校验字段/词表/段落级逐字/可解析/查询≥3/跨篇误归因/跨篇合并理由/证据覆盖
+# 读 segments.json，分批写 work/part_1.json、part_2.json…（nodes/edges/alignments/queries；quote 用 surface 自动取证）
+python3 scripts/graph.py evince    # surface → 整句 quote（check/finalize 自动先跑，幂等）
+python3 scripts/graph.py check     # 校验字段/词表/段落级逐字/可解析/查询≥3/跨篇误归因/合并理由/证据覆盖/情境层/关系签名/三档强度/边两端覆盖
 # 只改 issues[] 对应条目
-python3 scripts/graph.py finalize  # 无条件组装 graph.json + annotations + result.json
-python3 scripts/graph.py selftest  # 11 个负例夹具 + 正例全通过回归（跨篇误归因/段落锚冲突/部分证据/跨篇合并缺理由/证据只覆盖部分论断等）
+python3 scripts/graph.py query     # 自动查询：7 模板从图取参真实遍历（rows+evidence+limits）
+python3 scripts/graph.py finalize  # 无条件组装 graph.json + annotations + result.json + csv/trig/coverage.md（无 part 时 AUTO_EXTRACT 兜底）
+python3 scripts/graph.py selftest  # 17 个负例夹具 + 正例全通过回归（跨篇误归因/段落锚冲突/部分证据/跨篇合并缺理由/证据覆盖/情境层/关系签名/三档强度/边两端覆盖）
 python3 scripts/graph.py demo      # 用 resources/demo_corpus.json + demo_graph.json 端到端跑一遍（不碰 /app/output）
 ```
 
@@ -78,17 +97,28 @@ python3 scripts/graph.py demo      # 用 resources/demo_corpus.json + demo_graph
 - 查询无结果：如实写 `results: []` 并注明。
 - 查询证据覆盖是机械检查：evidence 条目声明 `covers` 时必须覆盖全部 results，未声明 `covers` 时无法机械判断「证据是否覆盖全部论断」，由人工在 finalize 前复核。
 - 查询有结果但未绑定任何 evidence 记 `query_results_without_evidence`（fail），防止答案无出处。
+- 模型无输出：AUTO_EXTRACT 确定性兜底（status 上限 partial），脚本异常恒退出码 0。
 
 ## 示例
 
 见 `examples/example_result.json`（示意输出，仅说明接口，非正式案例结果）。
+真实案例「无 skill 基线 vs 本包」的量化对照见 `docs/usage-gain.md`。
 
 ## 变更记录
 
-见 `CHANGELOG.md`。v1.1.2 摘要：
+见 `CHANGELOG.md`。v1.2.0 摘要：
+
+- 证据自动取证（evince）：模型给 surface，脚本取整句 quote，逐字造假结构性消除。
+- 情境层隔离：study/dataset/value 跨篇 same_as 一律拒绝。
+- 确定性兜底：无 part_*.json 时 AUTO_EXTRACT 基线，任何异常退出码 0。
+- 关系签名 + 必填 qualifiers（reports_value 必填 metric）；三档强度 direct/reported/hedged + 防升格。
+- 边 quote 两端覆盖升 fail；query 子命令 7 模板真实遍历；finalize 导出 nodes.csv/edges.csv/TriG/coverage.md。
+- docs/usage-gain.md 真实案例量化对照；selftest 扩到 17 负例 + 正例覆盖新规则。
+
+v1.1.2 摘要：
 
 - 修复语料构建器段落切分：不再把整篇归一成单行后按 2500 字符硬切（此前会把表格行混入 run-on 文本、把页码如 "2 During …" 混进段落开头）；改为按空行/换页切段，表格行独立成 `kind="table"` 段落，段落起始页码/章节号伪影剥除，标题独立成段。
-- 边 quote 警告放宽：`edge_quote_missing_endpoint_name` 仅在两端实体名称都未出现在 quote 时触发（单句只含一端不再告警），规则写入 conflict_strategy.md；selftest 增加该规则回归断言。
+- 边 quote 警告放宽（v1.2.0 又收紧为 fail）：`edge_quote_missing_endpoint_name` 仅在两端实体名称都未出现在 quote 时触发；selftest 增加该规则回归断言。
 
 v1.1.1 摘要：
 
@@ -103,6 +133,5 @@ v1.1.0 校验改进摘要：
 - finalize 总是对最终图谱重跑结构校验，不复用旧的 verification.json；`fill_contract` 按案例 output_contract 补齐产物并记录缺口，`case_id` 保留原始值（含数字 id）。
 - 新增 `demo` 子命令与合成夹具（`resources/demo_corpus.json`、`resources/demo_graph.json`），零外部输入端到端验证。
 - 新增 warning 检查：节点 quote 应含实体表述、边 quote 应同时含两端点表述；短段落（<20 字符但有 JATS 段落 id）不再被丢弃；来源元数据按实际文件归属记录。
-- selftest 从 5 个负例扩展为 8 个负例（含段落锚冲突、部分证据、缺 direction/evidence_strength）+ 正例全通过回归，并断言触发的是**预期**问题类型。
 
 合成材料用于本地回归；正式案例表现待平台核验。

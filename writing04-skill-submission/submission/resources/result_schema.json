@@ -233,23 +233,41 @@
         },
         "claim_verification": {
           "type": "object",
-          "description": "论断—文献匹配核验统计",
+          "description": "论断—文献匹配核验统计（1.5.0：论断支持五档 + DOI 三态）",
           "properties": {
             "checked": {
               "type": "integer"
             },
             "mismatch_count": {
-              "type": "integer"
+              "type": "integer",
+              "description": "contradicts 数量（论断方向与条目内容冲突；判 claim_entry_mismatch 并退出码 1）"
+            },
+            "unverified": {
+              "type": "integer",
+              "description": "unverified 数量（离线证据不足，待人工复核，不判失败）"
             },
             "skipped": {
               "type": "integer",
               "description": "元数据-only 条目跳过不判的数量（1.4.2）"
             },
+            "support_counts": {
+              "type": "object",
+              "description": "五档计数 {direct, partial, background, contradicts, unverified, skipped}"
+            },
             "doi_checked": {
               "type": "integer"
             },
             "doi_mismatch": {
-              "type": "integer"
+              "type": "integer",
+              "description": "DOI 三态：解析成功但题名不符的数量"
+            },
+            "doi_uncertainty": {
+              "type": "integer",
+              "description": "DOI 三态：解析失败（404/网络错误/格式非法）的数量"
+            },
+            "doi_unchecked": {
+              "type": "integer",
+              "description": "离线模式未解析的合法 DOI 数量"
             },
             "network_fail": {
               "type": "integer"
@@ -327,7 +345,7 @@
     },
     "citation_analysis": {
       "type": "object",
-      "description": "output_contract 回填（1.4.2）：引用分析计数对象（citation_markers/cited_unique_entries/uncited_entries/duplicates_merged/relocated/placement_needs_review/check_fail/check_warn/claim_entry_mismatch/claim_entry_skipped/ledger_csv）"
+      "description": "output_contract 回填（1.4.2）：引用分析计数对象（citation_markers/cited_unique_entries/uncited_entries/duplicates_merged/relocated/placement_needs_review/check_fail/check_warn/claim_entry_mismatch(contradicts)/claim_entry_unverified/claim_entry_skipped/support_counts/doi_tri_state/ledger_csv）"
     }
   }
 }

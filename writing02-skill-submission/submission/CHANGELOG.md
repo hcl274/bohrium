@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4.1 — 2026-12-03
+
+- 修复（保护 span 子串掩盖漏报，SRGAN/CycleGAN 真实论文文本自测发现）：protected_changed 的朴素子串查找会让裸数字 span 被更长数字掩盖——真实用例「`4× upscaling` → `8× upscaling`」与同段引用 `[49, 33, 5]` 并存时，`4` 在 `49` 里被误认为“仍存在”而放行。现按数字边界匹配（span 两侧不得是数字字符），`4` 不再被 `49` 掩盖；图表指向 span 尾部加字母/数字前瞻（`Figure 1` 不被 `Figure 10` 掩盖）；repair 定位与新增数字定位同步使用该匹配，避免回退到错误句子。
+- 修复（限定升降格被同级第二词掩盖漏报）：`will … and will not` 中第一处 `will→may` 时最强层级仍为 L1 而不报。阶梯检查新增次数级漂移补漏：同层术语次数减少且更弱/更强层术语新增（单向）判 `hedge_strengthened`/`hedge_weakened`；只删强限定词不加弱词、同级替换（`may→might`、`show→observe`）不报（2 例新对照断言锁定）。
+- 修复（repair 后 result.changes 陈旧）：`repair` 对 `result["changes"]` 用 `setdefault`，result.json 残留上一轮值时会与 `work/changes.json` 不一致；改为直接覆盖。
+- selftest 扩展：负路径 35 → 37 例（新增 `number_masked_by_citation`、`hedge_masked_by_second_will`），对照 6 → 8 例（新增 `control_strong_removed_alone`、`control_ladder_same_level_show_observe`），`all_passed=true`。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.4.1。
+
+## 1.4.0 — 2026-12-03
+
+- 新增（rejected_changes 显式输出）：`repair` 回退的编辑不再静默丢弃——每条被回退的修改写入 `verification.rejected_changes`（含 `reject_reasons`）与 `work/rejected_changes.json`，`coverage.rejected_changes` 计数；`verify`/`finalize` 对已有 rejected_changes merge 保留。
+- 新增（number_fabricated 检查）：改文中出现的数字/单位 span 必须逐字存在于原文同段，凭空出现的新数字判 `number_fabricated`（fail，可被 repair 回退）；数字在段内换位不误报。
+- 明确（单位大小写不折叠）：单位 span 逐字检查保证 `mM`≠`mm`，selftest 新增 `10 mM→10 mm` 与 `10 mm→10 mM` 双向负路径锁定该行为。
+- 新增（相似度阈值）：difflib.SequenceMatcher 整句相似度 <0.30 判 `rewrite_not_edit`（fail）；`type=grammar` 且相似度 <0.75 判 `type_mismatch`（fail）；修改位置映射到单句时用整句对照，否则退化为原文/改文字段对比，<10 字符片段跳过（防单介词/标点替换误报）。
+- 新增（限定词五级阶梯）：`resources/hedging_lexicon.json` 增加 `hedge_ladder`（L1 最确定→L5 最弱，中英双语），同一句子最强层级任何方向漂移判 `hedge_strengthened`/`hedge_weakened`（含层级详情）；同级替换（may→might）不报，`weak_hedging`/`strong_definite` 旧词表保留兼容。
+- 新增（双向因果升降格）：`causal_pairs`（associated with/linked to/correlated with ↔ cause/causes/leads to/results in）一侧被删且另一侧新出现判 `causal_strengthened`/`causal_weakened`（fail，可回退）。
+- 新增（否定辖域精确对）：`negation_scope_pairs` 双向检查 `not all`≠`none`、`not always`≠`never`、`did not show`≠`showed no`、`cannot be excluded`≠`is excluded` 等，判 `negation_scope_changed`（fail，可回退）；短语整词匹配（`is excluded` 不会命中 `cannot be excluded` 内部）。
+- 新增（同义替换黑名单）：`resources/synonym_blacklist.json`（validate≠verify、estimate≠calculate、significant≠important、accuracy≠precision、reliability≠validity、sensitivity≠specificity，双向），判 `synonym_blacklist`（fail，可回退）。
+- 新增（no-change 覆盖度行）：finalize 在 changes.csv 附录与 before_after.md 附录输出未改句/未改段（`type=no_change`，不进 result.changes），`coverage.unchanged_sentences/unchanged_segments` 计数；`edit_types` 增加 no_change 词条并校验 no_change 行原文==改文。
+- selftest 扩展：负路径 21 → 35 例（新增单位大小写、阶梯升降、因果升降格、否定辖域、同义替换、凭空新增数字），新增 6 例对照断言（0 误报：同级限定替换、否定改写保留否定、数字换位、普通同义替换等）、2 例相似度阈值端到端断言（rewrite_not_edit/type_mismatch 必报 + 正常语法修改不误报）、1 例 no-change 行断言；repair 端到端断言新增 rejected_changes 必须显式记录；`all_passed=true` 才视为无回归。
+- 新增 `docs/usage-gain.md`：真实材料（skill-tests3/writing02 的 LoRA 草稿）A/B 对照——无护栏通用改写 13 处违规/5 项检查失败/数字保真 15/17 vs 本包 0 违规/0 失败/17/17（基线材料与逐处记录在 `docs/usage-gain/baseline/`，基线稿来源与口径如实披露）。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.4.0；`resources/result_schema.json` 增加 rejected_changes/reverted_*/unchanged_* 可选字段说明。
+
 ## 1.3.3 — 2026-12-01
 
 - 修复（存储单位盲点，LoRA 材料复现）：`_UNIT_RE` 单位表新增字节族 `B/KB/MB/GB/TB/PB/EB`、`KiB/MiB/GiB/TiB/PiB/EiB`、bit 族（`bit/Kbit/Mbit/Gbit/Tbit`）与 bps 族（`Kbps/Mbps/Gbps/Tbps`），`175B`/`350GB`/`35MB`/`1.2TB` 现整体注册为 `number_unit`，`1.2TB` 不再拆出裸 "1"；单位前必须紧跟数字（正则结构性要求，裸 "B" 不受影响），多字母单位被单字母前缀部分匹配时会被尾部 `(?![A-Za-z\d])` 拒绝并继续匹配更长备选（`350GB` 不会停在 "G"），与既有 `M`/`K`/`A` 等单字母单位不冲突。

@@ -1,19 +1,19 @@
 # citation-management
 
-从稿件与文献库出发，完成引用提取（数值 `[N]`、LaTeX `\cite{key}`、著者—出版年、脚注）、确定性去重、按首次出现顺序的编号同步、论断级引用重定位、论断—文献匹配核验与格式转换（GB/T 7714 / 著者-出版年制 / APA），交付可继续编辑的稿件与同步文献表（BibTeX/RIS/CSV 三种导出）。
+从稿件与文献库出发，完成引用提取（数值 `[N]`、LaTeX `\cite{key}`、著者—出版年、脚注，并排除方程号等非引用数字）、确定性去重、事务式编号同步、论断级引用重定位、论断支持五档核验、DOI 三态核验、计划式编辑锚点与格式转换（GB/T 7714 / 著者-出版年制 / APA），交付可继续编辑的稿件与同步文献表（BibTeX/RIS/CSV 三种导出）。
 
-版本 1.4.3。
+版本 1.5.1。
 
 ## 解决什么问题
 
 基础 Agent 做引用管理的失败模式，本 Skill 用脚本固定：
 
 1. 引用统一插到段末 → `cite.py place` 脚本级重定位：识别「段末整段引用」与「无引用论断句」，按同句优先/关键词最近邻/位置兜底把 `[N]` 落到具体论断句，产出 `citation_placement` 映射（quote + 原文位置 + basis），不确定标 `needs_review` 不硬搬。
-2. 只改正文编号、文末列表不同步 → 数值制按首次出现顺序重排正文 `[N]` 与文末列表；LaTeX 按 `\cite{key}` 顺序同步列表；去重合并后正文编号与合并后条目位置同步（1.4.0 修复：合并前序号 ≠ 合并后位置）。
+2. 只改正文编号、文末列表不同步 → 数值制按首次出现顺序重排正文 `[N]` 与文末列表；LaTeX 按 `\cite{key}` 顺序同步列表；去重合并后正文编号与合并后条目位置同步（1.4.0 修复：合并前序号 ≠ 合并后位置）。**renumber 为事务式更新（1.5.0）**：base_sha256 + 预期文本核验 + 碰撞检测 + 一次性应用 + before/after 审计快照（`work/citation_audit.json`），失败退出码 1 且不写主稿——不会把稿子改坏。**已重排列表上的再次 renumber（如 insert 之后）按当前文末列表位置恒等路由（1.5.1 修复）**：不再用合并前原始索引路由，避免新插入的编号被映射到错误条目并静默调换文末列表。
 3. 去重误合并 → DOI/题名归一无合并为强判据自动合并并给 basis+evidence；作者+年份+题名前缀（中文题名按前 8 字符）仅候选，不误合并；**已被强判据合并的条目对不再重复列为候选/写入 `pending_human`（1.4.3）**，`dedup_report.md` 每组写明合并判据。
 4. 字段缺失靠“常见值”补齐/编造 DOI → 缺字段标 `unknown`，DOI 格式校验；`verify` 可选 CrossRef 核验（显式开启、8 秒超时、失败如实降级，不编造核验结果）。
-5. 只做格式转换、无来源核验 → 每条引用可回文献库条目，并有论断句 quote 供复核；`verify` 分级离线判据（1.4.2）：内容词重叠为主，零重叠时作者姓氏+年份辅判据、题名-only 短条目放宽到整段上下文，仅年份+出处等元数据的条目跳过不判，仍零重叠才标 `claim_entry_mismatch` 待复核。
-6. 脚本链路过长 → 单脚本多子命令（`prepare / dedup / renumber / place / check / verify / selftest / finalize`），check/verify/selftest 存在问题时退出码 1，便于 Harness 依据 `[exit code]` 探测。
+5. 只做格式转换、无来源核验 → 每条引用可回文献库条目，并有论断句 quote 供复核；`verify` 论断支持五档（1.5.0）：`direct/partial/background/contradicts/unverified` + `evidence_depth`，按「主体—条件—方法—方向/数值—适用范围」拆句核对；`contradicts` 判 `claim_entry_mismatch` 硬失败、`unverified` 只进 `pending_human` 待人工复核，元数据-only 条目跳过不判。DOI 三态核验：解析成功但题名不符=mismatch、解析失败=uncertainty，保留原始 DOI 字符串并记录字段级修正。
+6. 脚本链路过长 → 单脚本多子命令（`prepare / dedup / renumber / place / anchor / insert / check / verify / selftest / finalize`），check/verify/selftest 与 renumber 事务失败时退出码 1，便于 Harness 依据 `[exit code]` 探测。
 7. 文献库有条目但正文从未引用 → **不删除、不计硬失败**：条目保留并移至文末列表末尾（在被引条目之后），在 `verification.uncited_entries`/`uncited_entry_keys`、`coverage.uncited`、check warnings、`ledger.csv` 与 `pending_human` 中如实报告，由人工决定补引或删除（见下文专节）。
 
 ## 边界（重要）
@@ -30,7 +30,7 @@
 
 ## 方法
 
-BibTeX/RIS/JSON（含嵌套 `fields` 形态）解析 + 数值 `[N]`/LaTeX `\cite{key}`/著者—出版年（5 种互补形态，跳过图表指引）/`\footnote` 提取 + 按首次出现重排（连续编号压缩为区间 `[1-3]`）+ 论断级引用重定位 + DOI/题名归一去重 + 作者年份题名前缀候选检测 + DOI 格式校验 + 论断—条目分级匹配核验（内容词重叠/作者姓氏+年份/元数据-only 跳过）+ GB/T 7714（含著者-出版年制）/APA 格式转换 + BibTeX/RIS 回导出。单脚本多子命令。
+BibTeX/RIS/JSON（含嵌套 `fields` 形态）解析 + 数值 `[N]`/LaTeX `\cite{key}`/著者—出版年（5 种互补形态，跳过图表指引）/`\footnote` 提取 + 非引用数字排除（`non_citation_offsets`，如方程号 `[7]`）+ 按首次出现事务式重排（连续编号压缩为区间 `[1-3]`，base_sha256 + 预期文本核验 + before/after 审计）+ 论断级引用重定位 + DOI/题名归一去重 + 作者年份题名前缀候选检测 + DOI 格式校验 + 论断支持五档核验（direct/partial/background/contradicts/unverified + evidence_depth，缩写对齐/数值对齐/否定词冲突检测）+ CrossRef DOI 三态核验（verified/mismatch/uncertainty）+ 计划式编辑锚点（quote 定位防漂移 + 零宽插入）+ GB/T 7714（含著者-出版年制）/APA 格式转换 + BibTeX/RIS 回导出。单脚本多子命令。
 
 ## 依赖
 
@@ -51,14 +51,16 @@ BibTeX/RIS/JSON（含嵌套 `fields` 形态）解析 + 数值 `[N]`/LaTeX `\cite
 ## 调用步骤
 
 ```bash
-python3 scripts/cite.py prepare     # 解析稿件引用（数值/LaTeX/著者—出版年/脚注）+ 文献库
+python3 scripts/cite.py prepare     # 解析稿件引用（数值/LaTeX/著者—出版年/脚注）+ 文献库 + 非引用数字排除
 python3 scripts/cite.py dedup       # DOI/题名确定性合并 + 候选标记
-python3 scripts/cite.py renumber    # 按首次出现顺序重排编号与文末列表
+python3 scripts/cite.py renumber    # 事务式按首次出现顺序重排（失败退出码 1 不写主稿；审计 work/citation_audit.json）
 python3 scripts/cite.py place       # 论断级重定位（段末整段引用→具体论断句），再按首次出现重排
+python3 scripts/cite.py anchor      # 可选：生成引用锚点（work/anchor_map.json）；anchor --reapply 防漂移重定位
+python3 scripts/cite.py insert A000 3  # 可选：锚点处零宽插入新引用 [3]（漂移则退出码 1 不改稿）
 python3 scripts/cite.py check       # 编号一致 / 无重复 / DOI 格式 / 缺字段标 unknown / 著者—出版年一致性 / 未引用条目 warning（fail>0 退出码 1）
-python3 scripts/cite.py verify      # 论断—条目分级匹配核验 + 可选 CrossRef DOI 核验（mismatch>0 退出码 1）
+python3 scripts/cite.py verify      # 论断支持五档 + 可选 CrossRef DOI 三态核验（contradicts>0 或网络失败退出码 1）
 python3 scripts/cite.py finalize    # 组装 manuscript.md + bibliography.csv/.bib/.ris + ledger.csv + dedup_report.md + citation_placement.json + result.json
-python3 scripts/cite.py selftest    # 负例自测（18 例，漏检退出码 1）
+python3 scripts/cite.py selftest    # 负例自测（26 例，漏检退出码 1）
 ```
 
 端到端自测（临时目录 + 环境变量覆盖 `/input`、`/app/work`、`/app/output`）：
@@ -74,8 +76,13 @@ bash tests/run_tests.sh             # fixtures + 全流程 + 产物断言，全�
 - 作者+年份+题名前缀相同的条目不自动合并，写入 `pending_human` 待人工确认；已被强判据（DOI/题名归一相同）合并的对不再重复列为候选（1.4.3）。
 - 重定位无目标/多句一引/引用多于论断句：标 `needs_review` 保持原位。
 - 未引用条目：保留并移至文末列表末尾，warning + `pending_human` 报告，不计硬失败（见上文专节）。
-- 论断—条目离线匹配为分级判据（内容词重叠/作者姓氏+年份/元数据-only 跳过），只能检出疑似不匹配，不能证明匹配；mismatch 记 `pending_human` 并退出码 1。
-- check/verify/selftest 发现问题时退出码 1；prepare/dedup/renumber/place/finalize 始终退出 0 并保证 result.json 可写。
+- renumber 事务失败（预期文本不符/编号碰撞/并发改写）：退出码 1 且不写主稿，`work/citation_audit.json` 记 aborted，修复后重跑。
+- 论断支持五档离线判定只能检出疑似问题、不能证明匹配：`contradicts` 判 `claim_entry_mismatch` 并退出码 1；`unverified` 只进 `pending_human` 待人工复核，不判失败。
+- check/verify/selftest 发现问题时退出码 1；renumber/anchor/insert 事务失败退出码 1；prepare/dedup/place/finalize 始终退出 0 并保证 result.json 可写。
+
+## 收益对照（真实案例）
+
+`docs/usage-gain.md`：同一真实案例（skill-tests3/writing04，BERT 稿件 21 个引用标记）上，「无校验基线（顺序全局替换）」误改 5–8 个标记、漏检 8 处缺陷；本包 0 误改、8 处全部检出。复现：`python3 docs/baseline_sim.py <input_dir>`。
 
 ## 示例
 

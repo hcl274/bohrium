@@ -344,15 +344,19 @@ def find_case_id(case: dict) -> str:
 
 
 def normalize_quote(text: str) -> str:
-    """NFKC-normalise, collapse whitespace, restore hyphenated line breaks,
-    and unify common quote/dash variants for verifiable substring matching."""
+    """NFKC-normalise, collapse whitespace and unify common quote/dash
+    variants for verifiable substring matching.
+
+    Hyphens are preserved: stripping ``-\\s+`` would corrupt genuine
+    dash-terminated fragments (e.g. ``Arithmetic 2D-`` at a line end), turning
+    verbatim quotes into non-substrings.  Soft-hyphen word breaks (``impor-``
+    / ``tant``) are handled at the verification site with a joined variant.
+    """
     import unicodedata
     t = unicodedata.normalize("NFKC", text or "")
     t = t.replace("\u2018", "'").replace("\u2019", "'")
     t = t.replace("\u201c", '"').replace("\u201d", '"')
     t = t.replace("\u2013", "-").replace("\u2014", "-")
-    # A hyphen followed by a line/word break often means a hyphenated word.
-    t = re.sub(r"-\s+", "", t)
     t = re.sub(r"\s+", " ", t)
     return t.strip()
 

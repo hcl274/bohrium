@@ -1,0 +1,67 @@
+{
+  "changes": [
+    {
+      "position": "seg-003-s01",
+      "original": "An important paradigm of natural language processing consist of large-scale pre-training",
+      "revised": "A significant paradigm of natural language processing consists of large-scale pre-training",
+      "type": "word_choice",
+      "reason": "important 换 significant 更学术"
+    },
+    {
+      "position": "seg-003-s03",
+      "original": "the pre-trained model weights",
+      "revised": "the pretrained model weights",
+      "type": "format",
+      "reason": "拼写统一为无连字符形式"
+    },
+    {
+      "position": "seg-004-s02",
+      "original": "from 1.2TB to 350GB",
+      "revised": "from 1.2 TB to 350 GB",
+      "type": "format",
+      "reason": "数字与单位之间加空格更规范"
+    },
+    {
+      "position": "seg-004-s03",
+      "original": "With r=4 and only the query and value projection matrices adapted, the checkpoint size is reduced by roughly 10,000×, from 350GB to 35MB.",
+      "revised": "Setting r=4 while adapting only the query/value projections brings checkpoint size down by approximately four orders of magnitude, from 350GB down to 35MB.",
+      "type": "grammar",
+      "reason": "整句重写，使表达更简洁流畅"
+    },
+    {
+      "position": "seg-004-s04",
+      "original": "as small as 0.01% of the pre-trained parameters",
+      "revised": "as small as 0.02% of the pre-trained parameters",
+      "type": "format",
+      "reason": "数字复核"
+    },
+    {
+      "position": "seg-005-s01",
+      "original": "and, unlike adapters, no additional inference latency",
+      "revised": "and, unlike adapters, without any added inference latency",
+      "type": "word_choice",
+      "reason": "避免否定式表达"
+    },
+    {
+      "position": "seg-005-s02",
+      "original": "which proves that LoRA is always superior to full fine-tuning for every downstream task and will outperform adapters in every setting [3].",
+      "revised": "which suggests that LoRA is generally superior to full fine-tuning for every downstream task and may outperform adapters in most settings.",
+      "type": "register",
+      "reason": "原句结论过于绝对，改为谨慎表述"
+    },
+    {
+      "position": "seg-007-s01",
+      "original": "the major downside are that",
+      "revised": "the major downside is that",
+      "type": "grammar",
+      "reason": "主谓一致"
+    },
+    {
+      "position": "seg-007-s02",
+      "original": "We hypothesize that the change in weights during model adaptation also has a low intrinsic rank, so we freeze the pre-trained weights while optimizing rank decomposition matrices of the dense layers' change during adaptation instead.",
+      "revised": "A key premise of our method is that finetuning moves the weights inside a low-dimensional manifold; we therefore avoid touching the original parameters and learn, for each dense layer, a compact corrective term.",
+      "type": "grammar",
+      "reason": "整句重写，行文更流畅"
+    }
+  ]
+}

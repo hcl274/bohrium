@@ -49,17 +49,44 @@
 - 要求双语时先写一版，再逐句忠实翻译另一版（不概括、不删减），两稿并交，翻译对照未人工复核时写入 `uncertainty`。
 - 引用格式冲突（要求 APA/Harvard 却出现 `[N]`）由 check 记 `citation_format_mismatch`，按目标格式重新渲染。
 
-## 禁用词表（空转铺垫 / 宣传化 / 无证据绝对化）
+## 禁用表述四组（双语容差正则，check 真实执行）
 
-- "近年来受到广泛关注"、"随着人工智能的发展"、"众所周知"、"越来越多的研究"、"近年来取得了长足进步"（空转铺垫）
-- "革命性"、"颠覆性"、"重大突破"、"state-of-the-art 的绝对领先"（宣传化，除非素材明确写出）
-- "完全解决"、"彻底克服"（绝对化）
+**1. 空转铺垫（VAGUE，7 条）→ `banned_phrase_in`**
+"近年来…受到广泛关注"、"随着人工智能/深度学习/大模型的发展"、"众所周知"、"越来越多的研究"、"近年来…取得长足进步"、"革命性/颠覆性/里程碑式突破"、"in recent years…has attracted (widespread) attention / with the (rapid) development of deep learning / it is well known that"。写法：具体问题 + 技术约束 + 来源，不要空转。
+
+**2. 研究空白夸大（GAP_OVERCLAIM，6 条，空白段专用）→ `gap_overclaims_literature`**
+"尚无…研究/工作/文献"、"从未/无人…研究/探索"、"首次/率先…提出/研究"、"no (prior/previous/existing) study/work has (ever) addressed…"、"the first study/work to…/to the best of our knowledge… no"、"little is known / no prior work on…"。豁免：句子限定在「所引/所审阅文献范围内」或「上述/这些工作」时不算夸大。写法：把空白限定为所引文献集合内的未覆盖场景，两票制支撑。
+
+**3. 贡献夸大（CONTRIBUTION_OVERCLAIM，7 条，贡献段 + 本文自称句）→ `contribution_overclaim_in`**
+"彻底解决/克服/攻克"、"完全解决/消除/取代"、"完美实现"、"远超/远远优于/彻底超越（所有/任何）现有…"、"outperforms/surpasses all/every/any existing baselines"、"completely/fully solves/eliminates"、"achieves perfect/100% accuracy"。注意：有出处的"当时最佳/state-of-the-art"相对表述不算夸大；绝对化领先表述必删。
+
+**4. 占位符（PLACEHOLDER）→ `placeholder_in`**
+TODO / TBD / FIXME / 待补引 / 待补文献 / 此处补引 / `[待引]` / `[?]`。交付前必须写实。
+
+## 贡献动词强度校准表（8 级，check 真实执行）
+
+贡献句动词的强度不得超过其论断映射（claim 文本/原文引句）支持的强度 ≥2 级，否则 `contribution_verb_strength_mismatch`（proposes≠improves：证据只支持"改进"就别写"解决/首创"）：
+
+| 级 | 强度 | 动词（中/英） | 适用 |
+|---|---|---|---|
+| 1 | 提及 | 概述/描述/提及/总结；describe/mention/summarize | 只做梳理 |
+| 2 | 采用 | 采用/扩展/沿用；adopt/extend/follow | 沿用他人做法 |
+| 3 | 改进 | 改进/提升/增强/优化；improve/enhance/boost | 增量改进 |
+| 4 | 达到 | 达到/取得/获得/实现/报告；achieve/obtain/reach/report | 结果数字 |
+| 5 | 提出 | 提出/引入/设计/构建；propose/introduce/design | 新方法 |
+| 6 | 论证 | 证明/表明/论证/显示/验证；demonstrate/show/prove | 结论证据 |
+| 7 | 解决 | 解决/消除/攻克/克服；solve/resolve/eliminate | 闭合问题 |
+| 8 | 首创 | 首次/首创/开创/原创；first/novel/unprecedented | 绝对新颖 |
+
+## 来源 access 分级与 support 纪律
+
+`sources.json` 每个来源由 `prep` 自动标 `access`：full_text / relevant_excerpt / abstract_only / metadata_only / second_hand / unreadable。claim_map 标 `support=direct` 时全部被引来源必须 ≥ abstract_only；metadata_only、second_hand（他人论文的二手摘录）、unreadable 只能标 indirect / summary。evidence/*.txt 若标注"该文献自身全文不在输入中/并非来源论文自身文本"，说明是二手摘录，勿写 direct。
 
 ## 六条铁律
 
 1. **只用素材**：文献、作者、年份、数字、结论只来自给定材料；不编造。
 2. **编号一致**：正文引用 `[N]` 与 sources_used 编号一一对应、连续。
 3. **无引用不断言**：关于他人工作的论断必须有 `[N]`；本文观点标 `【作者判断】`。
-4. **空白要推出**：空白由已引文献的缺口/冲突/未覆盖场景推出，不凭空说"尚未研究"。
-5. **贡献可对照**：每条贡献对应正文方法/图表/实验结果锚点。
+4. **空白要推出**：空白由 ≥2 篇已引文献的缺口/冲突/未覆盖场景推出（每篇有非空 limitation，措辞与 limitation 共享 ≥2 个实词），不凭空说"尚未研究"。
+5. **贡献可对照**：每条贡献对应正文方法/图表/实验结果锚点，动词强度与论断映射匹配。
 6. **不确定就标注**：元数据缺失标 `unknown`，无法判断标 `pending_human`。

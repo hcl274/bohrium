@@ -10,7 +10,10 @@
              写 citations.json + bibliography.json + 早期 partial result
   dedup     按 DOI 相同 / 题名归一相同 确定性合并重复条目（作者+年份+题名前缀仅作候选，
              不自动合并），写 dedup.json + 合并后的 bibliography.json
-  renumber  按正文首次出现顺序重排编号，同步改写正文 [N] 与文末列表，写
+  renumber  事务式按正文首次出现顺序重排编号：重编号前对稿件算 base_sha256，
+             逐条 old→new 映射经预期文本核验后一次性应用（禁连续全局替换防碰撞），
+             再核验改写结果；失败非零退出且不写主稿。每次运行生成 before/after 审计快照
+             work/citation_audit.json（+ 历史 citation_audit.jsonl），写
              manuscript.json + bibliography.json + ledger.json
   place     论断级引用重定位（脚本级）：识别「段末整段引用」与「无引用论断句」，
              按确定性规则（同句优先 / 关键词最近邻 / 位置兜底）把 [N] 落到具体论断句，
@@ -18,21 +21,30 @@
              + citation_placement.json + ledger.json（重定位在 renumber 之后执行）
   check     校验：每个 [N] 有对应条目、编号连续、无未合并重复、DOI 格式、元数据缺失标
              unknown、著者—出版年引用与条目一致；存在 fail 时退出码 1（便于 Harness 探测）
-  verify    来源核验（对得上）：分级离线论断-条目匹配（内容词重叠为主，作者姓氏+年份为辅，
-             仅年份+出处等元数据的条目跳过不判；零重叠标 claim_entry_mismatch 待复核）
-             + 可选 CrossRef DOI 核验（WEEKLY_ALLOW_NETWORK=1 时启用，8 秒超时，
-             失败自动降级离线并如实记录）；存在 mismatch 或网络核验失败时退出码 1
+  verify    来源核验（对得上）：论断支持五档 direct/partial/background/contradicts/unverified
+             + evidence_depth（metadata/abstract/fulltext，离线仅前两者），按
+             「主体—条件—方法—方向/数值—适用范围」拆句核对；存在 contradicts 或网络核验失败
+             时退出码 1；unverified 进 pending_human 不退出非零。
+             可选 CrossRef DOI 三态核验（WEEKLY_ALLOW_NETWORK=1 时启用，8 秒超时）：
+             解析成功且题名一致=verified、解析成功但题名不符=mismatch、解析失败=uncertainty，
+             保留原始 DOI 字符串并记录字段级修正；失败自动降级离线并如实记录。
+  anchor    计划式编辑锚点（可选）：为每个引用生成 quote+offset 锚点（work/anchor_map.json），
+             --reapply 时在新稿中按 quote 重定位锚点并报告漂移（drift）清单
+  insert    计划式编辑插入（可选）：python3 cite.py insert <anchor_id> <number>
+             在锚点定位处零宽插入 [N]，锚点无法定位则退出码 1 且不改稿
   selftest  负例：编号缺条目/编号断裂/重复条目/重排顺序/去重合并/已合并对不再列为候选/DOI 格式/论断级重定位/
-             著者-出版年提取/脚注提取/区间压缩/嵌套字段 JSON 解析
+             著者-出版年提取/脚注提取/区间压缩/嵌套字段 JSON 解析/事务式重编号与碰撞检测/非引用数字排除/
+             五档论断支持/DOI 三态/锚点防漂移
   finalize  无条件组装 manuscript.md + bibliography.csv + bibliography.bib + ledger.csv
              + dedup_report.md + citation_placement.json + result.json（含 output_contract 回填）
 
-用法：python3 cite.py prepare|dedup|renumber|place|check|verify|selftest|finalize
+用法：python3 cite.py prepare|dedup|renumber|place|anchor|insert|check|verify|selftest|finalize
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import re
 import sys
@@ -40,6 +52,8 @@ import time
 from pathlib import Path
 
 import _common as C
+
+_VERSION = "1.5.1"
 
 # ---------------------------------------------------------------------------
 # Bibliography parsing
@@ -167,6 +181,23 @@ def _looks_like_entry(obj: dict) -> bool:
                 or nested.get("author") or nested.get("au"))
 
 
+def _normalize_entry_doi(raw) -> tuple:
+    """DOI 三态语义的入口（1.5.0）：保留原始 DOI 字符串并记录字段级修正。
+
+    Returns (doi, doi_raw, corrections)。只做确定性归一（去掉 https://doi.org/ 前缀），
+    绝不编造 DOI；修正动作逐字段记录以便审计。
+    """
+    doi_raw = str(raw or "").strip()
+    doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi_raw, flags=re.IGNORECASE)
+    doi = re.sub(r"^doi:\s*", "", doi, flags=re.IGNORECASE)
+    doi = doi.strip()
+    corrections = []
+    if doi != doi_raw:
+        corrections.append({"field": "doi", "from": doi_raw, "to": doi,
+                            "action": "normalize_prefix_strip"})
+    return doi, doi_raw, corrections
+
+
 def _load_bibliography(in_dir: Path) -> list:
     entries = []
     for rel in sorted(C.discover_inputs(in_dir)["files"]):
@@ -201,8 +232,10 @@ def _load_bibliography(in_dir: Path) -> list:
         e["year"] = f.get("year", f.get("py", f.get("da", "")))
         e["title"] = f.get("title", f.get("ti", ""))
         e["venue"] = f.get("journal", f.get("booktitle", f.get("jo", f.get("t2", ""))))
-        doi = f.get("doi", f.get("do", ""))
-        e["doi"] = str(doi).replace("https://doi.org/", "").replace("http://dx.doi.org/", "").strip()
+        doi, doi_raw, doi_corrections = _normalize_entry_doi(f.get("doi", f.get("do", "")))
+        e["doi"] = doi
+        e["doi_raw"] = doi_raw
+        e["doi_field_corrections"] = doi_corrections
         e["volume"] = f.get("volume", f.get("vl", ""))
         e["pages"] = f.get("pages", f.get("sp", ""))
         e["issue"] = f.get("number", f.get("is", ""))
@@ -262,10 +295,54 @@ def _parse_marker_nums(inner: str) -> list:
     return nums
 
 
-def extract_citations_ordered(text: str) -> list:
-    """Return list of {marker, numbers, pos, old_numbers} in order of first appearance."""
+# ---------------------------------------------------------------------------
+# 非引用数字排除（non_citation_offsets，1.5.0）
+# ---------------------------------------------------------------------------
+#
+# 「[7]」未必是引用：方程号/图表号/节号同样使用方括号数字（如 "equation [7]"、
+# "见图 3 [7]"、"Table 2 [5]"）。把这些标记当引用会污染重编号与 check（越界/幻影编号）。
+# 规则：标记前 28 字符窗口以「eq/equation/fig/figure/table/sec/section/chapter/
+# algorithm/appendix/式/图/表/节/章/例/方程/公式」+ 可选编号结尾时判为非引用；
+# 全部被排除的标记记录在 citations.json 的 non_citation_offsets（含原文位置），供人工复核。
+
+_NON_CITATION_PRE_RE = re.compile(
+    r"(?:(?:\b(?:eq|eqn|equation|fig|figs?|figure|figures?|table|tables?|tab|sec|"
+    r"section|sections?|chapter|algorithm|appendix)\b"
+    r"|(?<![\u4e00-\u9fff])(?:式|图|表|节|章|例)|(?:方程|公式))"
+    r"\s*\.?\s*\d*[，,;:：]?\s*)$",
+    re.IGNORECASE,
+)
+
+_NON_CITATION_WINDOW = 28
+
+
+def _is_non_citation_marker(text: str, pos: int) -> bool:
+    """True when the [N] marker at pos is an equation/figure/table/section number,
+    not a bibliography citation."""
+    pre = (text or "")[max(0, pos - _NON_CITATION_WINDOW):pos]
+    return bool(_NON_CITATION_PRE_RE.search(pre))
+
+
+def extract_non_citation_markers(text: str) -> list:
+    """Return [{marker, inner, pos}] for [N]-shaped markers that are NOT citations
+    (equation/figure/table/section numbers)."""
     out = []
-    for m in _NUM_CITE_RE.finditer(text):
+    for m in _NUM_CITE_RE.finditer(text or ""):
+        if _is_non_citation_marker(text, m.start()):
+            out.append({"marker": m.group(0), "inner": m.group(1), "pos": m.start()})
+    return out
+
+
+def extract_citations_ordered(text: str, skip_non_citations: bool = False) -> list:
+    """Return list of {marker, numbers, pos, old_numbers} in order of first appearance.
+
+    skip_non_citations=True 时排除方程号/图表号等非引用方括号数字（1.5.0）；
+    被排除的标记另见 extract_non_citation_markers()。
+    """
+    out = []
+    for m in _NUM_CITE_RE.finditer(text or ""):
+        if skip_non_citations and _is_non_citation_marker(text, m.start()):
+            continue
         nums = _parse_marker_nums(m.group(1))
         out.append({"marker": m.group(0), "inner": m.group(1), "numbers": nums,
                     "pos": m.start()})
@@ -400,7 +477,8 @@ def extract_author_year(text: str) -> list:
 def cmd_prepare(in_dir: Path, wk_dir: Path, result: dict) -> dict:
     kind, path, text = _find_manuscript(in_dir)
     entries = _load_bibliography(in_dir)
-    citations = extract_citations_ordered(text) if text else []
+    citations = extract_citations_ordered(text, skip_non_citations=True) if text else []
+    non_citations = extract_non_citation_markers(text) if text else []
     key_citations = extract_key_citations(text) if text else []
     author_year = extract_author_year(text) if text else []
     footnotes = list(_FOOTNOTE_RE.finditer(text)) if text else []
@@ -412,6 +490,7 @@ def cmd_prepare(in_dir: Path, wk_dir: Path, result: dict) -> dict:
     C.write_json(wk_dir / "citations.json", {
         "manuscript": str(path), "format": fmt, "citations": citations,
         "key_citations": key_citations, "author_year_citations": author_year,
+        "non_citation_offsets": non_citations,
         "style": style, "footnote_markers": len(footnotes),
         "count": len(citations) + len(key_citations) + len(author_year),
         "unique_numbers": sorted({n for c in citations for n in c["numbers"]}),
@@ -619,23 +698,150 @@ def _rebuild_marker(old_numbers: list, old_to_canonical: dict, canon_to_new: dic
     return "[" + _fmt_numbers(new_nums) + "]"
 
 
-def cmd_renumber(wk_dir: Path, result: dict) -> dict:
-    citations_data = C.read_json(wk_dir / "citations.json", {})
-    citations = citations_data.get("citations", [])
-    key_citations = citations_data.get("key_citations", [])
-    bib_data = C.read_json(wk_dir / "bibliography.json", {})
-    entries = bib_data.get("entries", [])
-    dedup_data = C.read_json(wk_dir / "dedup.json", {})
-    canonical_of = dedup_data.get("canonical_of", list(range(len(entries))))
-    original_keys = dedup_data.get("original_keys", [])
-    manuscript_text = C.read_json(wk_dir / "manuscript.json", {}).get("text", "")
-    if not manuscript_text:
-        manuscript_text = (citations_data.get("manuscript") and
-                           C.read_text(Path(citations_data["manuscript"]))) or ""
-    style = (C.read_json(wk_dir / "citations.json", {}).get("style")
-             or C.read_json(wk_dir / "manuscript.json", {}).get("style")
-             or "gb_t_7714")
+# ---------------------------------------------------------------------------
+# 事务式编号更新（1.5.0）：base_sha256 + 预期文本核验 + 一次性应用 + before/after 审计
+# ---------------------------------------------------------------------------
+#
+# 背景：连续全局替换（for old→new: text.replace("[old]","[new]")）会把上一轮替换
+# 刚产生的新编号当作下一轮的替换对象，造成编号碰撞/错位（如 [5]→[1] 后又被 [1]→[3]
+# 改写成 [3]）。1.5.0 起 renumber 改为事务式：
+#   1. 对稿件算 base_sha256（before 快照锚点）；
+#   2. 逐条 old→new 映射记录 (start, end, old_text, new_text)，应用前核验
+#      text[start:end] == old_text（预期文本核验，防止错位）；
+#   3. 检测编号碰撞：不同 canonical 条目的旧编号不得映射到同一新编号（合并组除外）；
+#   4. 一次性（单遍）应用全部编辑（禁连续全局替换），应用后再核验每个新标记落在
+#      预期偏移处；
+#   5. 任一步失败：非零退出、不写主稿，citation_audit.json 记 aborted；
+#   6. 成功：citation_audit.json 记 applied（before/after 标记快照 + 双哈希）。
 
+def _sha256_hex(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def _marker_snapshot(text: str) -> list:
+    return [{"marker": m["marker"], "inner": m["inner"], "pos": m["pos"],
+             "numbers": m["numbers"]}
+            for m in extract_citations_ordered(text)]
+
+
+def _detect_renumber_collisions(plan_edits: list, old_to_canonical: dict) -> list:
+    """Detect old→new numbering collisions.
+
+    Two old numbers may land on the same new number only when they are the same
+    canonical entry (dedup merge); otherwise the mapping would silently corrupt
+    numbering. Returns a list of human-readable problems (empty = ok).
+    """
+    problems = []
+    new_to_olds = {}
+    for e in plan_edits or []:
+        for old, new in zip(e.get("old_numbers", []), e.get("new_numbers", [])):
+            new_to_olds.setdefault(new, set()).add(old)
+    for new, olds in sorted(new_to_olds.items()):
+        if len(olds) < 2:
+            continue
+        canons = {old_to_canonical.get(o, o) for o in olds}
+        if len(canons) > 1:
+            problems.append(
+                f"new_number {new} assigned to distinct canonical entries "
+                f"(old numbers {sorted(olds)} map to canons {sorted(canons)})")
+    return problems
+
+
+def _apply_marker_edits_transactional(base_text: str, edits: list) -> tuple:
+    """Apply citation-marker rewrites in one deterministic transactional pass.
+
+    Guards:
+      * every edit must match its expected old text at the recorded span;
+      * edit spans must be disjoint;
+      * edits are applied all-at-once (never sequential global replace);
+      * after applying, each expected new marker must appear at its adjusted
+        offset and the total marker count must be unchanged.
+    Returns (ok, text, error); on failure the ORIGINAL text is returned untouched.
+    """
+    edits = list(edits or [])
+    text = base_text or ""
+    for e in edits:
+        start, end = int(e["start"]), int(e["end"])
+        if start < 0 or end > len(text) or start > end:
+            return False, base_text, f"edit span out of range ({start}, {end})"
+        if text[start:end] != e["old_text"]:
+            found = text[start:end][:30]
+            return False, base_text, (
+                f"expected_text_mismatch at {start}: expected {e['old_text']!r}, "
+                f"found {found!r}")
+    ordered = sorted(edits, key=lambda e: e["start"])
+    for a, b in zip(ordered, ordered[1:]):
+        if b["start"] < a["end"]:
+            return False, base_text, (
+                f"overlapping edit spans at {a['start']} and {b['start']}")
+    applied = text
+    for e in reversed(ordered):
+        applied = applied[:e["start"]] + e["new_text"] + applied[e["end"]:]
+    delta = 0
+    for e in ordered:
+        start = e["start"] + delta
+        if applied[start:start + len(e["new_text"])] != e["new_text"]:
+            return False, base_text, f"post_apply_verification_failed at {start}"
+        delta += len(e["new_text"]) - (e["end"] - e["start"])
+    if len(_NUM_CITE_RE.findall(applied)) != len(_NUM_CITE_RE.findall(text)):
+        return False, base_text, "marker_count_changed_during_apply"
+    return True, applied, ""
+
+
+def _write_renumber_audit(wk_dir: Path, status: str, base_text: str,
+                          applied_text: str, edits: list, excluded: list,
+                          extra: dict | None = None) -> dict:
+    """Write the before/after audit snapshot (work/citation_audit.json + history)."""
+    extra = extra or {}
+    audit = {
+        "command": "renumber",
+        "version": _VERSION,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "status": status,
+        "base_sha256": _sha256_hex(base_text),
+        "after_sha256": _sha256_hex(applied_text) if status == "applied" else None,
+        "collision_check": extra.get("collision_check", "ok"),
+        "expected_text_check": "ok" if status == "applied" else {"error": extra.get("error", "")},
+        "excluded_non_citations": excluded,
+        "edits": edits,
+        "before": {"marker_count": len(_NUM_CITE_RE.findall(base_text or "")),
+                   "markers": _marker_snapshot(base_text or "")},
+        "after": ({"marker_count": len(_NUM_CITE_RE.findall(applied_text or "")),
+                   "markers": _marker_snapshot(applied_text or "")}
+                  if status == "applied" else None),
+    }
+    C.write_json(wk_dir / "citation_audit.json", audit)
+    try:
+        with open(wk_dir / "citation_audit.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(audit, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return audit
+
+
+def _renumber_routing(bib_data: dict, dedup_data: dict, entries: list) -> tuple:
+    """Build old-number routing for renumber (1.5.1, extracted for testability).
+
+    Returns (old_to_canonical, canon_to_merged, old_to_merged, already_final).
+
+    * First pass (bibliography.json NOT yet renumbered/placed): the manuscript
+      numbers refer to the ORIGINAL entry order (pre-dedup); route them through
+      dedup.json's canonical_of so merged-away duplicates and the 1..N merge
+      shift are handled (1.4.0 fix).
+    * Later passes (bibliography.json carries "renumbered"/"placed"): the
+      manuscript numbers refer to the CURRENT (final) list order; dedup.json's
+      canonical_of is still the original index (and may be LONGER than the
+      merged list), so re-routing through it maps numbers to the wrong entries
+      (real regression: after insert of [29], renumber treated it as
+      sohl2015deep instead of deng2009imagenet and silently swapped the list).
+      Use identity mapping to current positions instead."""
+    canonical_of = dedup_data.get("canonical_of", list(range(len(entries))))
+    already_final = bool(bib_data.get("renumbered") or bib_data.get("placed"))
+    if already_final:
+        old_to_canonical = {old: old for old in range(1, len(entries) + 1)}
+        canon_to_merged = dict(old_to_canonical)
+        old_to_merged = dict(old_to_canonical)
+        return old_to_canonical, canon_to_merged, old_to_merged, True
     # old number (1-based) -> canonical original index (1-based)
     old_to_canonical = {}
     for old in range(1, len(canonical_of) + 1):
@@ -648,9 +854,64 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
         canon_to_merged[canon] = orig_to_merged.get(canon - 1, canon - 1) + 1
     # old number (1-based) -> merged position (1-based)
     old_to_merged = {old: canon_to_merged.get(canon, old) for old, canon in old_to_canonical.items()}
+    return old_to_canonical, canon_to_merged, old_to_merged, False
+
+
+def _first_seen_positions(text: str, old_to_canonical: dict, old_to_merged: dict,
+                          n_entries: int) -> tuple:
+    """First-appearance positions (1-based, merged list) derived from the CURRENT
+    manuscript text (1.5.1).
+
+    The manuscript text is the authoritative source of citation numbers; the
+    citations.json snapshot goes stale after place/insert (its numbers still
+    refer to the pre-renumber space), so renumber must not build first_seen
+    from it — otherwise pos_to_new (stale space) and the edit plan (current
+    space) disagree and numbering gets corrupted. Non-citation markers are
+    skipped. Returns (first_seen, seen_positions)."""
+    first_seen = []
+    seen = set()
+    for m in _NUM_CITE_RE.finditer(text or ""):
+        if _is_non_citation_marker(text, m.start()):
+            continue
+        for old in _parse_marker_nums(m.group(1)):
+            canon = old_to_canonical.get(old, old)
+            pos = old_to_merged.get(old, canon)
+            if pos < 1 or pos > n_entries:
+                continue
+            if pos not in seen:
+                seen.add(pos)
+                first_seen.append(pos)
+    return first_seen, seen
+
+
+def cmd_renumber(wk_dir: Path, result: dict) -> dict:
+    """事务式编号同步（1.5.0）：base_sha256 → 预期文本核验 → 碰撞检测 → 一次性应用
+    → 应用后核验 → before/after 审计快照。失败非零退出且不写主稿。"""
+    citations_data = C.read_json(wk_dir / "citations.json", {})
+    citations = citations_data.get("citations", [])
+    key_citations = citations_data.get("key_citations", [])
+    bib_data = C.read_json(wk_dir / "bibliography.json", {})
+    entries = bib_data.get("entries", [])
+    dedup_data = C.read_json(wk_dir / "dedup.json", {})
+    canonical_of = dedup_data.get("canonical_of", list(range(len(entries))))
+    original_keys = dedup_data.get("original_keys", [])
+    manuscript_text = C.read_json(wk_dir / "manuscript.json", {}).get("text", "")
+    base_source = "manuscript.json"
+    if not manuscript_text:
+        manuscript_text = (citations_data.get("manuscript") and
+                           C.read_text(Path(citations_data["manuscript"]))) or ""
+        base_source = "source_file"
+    style = (C.read_json(wk_dir / "citations.json", {}).get("style")
+             or C.read_json(wk_dir / "manuscript.json", {}).get("style")
+             or "gb_t_7714")
+
+    # old-number routing: first pass = original index; later passes = current list
+    old_to_canonical, canon_to_merged, old_to_merged, already_final = \
+        _renumber_routing(bib_data, dedup_data, entries)
 
     if key_citations and not citations:
         # --- author-key (LaTeX \cite{key}) path: reorder list, keep keys valid ---
+        # 正文不做数值改写；审计快照记录 base_sha256 与顺序变化（无文本编辑）。
         key_to_index = {_norm_key(e.get("key", "")): i + 1 for i, e in enumerate(entries)}
         first_seen = []
         seen = set()
@@ -680,6 +941,9 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
                                   else "文末列表按正文首次出现顺序重排")}
                         for new, idx in enumerate(first_seen, start=1)]
         ledger = entry_ledger + marker_changes
+        _write_renumber_audit(wk_dir, "applied", manuscript_text, manuscript_text, [],
+                              [], {"collision_check": "ok",
+                                   "note": "author-key 路径不做正文数值改写，仅同步文末列表"})
         C.write_json(wk_dir / "manuscript.json", {"text": manuscript_text,
                                                   "source": citations_data.get("manuscript", ""),
                                                   "style": style})
@@ -691,41 +955,44 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
         result.setdefault("changes", [])
         result["changes"].extend(marker_changes)
         C.write_result(result)
-        print(json.dumps({"key_citations": len(key_citations), "entries": len(ordered),
+        print(json.dumps({"ok": True, "key_citations": len(key_citations), "entries": len(ordered),
                           "missing_keys": sum(1 for m in marker_changes if m["action"] == "key_without_entry")},
                          ensure_ascii=False))
-        return {"ledger": ledger, "entries": ordered, "canon_to_new": {}}
+        return {"ok": True, "ledger": ledger, "entries": ordered, "canon_to_new": {}}
 
-    # --- numeric [N] path: rewrite markers and reorder list ---
+    # --- numeric [N] path: transactional rewrite ---
     # first_seen holds positions (1-based) in the MERGED entry list; old numbers are
     # routed through old_to_canonical -> canon_to_merged so dedup merges do not
     # desynchronise the numbering (pre-merge index != post-merge position).
-    first_seen = []
-    seen = set()
-    for c in citations:
-        for old in c["numbers"]:
-            canon = old_to_canonical.get(old, old)
-            pos = old_to_merged.get(old, canon)
-            if pos < 1 or pos > len(entries):
-                continue
-            if pos not in seen:
-                seen.add(pos)
-                first_seen.append(pos)
+    # 1.5.1：first_seen 一律从当前稿件正文（manuscript_text）的实际标记建立，不读
+    # citations.json 旧快照（place/insert 后其编号空间已过期，会导致 pos_to_new
+    # 与计划编辑的编号空间不一致、映射错位）。
+    first_seen, seen = _first_seen_positions(
+        manuscript_text, old_to_canonical, old_to_merged, len(entries))
     for pos in range(1, len(entries) + 1):
         if pos not in seen:
             first_seen.append(pos)
     pos_to_new = {pos: new for new, pos in enumerate(first_seen, start=1)}
 
     marker_changes = []
-
-    def repl(m):
+    plan_edits = []
+    excluded = []
+    for m in _NUM_CITE_RE.finditer(manuscript_text):
+        if _is_non_citation_marker(manuscript_text, m.start()):
+            # 方程号/图表号等非引用数字：不改写、不计数，审计中如实记录
+            excluded.append({"marker": m.group(0), "pos": m.start(),
+                             "reason": "non_citation_context (equation/figure/table/section reference)"})
+            continue
         nums = _parse_marker_nums(m.group(1))
         new_nums = []
         seen_new = set()
         for old in nums:
             canon = old_to_canonical.get(old, old)
             pos = old_to_merged.get(old, canon)
-            old_key = original_keys[old - 1] if 1 <= old <= len(original_keys) else f"idx{old}"
+            if already_final and 1 <= old <= len(entries):
+                old_key = entries[old - 1].get("key", f"idx{old}")
+            else:
+                old_key = original_keys[old - 1] if 1 <= old <= len(original_keys) else f"idx{old}"
             if pos < 1 or pos > len(entries):
                 # Cited number has no corresponding bibliography entry: keep the
                 # original number so check can report citation_without_entry.
@@ -749,9 +1016,40 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
                 "action": "renumber_marker",
                 "note": f"正文标记 [{old}] -> 新编号（按首次出现顺序）",
             })
-        return "[" + _fmt_numbers(new_nums) + "]"
+        plan_edits.append({"start": m.start(), "end": m.end(), "old_text": m.group(0),
+                           "new_text": "[" + _fmt_numbers(new_nums) + "]",
+                           "old_numbers": nums, "new_numbers": new_nums})
 
-    renumbered_text = _NUM_CITE_RE.sub(repl, manuscript_text)
+    base_sha = _sha256_hex(manuscript_text)
+    collisions = _detect_renumber_collisions(plan_edits, old_to_canonical)
+    ok, renumbered_text, error = _apply_marker_edits_transactional(manuscript_text, plan_edits)
+    abort_reason = ""
+    if collisions:
+        ok = False
+        abort_reason = "renumber_collision: " + "; ".join(collisions)
+    elif error:
+        abort_reason = error
+    elif base_source == "manuscript.json":
+        # 并发护栏：应用期间 work/manuscript.json 被外部改写则中止
+        guard = C.read_json(wk_dir / "manuscript.json", {})
+        if guard and guard.get("text") != manuscript_text:
+            ok = False
+            abort_reason = "manuscript.json changed during run (concurrent edit)"
+
+    if not ok:
+        # 事务中止：不写主稿（manuscript.json/bibliography.json/ledger.json 均不动）
+        _write_renumber_audit(wk_dir, "aborted", manuscript_text, "", plan_edits, excluded,
+                              {"error": abort_reason,
+                               "collision_check": collisions or "ok"})
+        C.record_error(result, f"renumber 事务式更新中止：{abort_reason}；主稿未写入", "renumber")
+        result.setdefault("uncertainty", []).append(
+            "编号同步事务中止，主稿保持原样，详见 work/citation_audit.json。")
+        C.write_result(result)
+        print(json.dumps({"ok": False, "error": abort_reason,
+                          "edits_planned": len(plan_edits),
+                          "base_sha256": base_sha[:16]}, ensure_ascii=False))
+        return {"ok": False, "error": abort_reason, "ledger": [], "entries": entries,
+                "canon_to_new": pos_to_new}
 
     ordered = [entries[pos - 1] for pos in first_seen if 1 <= pos <= len(entries)]
     entry_ledger = []
@@ -766,6 +1064,8 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
                                       if pos not in seen
                                       else "文末列表按正文首次出现顺序重排")})
     ledger = entry_ledger + marker_changes
+    _write_renumber_audit(wk_dir, "applied", manuscript_text, renumbered_text,
+                          plan_edits, excluded, {"collision_check": "ok"})
     C.write_json(wk_dir / "manuscript.json", {"text": renumbered_text,
                                               "source": citations_data.get("manuscript", ""),
                                               "style": style})
@@ -777,10 +1077,13 @@ def cmd_renumber(wk_dir: Path, result: dict) -> dict:
     result.setdefault("changes", [])
     result["changes"].extend(marker_changes)
     C.write_result(result)
-    print(json.dumps({"cited": len(seen), "entries": len(ordered),
+    print(json.dumps({"ok": True, "cited": len(seen), "entries": len(ordered),
                       "markers_renumbered": len(marker_changes),
-                      "reordered": len(entry_ledger)}, ensure_ascii=False))
-    return {"ledger": ledger, "entries": ordered, "canon_to_new": pos_to_new}
+                      "reordered": len(entry_ledger),
+                      "base_sha256": base_sha[:16],
+                      "after_sha256": _sha256_hex(renumbered_text)[:16]},
+                     ensure_ascii=False))
+    return {"ok": True, "ledger": ledger, "entries": ordered, "canon_to_new": pos_to_new}
 
 
 # ---------------------------------------------------------------------------
@@ -956,8 +1259,9 @@ def _sentence_containing(text: str, pos: int) -> dict:
 
 def _renumber_by_first_appearance(text: str, entries: list) -> tuple:
     """Renumber numeric citations by first appearance; returns
-    (new_text, new_entries, old_to_new, first_seen). Identity when already ordered."""
-    markers = extract_citations_ordered(text)
+    (new_text, new_entries, old_to_new, first_seen). Identity when already ordered.
+    Non-citation bracketed numbers (equation/figure references) are excluded (1.5.0)."""
+    markers = extract_citations_ordered(text, skip_non_citations=True)
     first_seen = []
     seen = set()
     for m in markers:
@@ -996,7 +1300,8 @@ def place_manuscript(text: str, entries: list, format_hint: str = "numeric") -> 
     if text and format_hint == "numeric":
         for para in _split_paragraphs(text):
             pstart, pend = para["start"], para["end"]
-            markers = list(_NUM_CITE_RE.finditer(text, pstart, pend))
+            markers = [m for m in _NUM_CITE_RE.finditer(text, pstart, pend)
+                       if not _is_non_citation_marker(text, m.start())]
             if not markers:
                 continue
             sentences = _split_paragraph_sentences(para["text"], pstart)
@@ -1114,7 +1419,7 @@ def place_manuscript(text: str, entries: list, format_hint: str = "numeric") -> 
     reloc_by_old = {r["old_number"]: r for r in relocations}
     kept_by_old = {r["old_number"]: r for r in needs_review if r.get("old_number") is not None}
     new_to_old = {v: k for k, v in old_to_new.items()}
-    for m in extract_citations_ordered(new_text):
+    for m in extract_citations_ordered(new_text, skip_non_citations=True):
         sent = _sentence_containing(new_text, m["pos"])
         quote = sent["text"][:240]
         for num in m["numbers"]:
@@ -1249,6 +1554,175 @@ def cmd_place(wk_dir: Path, result: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 计划式编辑（1.5.0）：anchor 定位防草稿漂移 + 新引用零宽插入
+# ---------------------------------------------------------------------------
+#
+# 模型/外部工具改稿后，字符偏移全部失效（草稿漂移）。anchor 子命令为每个引用生成
+# 「quote + 上下文」锚点（work/anchor_map.json）；--reapply 用 quote 在新稿中重定位
+# 每个标记并报告无法定位的漂移锚点；insert 用锚点定位处做零宽插入（新引用 [N]），
+# 锚点无法定位时退出码 1 且不改稿。插入/改稿后应重跑 renumber 恢复编号连续。
+
+def _build_anchors(text: str) -> list:
+    """Generate quote-based anchors for every numeric citation marker.
+
+    The anchor quote is a distinctive context window around the marker (marker
+    included) with the marker offset stored, so an edited draft can be re-located
+    without relying on raw character offsets (防草稿漂移). quote_raw keeps the
+    un-normalized window for exact raw-offset re-location; quote (normalized)
+    is the fuzzy fallback."""
+    anchors = []
+    for i, m in enumerate(extract_citations_ordered(text, skip_non_citations=True)):
+        win_start = max(0, m["pos"] - 70)
+        win_end = min(len(text), m["pos"] + len(m["marker"]) + 50)
+        window = text[win_start:win_end]
+        sent = _sentence_containing(text, m["pos"])
+        ins = _sentence_insert_pos(text, sent)
+        anchors.append({
+            "id": f"A{i:03d}",
+            "kind": "numeric",
+            "marker": m["marker"],
+            "numbers": m["numbers"],
+            "position": m["pos"],
+            "sentence_start": sent["start"],
+            "sentence_end": sent["end"],
+            "quote": C.normalize_quote(window),
+            "quote_raw": window,
+            "marker_offset": m["pos"] - win_start,
+            "insert_at": ins,
+            "context": C.normalize_quote(
+                text[max(0, m["pos"] - 24):m["pos"] + len(m["marker"]) + 24]),
+        })
+    return anchors
+
+
+def _locate_anchor(text: str, anchor: dict) -> tuple:
+    """Locate an anchor's marker in (possibly edited) text.
+
+    Returns (position, located, reason). Drift-safe: first tries the raw window
+    (exact raw offsets), then the normalized quote as a fuzzy fallback."""
+    raw = anchor.get("quote_raw", "")
+    if raw:
+        pos = (text or "").find(raw)
+        if pos != -1:
+            marker_pos = pos + int(anchor.get("marker_offset", 0))
+            if _NUM_CITE_RE.match(text or "", marker_pos):
+                return marker_pos, True, "located"
+    norm = C.normalize_quote(text or "")
+    q = C.normalize_quote(anchor.get("quote", ""))
+    if not q:
+        return None, False, "empty anchor quote"
+    pos = norm.find(q)
+    if pos == -1:
+        short = q[:80]
+        pos = norm.find(short) if len(q) > 80 else -1
+        if pos == -1:
+            return None, False, "anchor quote not found (drafted away)"
+        region = norm[pos:pos + 160]
+        m = _NUM_CITE_RE.search(region)
+        if not m:
+            return None, False, "citation marker missing near anchor quote (drifted)"
+        return pos + m.start(), True, "located(short_quote)"
+    marker_pos = pos + int(anchor.get("marker_offset", 0))
+    if marker_pos < len(norm) and _NUM_CITE_RE.match(norm, marker_pos):
+        return marker_pos, True, "located(normalized)"
+    m = _NUM_CITE_RE.search(norm, pos, pos + len(q))
+    if not m:
+        return None, False, "no citation marker near anchor quote (drifted)"
+    return pos + m.start(), True, "located(normalized)"
+
+
+def cmd_anchor(wk_dir: Path, result: dict, reapply: bool = False) -> dict:
+    """Build anchor map (default) or --reapply: relocate anchors in current draft."""
+    manuscript = C.read_json(wk_dir / "manuscript.json", {})
+    text = manuscript.get("text", "")
+    if not reapply:
+        anchors = _build_anchors(text)
+        payload = {"base_sha256": _sha256_hex(text), "anchors": anchors,
+                   "note": "计划式编辑锚点：新引用零宽插入与重定位防漂移定位依据"}
+        C.write_json(wk_dir / "anchor_map.json", payload)
+        result.setdefault("coverage", {})["anchors"] = len(anchors)
+        C.write_result(result)
+        print(json.dumps({"ok": True, "anchors": len(anchors),
+                          "base_sha256": payload["base_sha256"][:16]}, ensure_ascii=False))
+        return {"ok": True, "anchors": len(anchors)}
+    anchors = C.read_json(wk_dir / "anchor_map.json", {}).get("anchors", [])
+    if not anchors:
+        anchors = _build_anchors(text)
+    located, drifted = [], []
+    for a in anchors:
+        pos, ok, reason = _locate_anchor(text, a)
+        if ok:
+            located.append({"id": a["id"], "position": pos, "reason": reason,
+                            "anchor_position": a.get("position")})
+        else:
+            drifted.append({"id": a["id"], "marker": a.get("marker", ""),
+                            "reason": reason, "anchor_position": a.get("position")})
+    # refresh citations.json positions from the current draft
+    cit = C.read_json(wk_dir / "citations.json", {})
+    cit["citations"] = extract_citations_ordered(text, skip_non_citations=True)
+    cit["non_citation_offsets"] = extract_non_citation_markers(text)
+    C.write_json(wk_dir / "citations.json", cit)
+    report = {"located": len(located), "drifted": drifted, "anchors": located}
+    C.write_json(wk_dir / "anchor_report.json", report)
+    if drifted:
+        result.setdefault("pending_human", []).append(
+            f"{len(drifted)} 个引用锚点未能在当前稿件中定位（anchor drift），"
+            "对应引用位置需人工确认（详见 work/anchor_report.json）。")
+    C.write_result(result)
+    print(json.dumps({"ok": True, "located": len(located), "drifted": len(drifted)},
+                     ensure_ascii=False))
+    return {"ok": True, "report": report}
+
+
+def cmd_insert(wk_dir: Path, result: dict, anchor_id=None, number=None) -> dict:
+    """Zero-width insertion of a new citation [N] at an anchor position."""
+    if not anchor_id or number is None:
+        C.record_error(result, "insert 需要 <anchor_id> <number> 两个参数", "insert")
+        C.write_result(result)
+        print(json.dumps({"ok": False, "error": "usage: cite.py insert <anchor_id> <number>"},
+                         ensure_ascii=False))
+        return {"ok": False, "error": "missing arguments"}
+    manuscript = C.read_json(wk_dir / "manuscript.json", {})
+    text = manuscript.get("text", "")
+    anchors = C.read_json(wk_dir / "anchor_map.json", {}).get("anchors", [])
+    if not anchors:
+        anchors = _build_anchors(text)
+    anchor = next((a for a in anchors if a["id"] == anchor_id), None)
+    if anchor is None:
+        C.record_error(result, f"anchor {anchor_id} 不存在（先运行 cite.py anchor）", "insert")
+        C.write_result(result)
+        print(json.dumps({"ok": False, "error": f"anchor {anchor_id} not found"},
+                         ensure_ascii=False))
+        return {"ok": False, "error": f"anchor {anchor_id} not found"}
+    pos, located, reason = _locate_anchor(text, anchor)
+    if not located or reason != "located":
+        # 防草稿漂移：只有原始文本精确定位（reason=located）才允许零宽插入；
+        # 归一化近似定位不可靠（偏移可能错位），一律拒绝、不碰主稿
+        C.record_error(result, f"anchor {anchor_id} 定位失败：{reason or 'unknown'}；不执行插入", "insert")
+        C.write_result(result)
+        print(json.dumps({"ok": False, "error": reason or "anchor drift", "anchor": anchor_id},
+                         ensure_ascii=False))
+        return {"ok": False, "error": reason or "anchor drift"}
+    new_text = text[:pos] + f"[{number}]" + text[pos:]
+    C.write_json(wk_dir / "manuscript.json", {
+        "text": new_text, "source": manuscript.get("source", ""),
+        "style": manuscript.get("style", "gb_t_7714")})
+    ledger = C.read_json(wk_dir / "ledger.json", {})
+    changes = list(ledger.get("changes", []))
+    change = {"original_key": "", "old_number": "", "new_number": number,
+              "action": "insert_citation",
+              "note": f"计划式编辑：anchor {anchor_id} 处零宽插入 [{number}]（position {pos}）"}
+    changes.append(change)
+    C.write_json(wk_dir / "ledger.json", {"changes": changes,
+                                          "order": ledger.get("order", [])})
+    result.setdefault("changes", []).append(change)
+    C.write_result(result)
+    print(json.dumps({"ok": True, "anchor": anchor_id, "inserted": f"[{number}]",
+                      "position": pos}, ensure_ascii=False))
+    return {"ok": True, "position": pos, "anchor": anchor_id}
+
+
+# ---------------------------------------------------------------------------
 # check
 # ---------------------------------------------------------------------------
 
@@ -1299,8 +1773,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     bib_data = C.read_json(wk_dir / "bibliography.json", {})
     entries = bib_data.get("entries", [])
     manuscript = C.read_json(wk_dir / "manuscript.json", {})
-    citations = extract_citations_ordered(manuscript.get("text", "")) if manuscript.get("text") else \
-        citations_data.get("citations", [])
+    citations = extract_citations_ordered(manuscript.get("text", ""), skip_non_citations=True) \
+        if manuscript.get("text") else citations_data.get("citations", [])
 
     n_entries = len(entries)
     checks, issues, warnings = [], [], []
@@ -1433,13 +1907,13 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
 def _crossref_check_doi(doi: str, timeout: int = 8) -> dict:
     """Optional CrossRef lookup. Never raises; degrades to offline on any error.
     Enabled only when WEEKLY_ALLOW_NETWORK=1. Returns
-    {"status": "verified|mismatch|unresolved|error", "title": ..., "message": ...}."""
+    {"status": "verified|unresolved|error", "title": ..., "message": ...}."""
     import urllib.error
     import urllib.parse
     import urllib.request
     url = "https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="")
     req = urllib.request.Request(url, headers={
-        "User-Agent": "citation-management-skill/1.4.3 (mailto:offline-first;no-spam)"})
+        "User-Agent": f"citation-management-skill/{_VERSION} (mailto:offline-first;no-spam)"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
@@ -1463,6 +1937,32 @@ def _crossref_check_doi(doi: str, timeout: int = 8) -> dict:
                 "message": f"{type(exc).__name__}: {exc}"}
 
 
+def _classify_crossref_tristate(doi: str, crossref: dict, entry: dict) -> dict:
+    """DOI 三态语义（1.5.0）：
+      * 解析成功且题名一致                     → verified
+      * 解析成功但与条目题名不符（相似度 <0.35）→ mismatch
+      * 解析失败（404/网络错误等任何 failure） → uncertainty
+    年份不符不作为 mismatch（跨版本出版年常见），如实记录 year_mismatch。"""
+    r = crossref or {}
+    if r.get("status") == "verified":
+        rec = {"doi": doi, "status": "verified",
+               "crossref_title": r.get("title", ""), "crossref_year": r.get("year", ""),
+               "message": r.get("message", "CrossRef 命中")}
+        if r.get("title"):
+            sim = _title_similarity(entry.get("title", ""), r["title"])
+            rec["title_similarity"] = round(sim, 3)
+            if sim < 0.35:
+                rec["status"] = "mismatch"
+                rec["message"] = f"条目题名与 CrossRef 题名相似度 {sim:.2f}，疑似元数据错配"
+            elif entry.get("year") and r.get("year") and entry.get("year") != r.get("year"):
+                rec["year_mismatch"] = f"条目 {entry.get('year')} vs CrossRef {r.get('year')}"
+        return rec
+    # 解析失败（404 未解析 / HTTP 错误 / 网络异常）→ uncertainty，不编造结论
+    return {"doi": doi, "status": "uncertainty",
+            "crossref_title": r.get("title", ""), "crossref_year": r.get("year", ""),
+            "message": r.get("message") or "CrossRef 解析失败"}
+
+
 def _title_similarity(a: str, b: str) -> float:
     """Token-overlap similarity of two normalized titles, 0.0-1.0."""
     ta, tb = _content_tokens(a), _content_tokens(b)
@@ -1472,17 +1972,223 @@ def _title_similarity(a: str, b: str) -> float:
 
 
 # ---------------------------------------------------------------------------
-# 论断—条目匹配判据（verify，1.4.2 细化）
+# 论断支持五档判据（verify，1.5.0）：direct / partial / background / contradicts / unverified
 # ---------------------------------------------------------------------------
 #
-# 1.4.2 起不再只用「锚句 ↔ 条目题名/摘要/关键词」零重叠就判 mismatch（对题名-only
-# 短条目过于严格），改为分级判据（仍只用于检出疑似问题，不能证明匹配）：
-#   1. 锚句内容词重叠 > 0                       → matched(content_word_overlap)
-#   2. 引用上下文出现作者姓氏 + 年份             → matched(author_year)（辅判据，弱信号）
-#   3. 条目无题名/摘要/关键词（仅年份+出处等元数据）→ skipped(no_content_fields)，
-#      无法离线判定，不计 mismatch、不冒充已核验
-#   4. 题名-only 短条目锚句零重叠时放宽到整段上下文 → matched(content_word_overlap_paragraph)
-#   5. 其余零重叠                               → mismatch(no_overlap)，needs_review=True
+# 1.5.0 起替换 1.4.x 的「内容词重叠二元判定」（重叠即 matched、零重叠即 mismatch）。
+# 新判据按「主体—条件—方法—方向/数值—适用范围」拆句核对，输出五档支持结论 +
+# evidence_depth（metadata/abstract/fulltext；离线只能使用前两者，fulltext 不承诺）：
+#   1. direct        锚句与条目题名/摘要/关键词内容词强重叠（≥3），或 2 个重叠且
+#                    方法词命中，或首字母缩写标识一致（GELU↔Gaussian Error Linear
+#                    Units），或数值完全对齐
+#   2. partial       锚句内容词重叠 1-2 个（弱信号），或作者姓氏+年份辅判据命中
+#   3. background    锚句零重叠，但整段上下文内容词重叠 ≥2（引文支撑背景而非该句）
+#   4. contradicts   否定词与条目题名/关键词内容词同句同从句（±40 字符）——论断方向
+#                    与文献内容冲突，硬失败（claim_entry_mismatch=True）
+#   5. unverified    无任何离线证据（无重叠、无作者年份、无上下文信号）→ 待人工复核，
+#                    只进 pending_human，不判失败、不冒充已核验
+#   条目仅有年份+出处等元数据（无题名/摘要/关键词）→ skipped 不判（同 1.4.x）。
+# 词重叠带轻量前缀容错（questions≈question），并排除 task/model/language 等
+# 通用词，避免「task」这类词制造假匹配/假冲突。
+
+_GENERIC_TOKENS = {
+    "task", "tasks", "model", "models", "method", "methods", "approach", "approaches",
+    "language", "learning", "word", "words", "text", "data", "result", "results",
+    "study", "studies", "paper", "system", "systems", "framework", "using", "use",
+    "used", "based", "state", "new", "propose", "proposes", "proposed", "introduce",
+    "introduces", "introduced", "present", "presents", "presented", "show", "shows",
+    "shown", "report", "reports", "reported", "find", "finds", "found", "achieve",
+    "achieves", "achieved", "improve", "improves", "improved", "improvement",
+    "effective", "analysis", "neural", "network", "networks", "training", "train",
+    "trained", "multi", "sentence", "sentences", "token", "tokens", "processing",
+}
+
+_FACET_METHOD_WORDS = {
+    "pre", "train", "training", "pretrain", "pretraining", "fine", "tune", "tuning",
+    "finetune", "finetuning", "mask", "masked", "bidirectional", "attention",
+    "self", "embedding", "embeddings", "representation", "representations",
+    "sequence", "learning", "model", "models", "architecture", "layer", "layers",
+    "encoder", "decoder", "activation", "objective", "transfer", "vector", "vectors",
+    "word", "deep", "recursive", "denoising", "autoencoder", "autoencoders",
+    "compositionality", "unsupervised", "supervised", "multitask", "question",
+    "questions", "answering", "answer", "comprehension", "classification",
+    "recognition", "inference", "similarity", "benchmark", "benchmarks", "dataset",
+    "datasets", "evaluation", "accuracy", "f1", "score", "glue", "squad", "swag",
+    "multinli", "conll", "semeval", "cloze", "ner", "sentiment", "paraphrase",
+    "paraphrasing", "understanding", "reasoning", "readability", "learning",
+    "representation", "word", "models",
+}
+
+_FACET_DIRECTION_POS = {
+    "improve", "improves", "improved", "improving", "improvement", "higher",
+    "outperform", "outperforms", "outperformed", "superior", "gain", "gains",
+    "gained", "better", "increase", "increases", "increased", "boost", "boosts",
+    "boosted", "push", "pushes", "pushed", "pushing", "achieve", "achieves",
+    "achieved", "new", "state", "art", "effective", "strong", "stronger", "robust",
+}
+
+_FACET_DIRECTION_NEG = {
+    "limitation", "limitations", "ineffective", "sub", "optimal", "harmful", "worse",
+    "fail", "fails", "failed", "failure", "unable", "degrade", "degrades",
+    "degraded", "unstable",
+}
+
+_FACET_CONDITION_WORDS = {
+    "benchmark", "benchmarks", "dataset", "datasets", "task", "tasks", "corpus",
+    "test", "domain", "setting", "settings", "regime", "glue", "squad", "swag",
+    "multinli", "conll", "semeval", "imagenet", "cbt", "wikitext", "sts", "ner",
+    "qa", "pos", "paraphrase", "paraphrasing", "inference", "recognition",
+    "classification", "comprehension", "similarity", "sentiment",
+}
+
+_FACET_SCOPE_MARKERS = {
+    "such", "including", "include", "includes", "range", "wide", "eleven", "many",
+    "various", "variety",
+}
+
+_FACET_METHOD_CJK = {
+    "模型", "方法", "算法", "框架", "训练", "预训练", "微调", "表示", "注意力",
+    "学习", "分类", "识别", "理解", "生成", "检索", "评估", "基准", "任务",
+    "准确率", "精度", "召回", "编码器", "解码器", "网络", "目标", "损失", "优化",
+}
+
+_FACET_DIRECTION_CJK = {
+    "提高", "提升", "改善", "降低", "优于", "显著", "大幅", "达到", "取得",
+    "改进", "增强", "超越", "有效", "优异", "下降", "不足", "受限", "失败",
+}
+
+_FACET_CONDITION_CJK = {
+    "数据集", "基准", "任务", "场景", "领域", "设置", "语料", "测试", "评测",
+    "条件下", "设定",
+}
+
+_FACET_VALUE_RE = re.compile(r"\d+(?:\.\d+)?%?|\b\d{4}\b")
+
+_FACET_SUBJECT_VERBS = {
+    "is", "are", "was", "were", "has", "have", "had", "use", "uses", "used",
+    "using", "adopt", "adopts", "adopted", "propose", "proposes", "proposed",
+    "introduce", "introduces", "introduced", "present", "presents", "presented",
+    "show", "shows", "shown", "demonstrate", "demonstrates", "demonstrated",
+    "report", "reports", "reported", "obtain", "obtains", "obtained", "achieve",
+    "achieves", "achieved", "improve", "improves", "improved", "improving",
+    "design", "designed", "designs", "follow", "follows", "followed", "learn",
+    "learns", "learned", "train", "trains", "trained", "apply", "applies",
+    "applied", "evaluate", "evaluates", "evaluated", "compare", "compares",
+    "compared", "reach", "reaches", "reached", "yield", "yields", "yielded",
+    "find", "finds", "found", "observe", "observes", "observed", "indicate",
+    "indicates", "indicated", "suggest", "suggests", "suggested", "conclude",
+    "concludes", "concluded", "outperform", "outperforms", "outperformed",
+    "reduce", "reduces", "reduced", "require", "requires", "required", "exhibit",
+    "exhibits", "exhibited", "provide", "provides", "provided", "combine",
+    "combines", "combined", "condition", "conditions", "conditioned",
+}
+
+_NEGATION_WORD_RE = re.compile(
+    r"\b(?:not|no|without|never|cannot|can't|unable|fails?|failed|failure)\b",
+    re.IGNORECASE,
+)
+
+
+def _prefix_token_overlap(a: set, b: set) -> tuple:
+    """(exact_count, extra_count): light prefix matching counts questions≈question
+    as an overlap (plural/light inflection tolerance), counting each a-token once."""
+    a = set(a)
+    b = set(b)
+    exact = len(a & b)
+    extra = 0
+    for x in a - b:
+        for y in b - a:
+            if len(x) >= 4 and len(y) >= 4 and (x.startswith(y) or y.startswith(x)):
+                extra += 1
+                break
+    return exact, extra
+
+
+def _acronym_match(sentence: str, title: str) -> bool:
+    """首字母缩写标识一致：论断句中的全大写/首字母缩写 token（如 GELU、ULMFiT）
+    与条目题名词的首字母序列一致（GELU↔Gaussian Error Linear Units）。
+    注意：只剔除停用词——通用词（language/model）在缩写里同样贡献首字母
+    （ULMFiT = Universal Language Model Fine-Tuning）。"""
+    words = [w for w in re.findall(r"[a-z0-9]+", C.normalize_quote(title or "").lower())
+             if len(w) > 1 and w not in _STOP_TOKENS]
+    if len(words) < 2:
+        return False
+    cands = set()
+    for m in re.finditer(r"\b[A-Z][A-Za-z0-9]{1,9}\b", sentence or ""):
+        w = m.group(0)
+        if sum(1 for ch in w if ch.isupper()) >= 2 and len(w) <= 8:
+            cands.add(w.lower())
+    for w in cands:
+        for i in range(len(words)):
+            for k in range(2, min(7, len(words) - i) + 1):
+                initials = "".join(x[0] for x in words[i:i + k])
+                if w == initials or (len(initials) >= 4
+                                     and (w.startswith(initials) or initials.startswith(w))):
+                    return True
+    return False
+
+
+def _negation_contradiction(sentence: str, meta_tokens: set) -> bool:
+    """contradicts 信号：否定词与条目题名/关键词的内容词出现在同一从句且相距 ≤40 字符。"""
+    norm = C.normalize_quote(sentence or "").lower()
+    if not _NEGATION_WORD_RE.search(norm):
+        return False
+    for clause in re.split(r"[,;，；:：()（）]", norm):
+        negs = list(_NEGATION_WORD_RE.finditer(clause))
+        if not negs:
+            continue
+        for etok in sorted(meta_tokens):
+            if len(etok) < 3:
+                continue
+            for mt in re.finditer(r"\b" + re.escape(etok) + r"\b", clause):
+                for ng in negs:
+                    if abs(mt.start() - ng.start()) <= 40:
+                        return True
+    return False
+
+
+def _claim_facets(sentence: str) -> dict:
+    """按「主体—条件—方法—方向/数值—适用范围」拆句（确定性词表 + 数值正则）。
+    仅作核对依据记录，判定仍以内容词重叠/否定词/缩写等证据为准。"""
+    norm = C.normalize_quote(sentence or "")
+    toks = [t for t in re.findall(r"[a-z0-9]+", norm.lower())
+            if len(t) > 1 and t not in _STOP_TOKENS]
+    facets = {"subject": [], "condition": [], "method": [],
+              "direction_value": [], "scope": []}
+    cut = len(toks)
+    for i, t in enumerate(toks):
+        if t in _FACET_SUBJECT_VERBS:
+            cut = i
+            break
+    facets["subject"] = toks[:cut][:12]
+    for m in re.finditer(r"\b[A-Z][A-Za-z0-9]{1,9}\b", sentence or ""):
+        w = m.group(0).lower()
+        if sum(1 for ch in w if ch.isupper()) >= 2 and w not in _STOP_TOKENS:
+            facets["subject"].append(w)
+    facets["subject"] = sorted(set(facets["subject"]))
+    for t in toks:
+        if t in _FACET_METHOD_WORDS:
+            facets["method"].append(t)
+        if t in _FACET_CONDITION_WORDS:
+            facets["condition"].append(t)
+        if t in _FACET_DIRECTION_POS or t in _FACET_DIRECTION_NEG:
+            facets["direction_value"].append(t)
+    for mv in _FACET_VALUE_RE.finditer(norm):
+        facets["direction_value"].append(mv.group(0))
+    for m in re.finditer(r"\b(?:such\s+as|including|include|for\s+example|e\.g\.)"
+                         r"\s+([^,.;]{1,60})", norm, re.IGNORECASE):
+        for t in re.findall(r"[a-z0-9]+", m.group(1).lower()):
+            if len(t) > 1 and t not in _STOP_TOKENS:
+                facets["scope"].append(t)
+    for w in re.findall(r"[\u4e00-\u9fff]{2}", norm):
+        if w in _FACET_METHOD_CJK:
+            facets["method"].append(w)
+        if w in _FACET_CONDITION_CJK:
+            facets["condition"].append(w)
+        if w in _FACET_DIRECTION_CJK:
+            facets["direction_value"].append(w)
+    return {k: sorted(set(v))[:14] for k, v in facets.items()}
+
 
 def _author_surnames(authors: str) -> set:
     """Extract lowercase surname tokens from an author list.
@@ -1536,53 +2242,106 @@ def _anchor_paragraph(text: str, pos: int) -> str:
     return text[start:end]
 
 
-def _claim_entry_match(e: dict, sentence: str, context: str = "") -> dict:
-    """分级离线论断—条目匹配（纯函数，verify 与 selftest 共用）。
+def _support_rec(status: str, basis: str, depth: str, overlap: int,
+                 needs_review: bool, note: str, facets: dict) -> dict:
+    return {
+        "support_status": status, "match_status": status, "basis": basis,
+        "evidence_depth": depth, "overlap_tokens": overlap,
+        "needs_review": needs_review, "note": note, "facets": facets,
+    }
 
-    Returns {"status": "matched|mismatch|skipped", "basis": str,
-             "overlap_tokens": int, "needs_review": bool, "note": str}."""
-    etoks = _entry_content_tokens(e)
-    overlap = len(etoks & _content_tokens(sentence)) if etoks else 0
-    if overlap > 0:
-        return {"status": "matched", "basis": "content_word_overlap",
-                "overlap_tokens": overlap, "needs_review": False,
-                "note": f"锚句与条目内容词重叠 {overlap} 个（离线匹配判据）"}
-    # 辅判据（弱信号）：引用上下文出现作者姓氏 + 年份
+
+def _claim_entry_support(e: dict, sentence: str, context: str = "") -> dict:
+    """论断支持五档判定（纯函数，verify 与 selftest 共用，1.5.0）。
+
+    Returns {"support_status": "direct|partial|background|contradicts|unverified|skipped",
+             "match_status": 同上, "basis": str, "evidence_depth": "metadata|abstract|none",
+             "overlap_tokens": int, "needs_review": bool, "note": str, "facets": dict}."""
+    sent_toks = _content_tokens(sentence)
+    ctx_toks = _content_tokens(context)
+    f = e.get("fields", {}) or {}
+    meta_text = " ".join([e.get("title", ""),
+                          f.get("keywords", "") or f.get("kw", "")])
+    abs_text = ((e.get("abstract") or "").strip()
+                or (f.get("abstract") or f.get("ab") or "").strip())
+    meta_toks = _content_tokens(meta_text)
+    abs_toks = _content_tokens(abs_text)
+    all_toks = meta_toks | abs_toks
+    cb_sent = {t for t in sent_toks if t not in _GENERIC_TOKENS}
+    cb_meta = {t for t in meta_toks if t not in _GENERIC_TOKENS}
+    cb_abs = {t for t in abs_toks if t not in _GENERIC_TOKENS}
+    cb_all = cb_meta | cb_abs
+    cb_ctx = {t for t in ctx_toks if t not in _GENERIC_TOKENS}
+    facets = _claim_facets(sentence)
+    method_sent = set(facets["method"])
+
+    exact_all, extra_all = _prefix_token_overlap(cb_sent, cb_all)
+    cb_overlap = exact_all + extra_all
+    exact_abs, extra_abs = _prefix_token_overlap(cb_sent, cb_abs)
+    depth = "abstract" if (exact_abs + extra_abs) > 0 else "metadata"
+
+    # 1. 首字母缩写标识一致（GELU↔Gaussian Error Linear Units）→ direct
+    if _acronym_match(sentence, e.get("title", "")):
+        return _support_rec("direct", "acronym_match", "metadata", cb_overlap, False,
+                            "论断句中的首字母缩写/全大写标识与条目题名词首字母序列一致"
+                            "（如 GELU↔Gaussian Error Linear Units），标识级直接支撑", facets)
+    # 2. 数值对齐：论断句数值与条目内容中的数值完全一致 → direct（数值很少巧合）
+    norm_sent = C.normalize_quote(sentence or "").lower()
+    vals = {v for v in _FACET_VALUE_RE.findall(norm_sent) if len(v) >= 3}
+    if vals:
+        entry_text = C.normalize_quote(
+            f"{meta_text} {abs_text}").lower()
+        if any(v in entry_text for v in vals):
+            return _support_rec("direct", "value_aligned", depth, cb_overlap, False,
+                                f"论断句数值（{sorted(vals)[:4]}）与条目内容中的数值一致，"
+                                "数值级直接支撑", facets)
+    # 3. 否定词与条目内容词同从句 → contradicts（硬失败，防「未用注意力却引注意力论文」）
+    if _negation_contradiction(sentence, cb_meta):
+        return _support_rec("contradicts", "contradiction_in_clause", depth, cb_overlap,
+                            True, "论断句含否定词且与条目题名/关键词内容词同句同从句，"
+                                  "论断方向疑似与文献内容冲突，需人工复核", facets)
+    # 4. 内容词重叠分级
+    if cb_overlap >= 3:
+        return _support_rec("direct", "content_overlap", depth, cb_overlap, False,
+                            f"锚句与条目内容词重叠 {cb_overlap} 个（≥3，强信号）", facets)
+    if cb_overlap == 2:
+        if method_sent & cb_all:
+            return _support_rec("direct", "content_overlap", depth, cb_overlap, False,
+                                f"锚句与条目内容词重叠 2 个且方法词命中（方法级支撑）", facets)
+        return _support_rec("partial", "content_overlap_partial", depth, cb_overlap,
+                            False, f"锚句与条目内容词重叠 2 个（弱信号，部分支撑）", facets)
+    if cb_overlap == 1:
+        return _support_rec("partial", "content_overlap_partial", depth, cb_overlap,
+                            False, f"锚句与条目内容词重叠 1 个（弱信号，部分支撑）", facets)
+    # 5. 作者姓氏+年份辅判据（弱信号，1.4.x 行为保留）
     hay = C.normalize_quote(f"{sentence} {context}").lower()
     surnames = _author_surnames(e.get("authors", ""))
     year = str(e.get("year") or "").strip()[:4]
     if surnames and year and year.isdigit() and year in hay:
         if any(_surname_in_text(s, hay) for s in surnames):
-            return {"status": "matched", "basis": "author_year",
-                    "overlap_tokens": 0, "needs_review": False,
-                    "note": "锚句零内容词重叠，但引用上下文出现作者姓氏与年份"
-                            "（辅判据，弱信号，仍需人工抽查）"}
+            return _support_rec("partial", "author_year", "metadata", 0, False,
+                                "锚句零内容词重叠，但引用上下文出现作者姓氏与年份"
+                                "（辅判据，弱信号，仍需人工抽查）", facets)
+    # 6. 元数据-only 条目跳过不判（1.4.x 行为保留）
     if not _entry_has_content_fields(e):
-        return {"status": "skipped", "basis": "no_content_fields",
-                "overlap_tokens": 0, "needs_review": False,
-                "note": "条目仅有年份/出处等元数据（无题名/摘要/关键词），"
-                        "离线无法判定，跳过且不判 mismatch"}
-    # 题名-only 短条目：锚句零重叠时放宽到整段上下文（仍只算内容词重叠）
-    f = e.get("fields", {}) or {}
-    extra = ((e.get("abstract") or "").strip()
-             or (f.get("abstract") or f.get("ab") or "").strip()
-             or (f.get("keywords") or f.get("kw") or "").strip())
-    ctx = C.normalize_quote(context or "").lower()
-    if not extra and ctx:
-        ctx_overlap = len(etoks & _content_tokens(ctx))
-        if ctx_overlap > 0:
-            return {"status": "matched", "basis": "content_word_overlap_paragraph",
-                    "overlap_tokens": ctx_overlap, "needs_review": False,
-                    "note": f"题名-only 短条目锚句零重叠，整段上下文内容词重叠 {ctx_overlap} 个"
-                            "（放宽判据，弱信号）"}
-    return {"status": "mismatch", "basis": "no_overlap",
-            "overlap_tokens": overlap, "needs_review": True,
-            "note": "锚句与条目题名/摘要/关键词无内容词重叠，疑似论断-文献不匹配，"
-                    "需人工复核（离线判据，不承诺联网核验）"}
+        return _support_rec("skipped", "no_content_fields", "none", 0, False,
+                            "条目仅有年份/出处等元数据（无题名/摘要/关键词），"
+                            "离线无法判定，跳过且不判 mismatch", facets)
+    # 7. 整段上下文重叠 → background（引文支撑背景而非该论断句）
+    c_exact, c_extra = _prefix_token_overlap(cb_ctx, cb_all)
+    if c_exact + c_extra >= 2:
+        return _support_rec("background", "context_overlap", depth,
+                            c_exact + c_extra, False,
+                            f"锚句零重叠，但整段上下文与条目内容词重叠 "
+                            f"{c_exact + c_extra} 个（背景支撑，弱信号）", facets)
+    # 8. 无任何离线证据 → unverified（待人工复核，不判失败、不冒充已核验）
+    return _support_rec("unverified", "no_evidence", "none", 0, True,
+                        "锚句与条目题名/摘要/关键词无内容词重叠，上下文无作者姓氏+年份、"
+                        "无背景词重叠，离线证据不足，需人工复核（不冒充已核验）", facets)
 
 
 def cmd_verify(wk_dir: Path, result: dict) -> dict:
-    """来源核验：论断-条目匹配（离线）+ 可选 CrossRef DOI 核验（显式开启）。"""
+    """来源核验：论断支持五档（离线）+ 可选 CrossRef DOI 三态核验（显式开启）。"""
     import os
     citations_data = C.read_json(wk_dir / "citations.json", {})
     bib_data = C.read_json(wk_dir / "bibliography.json", {})
@@ -1592,83 +2351,126 @@ def cmd_verify(wk_dir: Path, result: dict) -> dict:
     placement = C.read_json(wk_dir / "citation_placement.json", {})
 
     claims = []
-    mismatch_count = 0
+    contradicts_count = 0
+    unverified_count = 0
     skipped_count = 0
-    for c in extract_citations_ordered(text):
+    support_counts = {"direct": 0, "partial": 0, "background": 0,
+                      "contradicts": 0, "unverified": 0, "skipped": 0}
+    for c in extract_citations_ordered(text, skip_non_citations=True):
         sent = _anchor_sentence(text, c["pos"])
         para = _anchor_paragraph(text, c["pos"])
         for num in c["numbers"]:
             if not (1 <= num <= len(entries)):
                 continue
             e = entries[num - 1]
-            m = _claim_entry_match(e, sent, para)
-            is_mismatch = m["status"] == "mismatch"
-            if is_mismatch:
-                mismatch_count += 1
-            elif m["status"] == "skipped":
+            m = _claim_entry_support(e, sent, para)
+            st = m["support_status"]
+            support_counts[st] = support_counts.get(st, 0) + 1
+            if st == "contradicts":
+                contradicts_count += 1
+            elif st == "unverified":
+                unverified_count += 1
+            elif st == "skipped":
                 skipped_count += 1
             claims.append({
                 "marker": f"[{num}]", "ref_key": e.get("key", ""),
                 "ref_title": e.get("title", ""),
-                "sentence": sent[:240], "overlap_tokens": m["overlap_tokens"],
-                "match_status": m["status"], "match_basis": m["basis"],
-                "claim_entry_mismatch": is_mismatch,
+                "sentence": sent[:240],
+                "support_status": st, "match_status": st,
+                "evidence_depth": m["evidence_depth"],
+                "overlap_tokens": m["overlap_tokens"],
+                "match_basis": m["basis"],
+                "facets": m["facets"],
+                "claim_entry_mismatch": st == "contradicts",
                 "needs_review": m["needs_review"],
                 "reason": m["note"],
             })
 
     # optional CrossRef DOI verification (off by default, honest degradation)
+    # 1.5.0：三态语义 verified/mismatch/uncertainty + 原始 DOI 字符串 + 字段级修正
     doi_results = []
     network_fail_count = 0
-    if os.environ.get("WEEKLY_ALLOW_NETWORK") == "1" and entries:
-        result.setdefault("runtime", {})["network"] = "crossref_attempted"
-        for i, e in enumerate(entries, start=1):
-            doi = (e.get("doi") or "").strip()
-            if not doi or not _DOI_RE.match(doi):
-                doi_results.append({"number": i, "key": e.get("key", ""), "doi": doi,
-                                    "status": "skipped", "message": "无合法 DOI"})
-                continue
+    doi_tri = {"verified": 0, "mismatch": 0, "uncertainty": 0, "unchecked": 0, "skipped": 0}
+    doi_field_corrections = []
+    for i, e in enumerate(entries, start=1):
+        doi = (e.get("doi") or "").strip()
+        doi_raw = e.get("doi_raw") or doi
+        corrections = list(e.get("doi_field_corrections") or [])
+        for corr in corrections:
+            doi_field_corrections.append({"number": i, "key": e.get("key", ""),
+                                          **corr})
+        if not doi:
+            doi_tri["skipped"] += 1
+            doi_results.append({"number": i, "key": e.get("key", ""), "doi": doi,
+                                "doi_raw": doi_raw, "status": "skipped",
+                                "message": "条目无 DOI", "field_corrections": corrections})
+            continue
+        if not _DOI_RE.match(doi):
+            doi_tri["uncertainty"] += 1
+            doi_results.append({"number": i, "key": e.get("key", ""), "doi": doi,
+                                "doi_raw": doi_raw, "status": "uncertainty",
+                                "message": "DOI 格式非法，无法解析（保留原始字符串，不编造）",
+                                "field_corrections": corrections})
+            continue
+        if os.environ.get("WEEKLY_ALLOW_NETWORK") == "1":
             r = _crossref_check_doi(doi)
             if r["status"] == "error":
                 network_fail_count += 1
-            rec = {"number": i, "key": e.get("key", ""), "doi": doi, "status": r["status"],
-                   "message": r["message"], "crossref_title": r.get("title", ""),
-                   "crossref_year": r.get("year", "")}
-            if r["status"] == "verified" and r.get("title"):
-                sim = _title_similarity(e.get("title", ""), r["title"])
-                rec["title_similarity"] = round(sim, 3)
-                if sim < 0.35:
-                    rec["status"] = "mismatch"
-                    rec["message"] = f"条目题名与 CrossRef 题名相似度 {sim:.2f}，疑似元数据错配"
-                elif e.get("year") and r.get("year") and e.get("year") != r.get("year"):
-                    rec["year_mismatch"] = f"条目 {e.get('year')} vs CrossRef {r.get('year')}"
+            rec = _classify_crossref_tristate(doi, r, e)
+            rec.update({"number": i, "key": e.get("key", ""),
+                        "doi_raw": doi_raw, "field_corrections": corrections})
+            doi_tri[rec["status"]] = doi_tri.get(rec["status"], 0) + 1
             doi_results.append(rec)
+        else:
+            doi_tri["unchecked"] += 1
+            doi_results.append({"number": i, "key": e.get("key", ""), "doi": doi,
+                                "doi_raw": doi_raw, "status": "unchecked",
+                                "message": "离线模式未做 CrossRef 解析（三态核验仅在 "
+                                           "WEEKLY_ALLOW_NETWORK=1 时执行）",
+                                "field_corrections": corrections})
+    if os.environ.get("WEEKLY_ALLOW_NETWORK") == "1" and entries:
+        result.setdefault("runtime", {})["network"] = "crossref_attempted"
     else:
         result.setdefault("runtime", {})["network"] = "offline"
 
     payload = {"claims": claims, "doi_results": doi_results,
-               "mismatch_count": mismatch_count, "skipped_count": skipped_count,
+               "mismatch_count": contradicts_count, "contradicts_count": contradicts_count,
+               "unverified_count": unverified_count, "skipped_count": skipped_count,
+               "support_counts": support_counts,
+               "doi_tri_state": doi_tri,
+               "doi_field_corrections": doi_field_corrections,
                "network_fail_count": network_fail_count,
-               "note": ("分级离线论断-条目匹配判据（内容词重叠为主；作者姓氏+年份为辅；"
-                        "仅年份+出处等元数据的条目跳过不判） + 可选 CrossRef 核验"
-                        "（WEEKLY_ALLOW_NETWORK=1 开启；未开启或失败时如实标注，不编造核验结果）。")}
+               "note": ("论断支持五档（direct/partial/background/contradicts/unverified）"
+                        "+ evidence_depth（metadata/abstract/fulltext，离线仅前两者），"
+                        "按「主体—条件—方法—方向/数值—适用范围」拆句核对；"
+                        "contradicts 判 claim_entry_mismatch 并退出码 1，unverified 仅进 "
+                        "pending_human。DOI 三态：解析成功且题名一致=verified、题名不符="
+                        "mismatch、解析失败=uncertainty，保留原始 DOI 字符串并记录字段级修正"
+                        "（WEEKLY_ALLOW_NETWORK=1 开启；未开启或失败时如实标注，不编造）。")}
     C.write_json(wk_dir / "verification_claim.json", payload)
     result["verification"] = dict(result.get("verification") or {})
     result["verification"]["claim_verification"] = {
-        "checked": len(claims), "mismatch_count": mismatch_count,
-        "skipped": skipped_count,
+        "checked": len(claims), "mismatch_count": contradicts_count,
+        "unverified": unverified_count, "skipped": skipped_count,
+        "support_counts": support_counts,
         "doi_checked": len([d for d in doi_results
-                            if d.get("status") in ("verified", "mismatch", "unresolved")]),
-        "doi_mismatch": len([d for d in doi_results if d.get("status") == "mismatch"]),
+                            if d.get("status") in ("verified", "mismatch", "uncertainty")]),
+        "doi_mismatch": doi_tri["mismatch"], "doi_uncertainty": doi_tri["uncertainty"],
+        "doi_unchecked": doi_tri["unchecked"],
         "network_fail": network_fail_count,
     }
-    if mismatch_count:
+    if contradicts_count:
         result.setdefault("pending_human", []).append(
-            f"{mismatch_count} 处正文引用与所引条目内容词无重叠且上下文无作者姓氏+年份信号，"
-            "疑似论断-文献不匹配，需人工复核"
+            f"{contradicts_count} 处正文引用与所引条目论断方向冲突（contradicts，"
+            "否定词与条目内容词同句同从句），需人工复核"
             "（详见 work/verification_claim.json）。")
         result.setdefault("uncertainty", []).append(
-            "离线匹配判据只能检出疑似不匹配，不能证明匹配；逐句判定以人工复核为准。")
+            "离线判据只能检出疑似冲突，不能证明冲突；逐句判定以人工复核为准。")
+    if unverified_count:
+        result.setdefault("pending_human", []).append(
+            f"{unverified_count} 处引用离线证据不足（unverified：锚句与条目无内容词重叠、"
+            "上下文无作者姓氏+年份与背景词重叠），需人工复核"
+            "（详见 work/verification_claim.json）。")
     if skipped_count:
         result.setdefault("pending_human", []).append(
             f"{skipped_count} 处引用对应条目仅有年份/出处等元数据（无题名/摘要/关键词），"
@@ -1677,9 +2479,10 @@ def cmd_verify(wk_dir: Path, result: dict) -> dict:
         result.setdefault("degradations", []).append(
             f"CrossRef 核验 {network_fail_count} 次网络失败，已降级为离线判据并如实记录。")
     C.write_result(result)
-    print(json.dumps({"claims_checked": len(claims), "mismatch_count": mismatch_count,
-                       "skipped": skipped_count,
-                       "doi_checked": len(doi_results), "network_fail": network_fail_count},
+    print(json.dumps({"claims_checked": len(claims), "contradicts": contradicts_count,
+                       "unverified": unverified_count, "skipped": skipped_count,
+                       "support_counts": support_counts,
+                       "doi_tri_state": doi_tri, "network_fail": network_fail_count},
                       ensure_ascii=False))
     return payload
 
@@ -1835,25 +2638,178 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
               == "基于深度学习的文")
     cases.append(("cjk_title_prefix", None, None, "cjk_title_prefix"))
     (caught if cjk_ok else missed).append("cjk_title_prefix")
-    # 论断—条目匹配辅判据（1.4.2）：无题名条目靠作者姓氏+年份匹配；仅年份+出处条目跳过；
-    # 题名-only 且零重叠无姓氏信号仍判 mismatch
+    # 论断支持五档（1.5.0）：作者姓氏+年份 → partial 辅判据；元数据-only 条目跳过；
+    # 零证据 → unverified（待人工复核，不再判 mismatch 硬失败）
     ay_entry = entry("smith2020", "", "", "Smith, John and Doe, Jane", "2020")
-    m_ay = _claim_entry_match(ay_entry, "results were reported by Smith (2020)", "")
+    m_ay = _claim_entry_support(ay_entry, "results were reported by Smith (2020)", "")
     meta_only = entry("meta2021", "", "", "", "2021")
     meta_only["venue"] = "Some Journal"
-    m_skip = _claim_entry_match(meta_only, "anything about a result", "")
-    m_mis = _claim_entry_match(
+    m_skip = _claim_entry_support(meta_only, "anything about a result", "")
+    m_unv = _claim_entry_support(
         entry("gehring2017", "Convolutional sequence to sequence learning", "", "Gehring, J", "2017"),
         "At each step the model is auto-regressive",
         "The decoder produces output elements one at a time.")
     claim_match_ok = (
-        m_ay["status"] == "matched" and m_ay["basis"] == "author_year" and not m_ay["needs_review"]
-        and m_skip["status"] == "skipped" and m_skip["basis"] == "no_content_fields"
+        m_ay["support_status"] == "partial" and m_ay["basis"] == "author_year"
+        and not m_ay["needs_review"]
+        and m_skip["support_status"] == "skipped" and m_skip["basis"] == "no_content_fields"
         and not m_skip["needs_review"]
-        and m_mis["status"] == "mismatch" and m_mis["needs_review"]
+        and m_unv["support_status"] == "unverified" and m_unv["needs_review"]
+        and m_unv["evidence_depth"] == "none"
     )
     cases.append(("claim_entry_author_year_match", None, None, "claim_entry_author_year_match"))
     (caught if claim_match_ok else missed).append("claim_entry_author_year_match")
+    # 事务式重编号（1.5.0）：预期文本核验 + 一次性应用 + 应用后核验 + 失败不改原文
+    tx_base = "First claim [3]. Second claim [1]. Third claim [2]."
+    tx_edits = []
+    for m in _NUM_CITE_RE.finditer(tx_base):
+        num = _parse_marker_nums(m.group(1))[0]
+        tx_edits.append({"start": m.start(), "end": m.end(), "old_text": m.group(0),
+                         "new_text": f"[{num - 1 if num > 1 else 3}]",
+                         "old_numbers": [num], "new_numbers": [num - 1 if num > 1 else 3]})
+    tx_ok, tx_text, tx_err = _apply_marker_edits_transactional(tx_base, tx_edits)
+    bad_edits = [dict(tx_edits[0], old_text="[7]")]
+    tx_bad_ok, tx_bad_text, tx_bad_err = _apply_marker_edits_transactional(tx_base, bad_edits)
+    tx_ok_flag = (
+        tx_ok and tx_err == "" and tx_text == "First claim [2]. Second claim [3]. Third claim [1]."
+        and not tx_bad_ok and "expected_text_mismatch" in tx_bad_err
+        and tx_bad_text == tx_base
+        and _sha256_hex(tx_base) != _sha256_hex(tx_text)
+    )
+    cases.append(("renumber_transactional_apply_and_abort", None, None, "renumber_transactional_apply_and_abort"))
+    (caught if tx_ok_flag else missed).append("renumber_transactional_apply_and_abort")
+    # 编号碰撞检测（1.5.0）：不同 canonical 条目的旧编号映射到同一新编号 → 检出；
+    # 同一 canonical（去重合并）→ 合法不报
+    coll_edits = [
+        {"old_numbers": [1], "new_numbers": [2]},
+        {"old_numbers": [2], "new_numbers": [2]},
+    ]
+    coll_merged = [
+        {"old_numbers": [1], "new_numbers": [3]},
+        {"old_numbers": [2], "new_numbers": [3]},
+    ]
+    coll_ok = (
+        len(_detect_renumber_collisions(coll_edits, {1: 1, 2: 2})) == 1
+        and _detect_renumber_collisions(coll_merged, {1: 1, 2: 1}) == []
+    )
+    cases.append(("renumber_collision_detection", None, None, "renumber_collision_detection"))
+    (caught if coll_ok else missed).append("renumber_collision_detection")
+    # 已重排列表的再次 renumber 恒等路由（1.5.1 回归）：bibliography.json 已带
+    # renumbered/placed 标志时，正文编号指当前文末列表位置，不得再用原始索引
+    # canonical_of 路由（真实回归：insert [29] 后 renumber 把 deng2009imagenet
+    # 当成 sohl2015deep，静默调换文末列表 28/29 位置且不改正文）。
+    r_entries = [{"key": "x"}, {"key": "y"}]
+    r_bib_final = {"entries": r_entries, "renumbered": True}
+    r_dedup = {"canonical_of": [0, 0, 1], "original_keys": ["x", "x2", "y"]}
+    r_final = _renumber_routing(r_bib_final, r_dedup, r_entries)
+    r_first = _renumber_routing({"entries": r_entries}, r_dedup, r_entries)
+    rout_ok = (
+        r_final[3] is True
+        and r_final[0] == {1: 1, 2: 2}
+        and r_final[1] == {1: 1, 2: 2}
+        and r_final[2] == {1: 1, 2: 2}
+        and r_first[3] is False
+        and r_first[2].get(2) == 1   # merged-away dup (original idx 2) -> merged position 1
+        and r_first[2].get(3) == 2
+    )
+    cases.append(("renumber_final_order_identity_routing", None, None,
+                  "renumber_final_order_identity_routing"))
+    (caught if rout_ok else missed).append("renumber_final_order_identity_routing")
+    # first_seen 必须来自当前稿件正文而非 citations.json 旧快照（1.5.1 回归）：
+    # insert 后正文编号=最终列表位置，若读旧快照（原始编号空间）则 pos_to_new
+    # 与计划编辑编号空间不一致（真实回归：Fig [1] 被改成 [3]、列表错位）。
+    fs_text = "Claim [3]. Claim [1]. See Fig. [1] for details. Claim [2][1]."
+    fs_first, fs_seen = _first_seen_positions(fs_text, {1: 1, 2: 2, 3: 3},
+                                              {1: 1, 2: 2, 3: 3}, 3)
+    fs_ok = (fs_first == [3, 1, 2] and fs_seen == {1, 2, 3})
+    cases.append(("renumber_first_seen_from_current_text", None, None,
+                  "renumber_first_seen_from_current_text"))
+    (caught if fs_ok else missed).append("renumber_first_seen_from_current_text")
+    # 非引用数字排除（1.5.0）：方程号 [7] 不当作引用；真实引用照常提取
+    nc_text = "We follow equation [7] and also cite [1]."
+    nc_cites = extract_citations_ordered(nc_text, skip_non_citations=True)
+    nc_skips = extract_non_citation_markers(nc_text)
+    nc_ok = (
+        [c["numbers"] for c in nc_cites] == [[1]]
+        and len(nc_skips) == 1 and nc_skips[0]["marker"] == "[7]"
+        and extract_citations_ordered(nc_text) and len(extract_citations_ordered(nc_text)) == 2
+        and not _is_non_citation_marker(nc_text, nc_cites[0]["pos"])
+    )
+    cases.append(("non_citation_equation_marker_skipped", None, None, "non_citation_equation_marker_skipped"))
+    (caught if nc_ok else missed).append("non_citation_equation_marker_skipped")
+    # 论断支持五档 + evidence_depth（1.5.0）
+    five_direct = _claim_entry_support(
+        entry("d1", "Improving accuracy of deep models", "", "A, B", "2019"),
+        "The deep model improves accuracy to 92.1", "")
+    five_partial = _claim_entry_support(
+        entry("p1", "Improving accuracy of deep models", "", "A, B", "2019"),
+        "The system reaches high accuracy", "")
+    five_background = _claim_entry_support(
+        entry("b1", "Attention is all you need", "", "V, S", "2017"),
+        "BERT conditions on left and right context",
+        "The model needs attention in all layers")
+    five_contradicts = _claim_entry_support(
+        entry("c1", "Attention is all you need", "", "V, S", "2017"),
+        "Our model does not use attention", "")
+    five_unverified = _claim_entry_support(
+        entry("u1", "Attention is all you need", "", "V, S", "2017"),
+        "We obtain 80.5 accuracy", "Nothing relevant here")
+    five_acronym = _claim_entry_support(
+        entry("g1", "Bridging nonlinearities and stochastic regularizers with "
+                    "Gaussian error linear units", "", "H, G", "2016"),
+        "We use a GELU activation function", "")
+    five_depth = _claim_entry_support(
+        {"key": "ab1", "title": "Sequence learning",
+         "abstract": "This paper studies sequence learning with recall",
+         "authors": "S, B", "year": "2014", "fields": {}},
+        "Our sequence learning method improves recall", "")
+    five_ok = (
+        five_direct["support_status"] == "direct"
+        and five_partial["support_status"] == "partial"
+        and five_background["support_status"] == "background"
+        and five_contradicts["support_status"] == "contradicts"
+        and five_unverified["support_status"] == "unverified" and five_unverified["needs_review"]
+        and five_acronym["support_status"] == "direct" and five_acronym["basis"] == "acronym_match"
+        and five_depth["support_status"] == "direct"
+        and five_depth["evidence_depth"] == "abstract"
+        and all("facets" in r and "subject" in r["facets"] for r in
+                (five_direct, five_partial, five_contradicts))
+    )
+    cases.append(("five_tier_support_status", None, None, "five_tier_support_status"))
+    (caught if five_ok else missed).append("five_tier_support_status")
+    # DOI 三态 + 原始字符串保留 + 字段级修正（1.5.0）
+    doi_norm = _normalize_entry_doi("https://doi.org/10.1234/abc")
+    doi_tri_ok = (
+        doi_norm[0] == "10.1234/abc" and doi_norm[1] == "https://doi.org/10.1234/abc"
+        and len(doi_norm[2]) == 1 and doi_norm[2][0]["field"] == "doi"
+        and _classify_crossref_tristate("10.1/x",
+                                        {"status": "verified", "title": "Different title entirely", "year": "2020"},
+                                        {"title": "Original title", "year": "2020"})["status"] == "mismatch"
+        and _classify_crossref_tristate("10.1/x", {"status": "unresolved", "title": "", "year": ""},
+                                        {"title": "T", "year": "2020"})["status"] == "uncertainty"
+        and _classify_crossref_tristate("10.1/x", {"status": "error", "title": "", "year": ""},
+                                        {"title": "T", "year": "2020"})["status"] == "uncertainty"
+        and _classify_crossref_tristate("10.1/x",
+                                        {"status": "verified", "title": "Original title", "year": "2020"},
+                                        {"title": "Original title", "year": "2020"})["status"] == "verified"
+    )
+    cases.append(("doi_tri_state_and_raw_preserved", None, None, "doi_tri_state_and_raw_preserved"))
+    (caught if doi_tri_ok else missed).append("doi_tri_state_and_raw_preserved")
+    # 计划式编辑锚点（1.5.0）：quote 定位防漂移 + 零宽插入
+    anchor_text = "BERT improves accuracy substantially. [1]\nThe method also improves recall. [2]"
+    anchors = _build_anchors(anchor_text)
+    a0 = anchors[0]
+    loc_pos, loc_ok, loc_reason = _locate_anchor(anchor_text, a0)
+    d_pos, d_ok, d_reason = _locate_anchor(
+        "A totally different paragraph with no anchor quotes. [1]", a0)
+    inserted = (anchor_text[:loc_pos] + "[9]" + anchor_text[loc_pos:]) if loc_ok else ""
+    anchor_ok = (
+        len(anchors) == 2 and loc_ok and loc_reason == "located"
+        and loc_pos == a0["position"] and not d_ok and d_pos is None
+        and inserted and "[9]" in inserted and inserted.count("[") == anchor_text.count("[") + 1
+    )
+    cases.append(("anchor_build_locate_drift_insert", None, None, "anchor_build_locate_drift_insert"))
+    (caught if anchor_ok else missed).append("anchor_build_locate_drift_insert")
     # output_contract 回填真实值（1.4.2）：实际产物路径 / 合并后条目数 / 计算计数，不再 null/默认串
     demo_result = {
         "case_id": "case-1", "status": "ok", "summary": "s", "artifacts": [],
@@ -2153,7 +3109,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
 
     citation_map = []
     evidence = []
-    for i, c in enumerate(extract_citations_ordered(manuscript_text), start=1):
+    for i, c in enumerate(extract_citations_ordered(manuscript_text, skip_non_citations=True),
+                          start=1):
         nums = c["numbers"]
         for num in nums:
             if 1 <= num <= len(entries):
@@ -2216,7 +3173,10 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         "check_fail": verification.get("fail_count", 0),
         "check_warn": verification.get("warn_count", 0),
         "claim_entry_mismatch": claim_verif.get("mismatch_count", 0),
+        "claim_entry_unverified": claim_verif.get("unverified_count", 0),
         "claim_entry_skipped": claim_verif.get("skipped_count", 0),
+        "support_counts": claim_verif.get("support_counts", {}),
+        "doi_tri_state": claim_verif.get("doi_tri_state", {}),
         "ledger_csv": str(C.output_dir() / "ledger.csv"),
     }
     computed = {
@@ -2226,13 +3186,20 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     }
     contract_missing = _backfill_output_contract(result, contract, computed)
     uncited_keys = verification.get("uncited_entry_keys", []) or []
+    support_counts = claim_verif.get("support_counts", {}) or {}
     result["summary"] = (
         f"引用管理：{verification.get('entry_count', len(entries))} 条文献，"
         f"{verification.get('citation_count', 0)} 处引用，重复合并 {len(dedup)} 组，"
         f"未引用条目 {len(uncited_keys)} 条（保留并移至文末列表末尾，不计硬失败），"
         f"论断级重定位 {placement_summary.get('relocated', 0)} 处、"
-        f"needs_review {placement_summary.get('needs_review', 0)} 处，"
-        f"校验 fail {verification.get('fail_count', 0)}、warn {verification.get('warn_count', 0)}。"
+        f"needs_review {placement_summary.get('needs_review', 0)} 处；"
+        f"论断支持五档：direct {support_counts.get('direct', 0)}、"
+        f"partial {support_counts.get('partial', 0)}、"
+        f"background {support_counts.get('background', 0)}、"
+        f"contradicts {support_counts.get('contradicts', 0)}、"
+        f"unverified {support_counts.get('unverified', 0)}（unverified 待人工复核，"
+        f"不判硬失败）；校验 fail {verification.get('fail_count', 0)}、"
+        f"warn {verification.get('warn_count', 0)}。"
     )
     if uncited_keys:
         result.setdefault("pending_human", []).append(
@@ -2274,7 +3241,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         result.setdefault("uncertainty", []).append("存在未同步引用/重复条目/元数据缺失，详见 verification.json。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效文献条目，需人工确认文献库与稿件。")
-    result["runtime"]["script_versions"] = {"cite_py": "1.4.3"}
+    result["runtime"]["script_versions"] = {"cite_py": _VERSION}
     result["runtime"]["elapsed_seconds"] = result.get("runtime", {}).get("elapsed_seconds", 0)
     C.write_result(result)
     print(json.dumps({"status": status, "entries": len(entries), "dedup": len(dedup),
@@ -2287,7 +3254,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if not args or args[0] not in ("prepare", "dedup", "renumber", "place", "check", "verify", "selftest", "finalize"):
+    if not args or args[0] not in ("prepare", "dedup", "renumber", "place", "anchor", "insert",
+                                    "check", "verify", "selftest", "finalize"):
         print(__doc__)
         return 2
     cmd = args[0]
@@ -2314,11 +3282,25 @@ def main(argv=None):
         cmd_dedup(wk_dir, result)
         return 0
     if cmd == "renumber":
-        cmd_renumber(wk_dir, result)
-        return 0
+        outcome = cmd_renumber(wk_dir, result)
+        return 0 if outcome.get("ok") else 1
     if cmd == "place":
         cmd_place(wk_dir, result)
         return 0
+    if cmd == "anchor":
+        outcome = cmd_anchor(wk_dir, result,
+                             reapply=(len(args) > 1 and args[1] == "--reapply"))
+        return 0 if outcome.get("ok") else 1
+    if cmd == "insert":
+        anchor_id = args[1] if len(args) > 1 else None
+        number = None
+        if len(args) > 2:
+            try:
+                number = int(args[2])
+            except ValueError:
+                number = None
+        outcome = cmd_insert(wk_dir, result, anchor_id, number)
+        return 0 if outcome.get("ok") else 1
     if cmd == "check":
         verification = cmd_check(wk_dir, result)
         return 1 if verification.get("fail_count") else 0

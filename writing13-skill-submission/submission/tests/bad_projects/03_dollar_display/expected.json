@@ -1,0 +1,10 @@
+{
+  "desc": "故意用 $$...$$ 显示数学（LaTeX 文档不推荐、与行内数学混用易错）：文档本身能编译；repair --safe 应把成对 $$ 转换为 \\[...\\] 且不触碰行内 $...$，修复后 lint 零问题、重建通过。",
+  "first_build": "ok",
+  "repair_mode": "safe",
+  "expect_repair_actions": ["dollar_display"],
+  "no_dollar_after_repair": true,
+  "lint_clean_after_repair": true,
+  "rebuild": true,
+  "rebuild_expected": "ok"
+}

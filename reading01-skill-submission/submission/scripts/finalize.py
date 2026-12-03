@@ -95,6 +95,8 @@ def _build_primary_result(parsed: dict, out_dir: Path) -> dict:
             "confidence": t.get("confidence", ""),
             "ncols": t.get("ncols"),
             "rows": t.get("rows"), "text": t.get("text", ""),
+            "cells": t.get("cells"),
+            "cell_semantics": t.get("cell_semantics", ""),
             "spans": t.get("spans", []),
             "continuation_group": t.get("continuation_group"),
             "continuation_part": t.get("continuation_part"),
@@ -223,10 +225,15 @@ def _build_evidence(parsed: dict, corpus: str, chrome_corpus: str = "") -> list:
     for s in parsed.get("sections", []):
         if s.get("synthetic"):
             continue
-        quote = s["heading"]
+        # Quote the verbatim source block, not the de-spaced display heading:
+        # letterspaced headings ("1 I NTRODUCTION") never match their cleaned
+        # label ("1 INTRODUCTION") and would fail the verbatim-quote check.
+        block_id = s.get("block", "")
+        quote = str(block_text.get(block_id, "")).strip() or s["heading"]
         ev.append({
-            "id": f"E{len(ev)+1}", "claim": f"章节：{quote}",
-            "quote": quote, "locator": f"paper p.{s['page']} [{s.get('block','')}]",
+            "id": f"E{len(ev)+1}", "claim": f"章节：{s['heading']}",
+            "quote": quote, "locator": f"paper p.{s['page']} [{block_id}]",
+            "blocks": [block_id] if block_id else [],
             "kind": "direct", "verified": _match_quote(quote, corpus),
         })
     for t in parsed.get("tables", []):
@@ -1212,10 +1219,9 @@ def main():
     verified = sum(1 for e in evidence if e.get("verified"))
     checks.append({"id": "C1", "name": "quote 逐字匹配与物理页码范围", "checked": total_ev,
                    "passed": verified, "failed": total_ev - verified})
-    # PPT/outline are optional demonstrations, not prerequisites for PDF parsing.
     files = [out_dir / "result.json", out_dir / "extracted_text.md", out_dir / "extracted_chrome.md"]
     present = [f for f in files if f.exists()]
-    checks.append({"id": "C2", "name": "核心解析产物存在（PPT 可选）", "checked": len(files),
+    checks.append({"id": "C2", "name": "核心解析产物存在", "checked": len(files),
                    "passed": len(present), "failed": len(files) - len(present)})
     fields_ok = all(key in result for key in C._RESULT_FIELDS)
     contract_ok = result.get("output_contract") == contract
@@ -1239,6 +1245,16 @@ def main():
     checks.append({"id": "C7", "name": "表格答案 table/row/column/value 一致性",
                    "checked": len(table_results), "passed": table_passed,
                    "failed": len(table_results) - table_passed})
+    # 模型复审 change_log：解析异常项由 Agent 复核（confirmed/corrected/dismissed）。
+    # 未复核项只记 warning，不判失败——它提醒人工复核，而非阻断提交。
+    changes = result.get("changes", []) if isinstance(result.get("changes"), list) else []
+    changes = [c for c in changes if isinstance(c, dict)]
+    pending_changes = [c for c in changes if c.get("status") == "pending_review"]
+    bad_changes = [c for c in changes
+                   if c.get("status") not in ("pending_review", "confirmed", "corrected", "dismissed")]
+    checks.append({"id": "C8", "name": "模型复审 change_log（解析异常项复核状态）",
+                   "checked": len(changes), "passed": len(changes) - len(pending_changes) - len(bad_changes),
+                   "failed": 0, "warnings": len(pending_changes) + len(bad_changes)})
     fail_count = sum(c["failed"] for c in checks)
     warn_count = sum(c.get("warnings", 0) for c in checks)
     result["verification"] = {"checks": checks, "fail_count": fail_count, "warn_count": warn_count}
@@ -1316,11 +1332,13 @@ def main():
     result["status"] = status
 
     if not _has_contract_value(contract_summary):
+        scope = src.get("page_scope")
+        scope_text = f"，按解析预算只解析 {len(scope)} 页（{scope}）" if scope else ""
         result["summary"] = (
-            f"解析 {src.get('pages', 0)} 页、{len(parsed.get('blocks', []))} 个区块；"
+            f"解析 {src.get('pages', 0)} 页{scope_text}、{len(parsed.get('blocks', []))} 个区块；"
             f"parse.status={parse_status}，case_status={case_status}；"
             f"结构覆盖 {result['coverage']['done']}/{result['coverage']['required']}，"
-            f"证据核验 {verified}/{total_ev}。PPT 为可选演示，不影响核心解析。"
+            f"证据核验 {verified}/{total_ev}。"
         )
 
     # Preserve Agent-reported uncertainty and add concrete geometry caveats.
@@ -1401,8 +1419,7 @@ def main():
     result["runtime"]["elapsed_seconds"] = round(float(previous_elapsed) + time.time() - t0, 1)
     result["runtime"]["finalize_seconds"] = round(time.time() - t0, 1)
     result["runtime"]["script_versions"] = {
-        "_common": "1.10.5", "parse_pdf": "1.10.5", "build_deck": "1.1",
-        "render_preview": "1.1", "finalize": "1.10.5",
+        "_common": "1.10.7", "parse_pdf": "1.10.7", "finalize": "1.10.7",
     }
 
     C.write_result(result)

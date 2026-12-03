@@ -109,10 +109,8 @@
           "type": "string"
         },
         "deck_path": {
-          "type": "string"
-        },
-        "evidence_map_path": {
-          "type": "string"
+          "type": "string",
+          "description": "仅当题面明确要求演示文稿时由 Agent 产出；解析主路径不依赖它"
         }
       }
     },

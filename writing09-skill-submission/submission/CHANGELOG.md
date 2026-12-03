@@ -1,6 +1,36 @@
 # CHANGELOG
 
-## 2.5.0（当前）
+## 2.6.1（当前）
+
+针对 Adam 论文真实材料全新自测（skill-tests3/writing09/input-new：config.yaml + notes.md〔adam.txt 第 6 节逐字摘录〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build 两轮→finalize）发现并修复：
+
+- **> 引文行不参与数值/版本/比例溯源**：引文是材料原文逐字摘录，但 `_extract_prose_numbers/_extract_prose_versions/_extract_prose_ratios` 仍扫描引文行，把 784/10,000/5-10x/2/1000/2015 等原文数字误报 N01（与 W01/humanize 对引文行豁免的设计矛盾）。修复后引文行逐字保留且零误报。
+- **M01 占位符整词匹配**：PLACEHOLDER_RE 的 NA/N/A 无词边界，命中 convolutional/alternating/unavailable 内部的 "na"（真实材料 4 处误报）。拉丁短词（XX/TBD/TODO/N/A/NA/unknown/placeholder）改为整词匹配。
+- **5x5/3x3 形状数值不逃逸**：num_token_spans 把「x/× 后跟数字」的写法当标识符跳过，无来源核尺寸逃过 N01；现按单位写法参与溯源（selftest：卷积核大小为 5x5 → N01）。
+- **Algorithm/Eq./Listing 编号豁免**：与图表号同类；此前 Algorithm 1 的 "1" 经 rounds_to 容差误映射到 β2=0.999 等无关事实，现按标识符豁免。
+- **"tested" 形容词不再绑定 test 作用域**：the tested machine learning problems 曾把默认 α=0.001 抽成 test 专用值（可致 T02 假歧义）；只保留 tested on/against/with 的评测动词用法。
+- **humanize 句首大写**：In order to 位于句首（行首/句点后）替换为 To，不再产出 ". to make ..." 小写句首病句。
+- **V-VAGUE/V-STYLE 零命中台账**：build 每轮都执行扫描，零命中也写 checked=1/passed=1；干净终稿的 verification.checks 不再缺这两条（SKILL 承诺逐项写入）。
+- **quote_status 持久化**：build 每轮把 verified/repaired/unverified 写回 facts.json/state.json，交付 fact_map.json 逐条带 quote_status（此前仅在异常时落盘，全过时字段缺失）。
+- **selftest 76 → 83 例**：新增引文行数值/版本豁免、5x5 N01、Algorithm 编号豁免、NA 词边界正反例、句首 In order to 回归用例。
+
+验证（adam-methods-001）：26 事实/0 冲突/1 缺口（setup：论文未报告硬件/软件/种子，如实标 partial 并进 missing_information/pending_human）；终稿 10/10 数值溯源、0 N01/V01/W01/P02/D0x/R01、26/26 quote 空白规范化后逐字命中 adam.txt 原文、coverage.files_read=config.yaml/notes.md/train.log；W01 对 approximately/several 自写句拦截、引文行豁免验证通过；humanize 只动自写句（引文行/代码块不动）验证通过；CIFAR-10/c64-c64-c128-1000/arXiv:1412.6980/DOI 10.48550/arXiv.1412.6980/日期 2014-12-22/Figure 3/Algorithm 1 全部豁免不误报。
+
+## 2.6.0
+
+写作09 竞争情报提炼优化（情报来源：CFZWzsc 引文逐字闸门、Sumnesoon 含糊词检测、Quanta-Byte 标识符豁免、cz-ssb/gelandema 故障注入自测）：
+
+- **W01 含糊词拦截（fail）**：build 对正文自写句扫描「适当/若干/较大/较多/大致/大约/大概/略微/稍微/approximately/approx/several/roughly/numerous/a number of 等」模糊量词并判 fail；`>` 引文行与代码块不检查（材料原文逐字保留）。
+- **humanize 去模板化（自动修复）**：build 先对自写句删除/替换「值得注意的是/值得一提/It is worth noting that/delve into/dive into/robust and reliable/in order to」等 AI 腔模板，只动自写句（引文行/代码块不动），修改逐条写入 review.md 与 result.changes；不引入新数值，不影响 N01 溯源。
+- **N01 标识符豁免白名单**：模型名/数据集名（ResNet-50/CIFAR-10/GPT-2/stage-1）、DOI（10.1145/…）、arXiv 编号（2005.14165v4）、日期（2024-01-15、2024 年 1 月 15 日）、图表号（图 3/Table 2/图 1-2）不参与数值溯源，降误报；其后的普通数值照常拦（selftest：`ResNet-50 的主干深度为 64` 仍 N01）。
+- **quote 逐字纪律（Q01）**：build 对全部事实 quote 做空白规范化子串找回校验（保留连字符的严格匹配 + 软连字符拼合回退），失败退回 file:line 原文行重取（repaired），仍失败标 `quote_status=unverified` 并写 Q01（warn）+ finalize 的 uncertainty；参数表新增 quote 列（CSV/MD 完整、result.json 截 80 字符保精简）。修复 `normalize_quote` 吞行尾破折号导致「Arithmetic 2D-」类逐字 quote 假阴性的缺陷。
+- **coverage.files_read/files_not_read**：按 extract 的逐文件读取状态列出材料读取/未读取清单。
+- **verification.checks 扩充**：新增 `V-VAGUE`（无含糊词）、`V-STYLE`（AI 腔已去除）、`V-QUOTE`（quote 为原文连续片段）。
+- **故障注入自测**：selftest 59 → 76 例全过（新增含糊词×2/引文行豁免/标识符豁免×2/豁免后普通数值、humanize 只动自写句×6、quote 逐字/伪造/退回重取/无法找回×5）。
+- **docs/usage-gain.md**：gpt3-methods-001 真实案例「无校验基线 vs 本包」对照：基线稿 6 fail（N01×1/W01×2/P02×1/D02×2）+3 warn（M01×2/Q01×1）全被拦下，修正稿 18/18 数值溯源、174/174 quote 命中、0 误报。
+- 版本号 2.6.0（SKILL.md frontmatter / methods.py / script_versions）。
+
+## 2.5.0
 
 针对平台 standalone judge 崩溃（"Standalone evaluation failed: RuntimeError"，9 次 evaluation_error）的稳健性修复：
 

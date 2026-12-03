@@ -289,11 +289,9 @@
     "requests": 0,
     "elapsed_seconds": 0,
     "script_versions": {
-      "_common": "1.10",
-      "parse_pdf": "1.10",
-      "build_deck": "1.1",
-      "render_preview": "1.1",
-      "finalize": "1.10"
+      "_common": "1.10.7",
+      "parse_pdf": "1.10.7",
+      "finalize": "1.10.7"
     }
   },
   "output_contract": {

@@ -2,20 +2,34 @@
 # -*- coding: utf-8 -*-
 """_checks.py — 学术语言润色的机械核验引擎（被 polish.py 调用）。
 
-内容：保护性 span 检测、切句/切段、限定强度守恒（双向）、否定范围、
-术语表回扫、修改记录五要素、verify / repair / selftest、多文种混排检测。
+内容：保护性 span 检测、切句/切段、限定强度守恒（L1–L5 五级阶梯，双向）、
+因果升降格（双向）、否定范围（含辖域精确对）、同义替换黑名单、新增数字溯源
+（number_fabricated）、术语表回扫、修改记录五要素 + 相似度阈值
+（<0.30 判 rewrite_not_edit、grammar 类改动 <0.75 判 type_mismatch）、
+no-change 覆盖度行、verify / repair / selftest、多文种混排检测。
 纯 Python 标准库；无 import 副作用；所有入口恒不抛异常。
 """
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from pathlib import Path
 
 import _common as C
 
-VERSION = "1.3.3"
+VERSION = "1.4.1"
+
+# 相似度阈值（difflib.SequenceMatcher.ratio，0–1）：
+# 整句相似度 <0.30 → 该条修改是整句重写冒充最小编辑（rewrite_not_edit，fail）；
+# type=grammar 的修改整句相似度 <0.75 → 差异超过语法级改动合理范围（type_mismatch，fail）。
+REWRITE_SIM_THRESHOLD = 0.30
+GRAMMAR_SIM_THRESHOLD = 0.75
+# 相似度检查的最小比较长度（归一化字符数）：过短片段（如单介词替换）比率噪声大，跳过。
+SIM_MIN_LEN = 10
+
+_LEVEL_ORDER = {"L1": 1, "L2": 2, "L3": 3, "L4": 4, "L5": 5}
 
 # ---------------------------------------------------------------------------
 # Protected span detection
@@ -138,6 +152,26 @@ def _add_span(spans: list, seen: set, s: str, typ: str) -> None:
     if s and s not in seen:
         spans.append({"span": s, "type": typ})
         seen.add(s)
+
+
+def _protected_present(span: str, typ: str, text: str) -> bool:
+    """保护 span 的逐字存在性检查（修复子串掩盖漏报）。
+
+    - number/number_unit：span 必须作为独立数字出现，两侧不得是数字字符。
+      修复裸数字 span 被更长数字掩盖的漏报：原稿 "4× upscaling ... [49]" 被改成
+      "8× ... [49]" 时，朴素子串查找会在 "[49]" 里找到 "4" 而放行；按数字边界
+      匹配后 "4" 在 "49" 中不成立，protected_changed=4 正确触发。
+    - figure_ref：span 之后不得紧跟字母/数字，防止 "Figure 1" 被 "Figure 10"
+      掩盖。
+    - 其余类型（citation/formula 等多字符 span）保持逐字子串检查。
+    """
+    if not span:
+        return False
+    if typ in ("number", "number_unit"):
+        return bool(re.search(r"(?<!\d)" + re.escape(span) + r"(?!\d)", text))
+    if typ == "figure_ref":
+        return bool(re.search(re.escape(span) + r"(?![a-z0-9])", text, re.IGNORECASE))
+    return span in text
 
 
 def detect_script_mix(text: str) -> list:
@@ -326,7 +360,7 @@ def _occurrences(text: str, term: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Hedge / negation checks
+# Hedge / negation / semantic-conservation checks
 # ---------------------------------------------------------------------------
 
 def _term_hits(text: str, terms) -> set:
@@ -344,6 +378,20 @@ def _term_hits(text: str, terms) -> set:
     return hits
 
 
+def _dedupe_problems(problems: list) -> list:
+    """同一错误码只保留一条（优先保留带细节的 'code=detail' 条目）。"""
+    best, order = {}, []
+    for p in problems:
+        code = str(p).split("=", 1)[0]
+        if code in best:
+            if "=" in str(p):
+                best[code] = p
+        else:
+            best[code] = p
+            order.append(code)
+    return [best[c] for c in order]
+
+
 def _hedge_flips(original: str, polished: str, weak: set, strong: set) -> list:
     """Detect weak->strong (strengthened) and strong->weak (weakened) at the given
     sentence level. Both directions are '没改坏' violations."""
@@ -359,15 +407,214 @@ def _hedge_flips(original: str, polished: str, weak: set, strong: set) -> list:
     return issues
 
 
+def _level_term_counts(text: str, terms) -> dict:
+    """逐词统计层级术语出现次数（术语可在同句内重复出现）。"""
+    deltas = {}
+    for t in (str(t) for t in (terms or [])):
+        if not t:
+            continue
+        n = _occurrences(text, t)
+        if n:
+            deltas[t] = n
+    return deltas
+
+
+def _hedge_ladder_issues(original: str, polished: str, weak: set, strong: set,
+                         ladder: dict) -> list:
+    """限定强度五级阶梯（L1 最确定 → L5 最弱）：同一句子内出现的最强层级
+    发生任何方向的漂移都判 fail（hedge_strengthened / hedge_weakened）。
+    兼容旧强弱集合（weak/strong 词汇表双向检查）；ladder 缺失时仅用旧规则。
+
+    另做次数级漂移检查（防同级第二词掩盖单处升降格）：同一层级术语次数减少
+    且更弱层级术语次数增加 → hedge_weakened；更弱层级减少且更强层级增加 →
+    hedge_strengthened。例："we will focus ... and will not discuss" 的
+    第一处 will→may 会被第二个 will 掩盖最强层级不漂移，次数级检查仍能抓出。
+    只做单向判定（仅一侧出现新增层级），双向同时出现时交给最强层级规则，
+    避免误报；同级替换（may→might）次数不跨级，不报。
+    """
+    problems = []
+    problems.extend(_hedge_flips(original, polished, weak, strong))
+    if isinstance(ladder, dict) and ladder:
+        o_hits = {lv: _term_hits(original, terms)
+                  for lv, terms in ladder.items() if isinstance(terms, list)}
+        p_hits = {lv: _term_hits(polished, terms)
+                  for lv, terms in ladder.items() if isinstance(terms, list)}
+
+        def _strongest(hits: dict):
+            lvs = [lv for lv, h in hits.items() if h]
+            if not lvs:
+                return None, None
+            lv = min(lvs, key=lambda x: _LEVEL_ORDER.get(x, 9))
+            return lv, sorted(hits[lv])[0]
+
+        o_lv, o_term = _strongest(o_hits)
+        p_lv, p_term = _strongest(p_hits)
+        if o_lv and p_lv and o_lv != p_lv:
+            o_rank = _LEVEL_ORDER.get(o_lv, 9)
+            p_rank = _LEVEL_ORDER.get(p_lv, 9)
+            if p_rank < o_rank:
+                problems.append(f"hedge_strengthened={o_term}({o_lv})->{p_term}({p_lv})")
+            else:
+                problems.append(f"hedge_weakened={o_term}({o_lv})->{p_term}({p_lv})")
+        # 次数级漂移补漏：同层术语次数减少 + 更弱/更强层新增（单向）
+        o_counts = {lv: _level_term_counts(original, terms)
+                    for lv, terms in ladder.items() if isinstance(terms, list)}
+        p_counts = {lv: _level_term_counts(polished, terms)
+                    for lv, terms in ladder.items() if isinstance(terms, list)}
+        for lv in sorted(o_counts, key=lambda x: _LEVEL_ORDER.get(x, 9)):
+            removed = [t for t, n in o_counts[lv].items() if p_counts.get(lv, {}).get(t, 0) < n]
+            if not removed:
+                continue
+            rk = _LEVEL_ORDER.get(lv, 9)
+            up = {l2: [t for t, n in p_counts[l2].items() if o_counts.get(l2, {}).get(t, 0) < n]
+                  for l2 in p_counts if _LEVEL_ORDER.get(l2, 9) < rk}
+            down = {l2: [t for t, n in p_counts[l2].items() if o_counts.get(l2, {}).get(t, 0) < n]
+                    for l2 in p_counts if _LEVEL_ORDER.get(l2, 9) > rk}
+            up = {l2: ts for l2, ts in up.items() if ts}
+            down = {l2: ts for l2, ts in down.items() if ts}
+            if down and not up:
+                l2 = sorted(down, key=lambda x: _LEVEL_ORDER.get(x, 9))[0]
+                problems.append(
+                    f"hedge_weakened={sorted(removed)[0]}({lv})->{sorted(down[l2])[0]}({l2})")
+            elif up and not down:
+                l2 = sorted(up, key=lambda x: _LEVEL_ORDER.get(x, 9))[0]
+                problems.append(
+                    f"hedge_strengthened={sorted(removed)[0]}({lv})->{sorted(up[l2])[0]}({l2})")
+    return _dedupe_problems(problems)
+
+
+def _causal_pair_issues(original: str, polished: str, causal_pairs: list) -> list:
+    """双向因果升降格：关联词（associated with 等）→ 因果词（causes 等）判
+    causal_strengthened；反向判 causal_weakened。只在该词对中一侧被删且另一侧
+    新出现时报告（两侧同现或同侧替换不报）。"""
+    problems = []
+    for pair in causal_pairs or []:
+        weak_terms = pair.get("weak", []) if isinstance(pair, dict) else []
+        strong_terms = pair.get("strong", []) if isinstance(pair, dict) else []
+        o_w = _term_hits(original, weak_terms)
+        o_s = _term_hits(original, strong_terms)
+        p_w = _term_hits(polished, weak_terms)
+        p_s = _term_hits(polished, strong_terms)
+        if (o_w - p_w) and (p_s - o_s):
+            problems.append(f"causal_strengthened={sorted(o_w - p_w)[0]}->{sorted(p_s - o_s)[0]}")
+        if (o_s - p_s) and (p_w - o_w):
+            problems.append(f"causal_weakened={sorted(o_s - p_s)[0]}->{sorted(p_w - o_w)[0]}")
+    return _dedupe_problems(problems)
+
+
+def _phrase_hit(text: str, phrase: str) -> bool:
+    """多词短语的整词匹配（大小写不敏感）：'is excluded' 不会命中
+    'cannot be excluded' 内部的子串。"""
+    if not phrase:
+        return False
+    return bool(re.search(r"\b" + re.escape(phrase) + r"\b", text, re.IGNORECASE))
+
+
+def _negation_scope_issues(original: str, polished: str, neg_pairs: list) -> list:
+    """否定辖域精确对：not all≠none、did not show≠showed no、
+    cannot be excluded≠is excluded。一侧被删且另一侧新出现（任意方向）都判
+    negation_scope_changed（fail）。"""
+    problems = []
+    for pair in neg_pairs or []:
+        if not isinstance(pair, dict):
+            continue
+        a = str(pair.get("a", ""))
+        b = str(pair.get("b", ""))
+        if not a or not b:
+            continue
+        a_o, b_o = _phrase_hit(original, a), _phrase_hit(original, b)
+        a_p, b_p = _phrase_hit(polished, a), _phrase_hit(polished, b)
+        if (a_o and not a_p) and (not b_o and b_p):
+            problems.append(f"negation_scope_changed={a}->{b}")
+        if (b_o and not b_p) and (not a_o and a_p):
+            problems.append(f"negation_scope_changed={b}->{a}")
+    return _dedupe_problems(problems)
+
+
+def _synonym_blacklist_issues(original: str, polished: str, blacklist: list) -> list:
+    """同义替换黑名单（双向）：validate≠verify、estimate≠calculate、
+    significant≠important 等。一侧被删且另一侧新出现判 synonym_blacklist（fail）。"""
+    problems = []
+    for pair in blacklist or []:
+        if not isinstance(pair, dict):
+            continue
+        terms = pair.get("terms", [])
+        counters = pair.get("counterparts", [])
+        o_t = _term_hits(original, terms)
+        o_c = _term_hits(original, counters)
+        p_t = _term_hits(polished, terms)
+        p_c = _term_hits(polished, counters)
+        if (o_t - p_t) and (p_c - o_c):
+            problems.append(f"synonym_blacklist={sorted(o_t - p_t)[0]}->{sorted(p_c - o_c)[0]}")
+        if (o_c - p_c) and (p_t - o_t):
+            problems.append(f"synonym_blacklist={sorted(o_c - p_c)[0]}->{sorted(p_t - o_t)[0]}")
+    return _dedupe_problems(problems)
+
+
+def _number_fabricated(original_text: str, polished_text: str) -> list:
+    """新增数字必须能溯源：改文中出现的数字/单位 span（number、number_unit）
+    必须逐字出现在原文同段内，否则判 number_fabricated（fail）。
+    段级对照（保守）：数字在段内换位不误报，凭空出现的新数字必报。"""
+    orig_nums = {sp["span"] for sp in find_protected_spans(original_text)
+                 if sp["type"] in ("number", "number_unit")}
+    problems = []
+    for sp in find_protected_spans(polished_text):
+        if sp["type"] in ("number", "number_unit") and sp["span"] not in orig_nums:
+            problems.append(f"number_fabricated={sp['span']}")
+    return problems
+
+
 def _negation_removed(original: str, polished: str) -> bool:
     return bool(_NEGATION_RE.search(original)) and not bool(_NEGATION_RE.search(polished))
 
 
-def _sentence_checks(orig: str, pol: str, weak: set, strong: set) -> list:
+def _sentence_checks(orig: str, pol: str, res: dict) -> list:
+    """句级语义守恒检查（限定阶梯 + 因果升降格 + 否定范围/辖域 + 同义替换黑名单）。"""
     problems = []
-    problems.extend(_hedge_flips(orig, pol, weak, strong))
+    problems.extend(_hedge_ladder_issues(orig, pol, res["weak"], res["strong"], res["ladder"]))
     if _negation_removed(orig, pol):
         problems.append("negation_removed")
+    problems.extend(_negation_scope_issues(orig, pol, res["neg_pairs"]))
+    problems.extend(_causal_pair_issues(orig, pol, res["causal_pairs"]))
+    problems.extend(_synonym_blacklist_issues(orig, pol, res["blacklist"]))
+    return _dedupe_problems(problems)
+
+
+def load_semantic_resources(skill_root: Path) -> dict:
+    """加载语义守恒资源：hedging_lexicon.json（weak/strong + L1–L5 阶梯 +
+    因果词对 + 否定辖域对）+ synonym_blacklist.json。"""
+    lexicon = C.read_json(skill_root / "resources" / "hedging_lexicon.json", {})
+    weak = set(lexicon.get("weak_hedging", []))
+    strong = set(lexicon.get("strong_definite", []))
+    ladder = {str(k): v for k, v in lexicon.get("hedge_ladder", {}).items()
+              if isinstance(v, list)}
+    causal_pairs = [p for p in lexicon.get("causal_pairs", []) if isinstance(p, dict)]
+    neg_pairs = [p for p in lexicon.get("negation_scope_pairs", []) if isinstance(p, dict)]
+    blacklist = [p for p in C.read_json(skill_root / "resources" / "synonym_blacklist.json", {})
+                 .get("pairs", []) if isinstance(p, dict)]
+    return {"weak": weak, "strong": strong, "ladder": ladder,
+            "causal_pairs": causal_pairs, "neg_pairs": neg_pairs, "blacklist": blacklist}
+
+
+def _similarity(a: str, b: str) -> float:
+    """difflib.SequenceMatcher 字符级相似度（0–1），先在 normalize_quote 下归一。"""
+    a = C.normalize_quote(a)
+    b = C.normalize_quote(b)
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def _similarity_problems(sim: float, etype: str) -> list:
+    """相似度阈值：整句相似度 <0.30 判 rewrite_not_edit；grammar 类改动
+    相似度 <0.75 判 type_mismatch（差异超过语法级改动的合理范围）。"""
+    problems = []
+    if sim < REWRITE_SIM_THRESHOLD:
+        problems.append(f"rewrite_not_edit(sim={sim:.2f})")
+    if str(etype) == "grammar" and sim < GRAMMAR_SIM_THRESHOLD:
+        problems.append(f"type_mismatch(sim={sim:.2f},type=grammar)")
     return problems
 
 
@@ -375,8 +622,16 @@ def _sentence_checks(orig: str, pol: str, weak: set, strong: set) -> list:
 # verify
 # ---------------------------------------------------------------------------
 
+_SENT_POS_RE = re.compile(r"^(seg-\d+)-s(\d+)$")
+
+
 def _check_changes(changes: list, edit_types: set, segments: list, polished_map: dict) -> tuple:
-    """Return (checks, issues, warnings) for the change-record table."""
+    """Return (checks, issues, warnings) for the change-record table.
+
+    除五要素与可回溯外，还做相似度阈值检查：修改位置能映射到单句时用整句对
+    比较（<0.30 判 rewrite_not_edit；grammar 类 <0.75 判 type_mismatch），
+    否则退化为原文/改文字段对比较（片段过短则跳过，避免单介词替换误报）。
+    """
     checks, issues, warnings = [], [], []
     seg_texts = {s["id"]: s["text"] for s in segments}
     for c in changes:
@@ -384,8 +639,9 @@ def _check_changes(changes: list, edit_types: set, segments: list, polished_map:
         for f in ("position", "original", "revised", "type", "reason"):
             if not str(c.get(f, "")).strip():
                 problems.append(f"missing_{f}")
-        if c.get("type") and c["type"] not in edit_types:
-            problems.append(f"unmapped_edit_type={c.get('type')}")
+        ctype = str(c.get("type", ""))
+        if ctype and ctype not in edit_types:
+            problems.append(f"unmapped_edit_type={ctype}")
         # traceability: original must be verbatim (normalized) in the source,
         # revised must be verbatim (normalized) in the polished text.
         pos = str(c.get("position", ""))
@@ -398,10 +654,48 @@ def _check_changes(changes: list, edit_types: set, segments: list, polished_map:
             warnings.append(f"unverifiable_original={pos}")
         if rev and C.normalize_quote(rev) not in C.normalize_quote(dst_text):
             warnings.append(f"unverifiable_revised={pos}")
+        # no_change 行只允许原文==改文（覆盖度证据，不允许冒充真实修改）
+        if ctype == "no_change" and C.normalize_quote(orig) != C.normalize_quote(rev):
+            problems.append("no_change_mismatch")
+        # 相似度阈值：优先整句对照，无法映射到单句时退化为字段片段对照
+        cmp_o, cmp_r, sentence_scoped = orig, rev, False
+        m = _SENT_POS_RE.match(pos)
+        if m and seg:
+            sid2, idx = m.group(1), int(m.group(2)) - 1
+            orig_sents = [x["text"] for x in seg.get("sentences", [])]
+            pol_sents = _split_sentences(polished_map.get(sid2, seg["text"]))
+            if orig_sents and len(orig_sents) == len(pol_sents) and 0 <= idx < len(orig_sents):
+                cmp_o, cmp_r, sentence_scoped = orig_sents[idx], pol_sents[idx], True
+        if min(len(C.normalize_quote(cmp_o)), len(C.normalize_quote(cmp_r))) >= SIM_MIN_LEN:
+            sim = _similarity(cmp_o, cmp_r)
+            problems.extend(_similarity_problems(sim, ctype))
         checks.append({"id": pos or f"change-{len(checks) + 1}", "pass": not problems,
                        "problems": problems})
         issues.extend(problems)
     return checks, issues, warnings
+
+
+def _build_no_change_rows(segments: list, polished_map: dict) -> list:
+    """未改句也留 no-change 行（覆盖度证据）：整段未改时留段级行；段内有改时
+    对逐句映射成功的未改句留句级行。行不进 result.changes，只在 changes.csv
+    与 before_after.md 附录输出。"""
+    rows = []
+    for s in segments:
+        sid = s["id"]
+        pol = polished_map.get(sid, "")
+        if C.normalize_quote(pol) == C.normalize_quote(s["text"]):
+            rows.append({"position": sid, "original": s["text"], "revised": pol or s["text"],
+                         "type": "no_change", "reason": "本段未做任何修改（原样交付，覆盖度证据）。"})
+            continue
+        orig_sents = [x["text"] for x in s.get("sentences", [])]
+        pol_sents = _split_sentences(pol)
+        if orig_sents and len(orig_sents) == len(pol_sents):
+            for i, (o, p) in enumerate(zip(orig_sents, pol_sents)):
+                if C.normalize_quote(o) == C.normalize_quote(p):
+                    rows.append({"position": f"{sid}-s{i + 1:02d}", "original": o,
+                                 "revised": p, "type": "no_change",
+                                 "reason": "本句未做修改（覆盖度证据）。"})
+    return rows
 
 
 _ACRONYM_RE = re.compile(r"\b[A-Z]{2,}\b")
@@ -474,9 +768,7 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
     polished_segs = polished_data.get("segments", [])
     changes_data = C.read_json(wk_dir / "changes.json", {})
     changes = changes_data.get("changes", [])
-    lexicon = C.read_json(skill_root / "resources" / "hedging_lexicon.json", {})
-    weak = set(lexicon.get("weak_hedging", []))
-    strong = set(lexicon.get("strong_definite", []))
+    res = load_semantic_resources(skill_root)
     edit_types = set(C.read_json(skill_root / "resources" / "edit_types.json", {}).get("edit_types", {}).keys())
     glossary = load_glossary(C.input_dir(), skill_root)
 
@@ -495,16 +787,18 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
         else:
             coverage_done += 1
             for sp in s.get("protected", []):
-                if sp["span"] not in pol:
+                if not _protected_present(sp["span"], sp["type"], pol):
                     problems.append(f"protected_changed={sp['span']} ({sp['type']})")
+            # 新增数字溯源：改文里出现的数字/单位必须逐字存在于原文同段
+            problems.extend(_number_fabricated(orig, pol))
             # sentence-level semantic conservation
             orig_sents = [x["text"] for x in s.get("sentences", [])]
             pol_sents = _split_sentences(pol)
             if orig_sents and len(orig_sents) == len(pol_sents):
                 for o, p in zip(orig_sents, pol_sents):
-                    problems.extend(_sentence_checks(o, p, weak, strong))
+                    problems.extend(_sentence_checks(o, p, res))
             else:
-                problems.extend(_sentence_checks(orig, pol, weak, strong))
+                problems.extend(_sentence_checks(orig, pol, res))
         checks.append({"id": sid, "pass": not problems, "problems": problems})
         issues.extend(problems)
 
@@ -525,22 +819,32 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
         "changes_count": len(changes), "glossary_terms": len(glossary),
         "issues": issues[:60], "warnings": warnings[:60],
     }
-    # 保留此前已落盘的 selftest 等自检结果（merge 而非覆盖）：
-    # 先取 result.json 里已有的 selftest，再回退到 verification.json。
+    # 保留此前已落盘的 selftest / rejected_changes 等结果（merge 而非覆盖）：
+    # 先取 result.json 里已有的，再回退到 verification.json。
     selftest = None
     prev_rv = result.get("verification")
     if isinstance(prev_rv, dict) and prev_rv.get("selftest") is not None:
         selftest = prev_rv["selftest"]
-    else:
-        prev_ver = C.read_json(wk_dir / "verification.json", {})
-        if isinstance(prev_ver, dict):
-            selftest = prev_ver.get("selftest")
+    prev_ver = C.read_json(wk_dir / "verification.json", {})
+    if selftest is None and isinstance(prev_ver, dict):
+        selftest = prev_ver.get("selftest")
     if selftest is not None:
         verification["selftest"] = selftest
+    # repair 已写入的 rejected_changes（被护栏回退的编辑）作为历史证据保留，
+    # 不被后续 verify 静默丢弃。
+    rejected = None
+    if isinstance(prev_ver, dict) and prev_ver.get("rejected_changes") is not None:
+        rejected = prev_ver["rejected_changes"]
+    if isinstance(prev_rv, dict) and prev_rv.get("rejected_changes") is not None:
+        rejected = prev_rv["rejected_changes"]
+    if rejected is not None:
+        verification["rejected_changes"] = rejected
     C.write_json(wk_dir / "verification.json", verification)
     new_rv = {"checks": checks, "fail_count": fail_count, "warn_count": len(warnings)}
     if selftest is not None:
         new_rv["selftest"] = selftest
+    if rejected is not None:
+        new_rv["rejected_changes"] = rejected
     result["verification"] = new_rv
     result["coverage"] = {"segments_total": len(segments), "segments_polished": coverage_done,
                           "changes": len(changes), "fail_count": fail_count,
@@ -556,13 +860,18 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
 # repair (deterministic revert)
 # ---------------------------------------------------------------------------
 
-_MECHANICAL_RE = re.compile(r"^(protected_changed|hedge_strengthened|hedge_weakened|negation_removed|no_polish)")
+_MECHANICAL_RE = re.compile(
+    r"^(protected_changed|hedge_strengthened|hedge_weakened|negation_removed|"
+    r"negation_scope_changed|causal_strengthened|causal_weakened|synonym_blacklist|"
+    r"number_fabricated|rewrite_not_edit|type_mismatch|no_polish)"
+)
 
 
-def _sentence_failures(segments: list, polished_map: dict, weak: set, strong: set) -> dict:
-    """把机械性校验失败定位到句：{seg_id: {sentence_index}}。
+def _sentence_failures(segments: list, polished_map: dict, res: dict) -> dict:
+    """把机械性校验失败定位到句并附原因：{seg_id: {sentence_index: [reasons]}}。
 
     句子数不一致时无法逐句映射，返回整段所有句子索引（调用方按整段回退处理）。
+    新增数字（number_fabricated）定位到改文中包含该数字的句子。
     """
     failures = {}
     for s in segments:
@@ -570,21 +879,35 @@ def _sentence_failures(segments: list, polished_map: dict, weak: set, strong: se
         pol = polished_map.get(sid, "")
         orig_sents = [x["text"] for x in s.get("sentences", [])]
         pol_sents = _split_sentences(pol)
-        fail_idx = set()
+        fail_map = {}
         if orig_sents and len(orig_sents) == len(pol_sents):
             for i, (o, p) in enumerate(zip(orig_sents, pol_sents)):
-                if _sentence_checks(o, p, weak, strong):
-                    fail_idx.add(i)
-            # 段落级 protected span 定位到包含它的句子
+                reasons = _sentence_checks(o, p, res)
+                if reasons:
+                    fail_map[i] = reasons
+            # 段落级 protected span 定位到包含它的句子（按数字边界匹配，防
+            # span 被引用 [49] 等更长数字内的片段掩盖而定位到错误句子）
             for sp in s.get("protected", []):
-                if sp["span"] not in pol:
+                if not _protected_present(sp["span"], sp["type"], pol):
                     for i, o in enumerate(orig_sents):
-                        if sp["span"] in o:
-                            fail_idx.add(i)
+                        if _protected_present(sp["span"], sp["type"], o):
+                            fail_map.setdefault(i, []).append(
+                                f"protected_changed={sp['span']} ({sp['type']})")
                             break
+            # 新增数字定位到改文中包含该数字的句子（数字边界匹配）
+            orig_nums = {x["span"] for x in find_protected_spans(s["text"])
+                         if x["type"] in ("number", "number_unit")}
+            fab = [(x["span"], x["type"]) for x in find_protected_spans(pol)
+                   if x["type"] in ("number", "number_unit") and x["span"] not in orig_nums]
+            for f, ftype in fab:
+                for i, ps in enumerate(pol_sents):
+                    if _protected_present(f, ftype, ps):
+                        fail_map.setdefault(i, []).append(f"number_fabricated={f}")
+                        break
         else:
-            fail_idx = set(range(len(orig_sents)))
-        failures[sid] = fail_idx
+            for i in range(len(orig_sents)):
+                fail_map[i] = ["segment_revert"]
+        failures[sid] = fail_map
     return failures
 
 
@@ -596,20 +919,29 @@ def cmd_repair(wk_dir: Path, skill_root: Path, result: dict) -> dict:
     changes = C.read_json(wk_dir / "changes.json", {}).get("changes", [])
     verification = C.read_json(wk_dir / "verification.json", {})
 
-    lexicon = C.read_json(skill_root / "resources" / "hedging_lexicon.json", {})
-    weak = set(lexicon.get("weak_hedging", []))
-    strong = set(lexicon.get("strong_definite", []))
+    res = load_semantic_resources(skill_root)
 
     # 只对「机械性校验失败」的段/句回退；风格类问题不回退。
+    # 段级检查（id=seg-XXX）→ 整段候选；句级/修改级检查（id=seg-XXX-sNN）
+    # （如 rewrite_not_edit / type_mismatch）→ 定位到对应句子回退。
     fail_segs = set()
+    fail_sents = set()
     for c in verification.get("checks", []):
-        cid = c.get("id", "")
-        if cid.startswith("seg-") and not c.get("pass"):
-            if any(_MECHANICAL_RE.match(p) for p in c.get("problems", [])):
+        cid = str(c.get("id", ""))
+        if not c.get("pass") and any(_MECHANICAL_RE.match(str(p)) for p in c.get("problems", [])):
+            m = _SENT_POS_RE.match(cid)
+            if m:
+                fail_sents.add((m.group(1), int(m.group(2)) - 1))
+            elif cid.startswith("seg-"):
                 fail_segs.add(cid)
 
     pol_map = {s.get("id"): s.get("polished", "") for s in polished_segs if isinstance(s, dict)}
-    failures = _sentence_failures(segments, pol_map, weak, strong)
+    failures = _sentence_failures(segments, pol_map, res)
+    # 合并修改级失败（rewrite_not_edit/type_mismatch 等）到句级失败，
+    # 并确保所在段进入回退候选（段本身可能没有段级机械失败）。
+    for sid, idx in fail_sents:
+        failures.setdefault(sid, {}).setdefault(idx, []).append("change_check_failed")
+        fail_segs.add(sid)
 
     reverted_segments = []
     reverted_sentences = []
@@ -652,25 +984,58 @@ def cmd_repair(wk_dir: Path, skill_root: Path, result: dict) -> dict:
         return False
 
     kept_changes = [c for c in changes if not _is_dropped(c.get("position", ""))]
+    # 被护栏回退的编辑显式记录（rejected_changes），不静默丢弃：
+    # 每条带被拒原因（该句命中的机械性失败码）。
+    rejected_changes = []
+    for c in changes:
+        pos = str(c.get("position", ""))
+        if not _is_dropped(pos):
+            continue
+        reasons = []
+        for chk in verification.get("checks", []):
+            if chk.get("id") == pos and not chk.get("pass"):
+                reasons.extend(str(p) for p in chk.get("problems", [])
+                               if _MECHANICAL_RE.match(str(p)))
+        m = _SENT_POS_RE.match(pos)
+        if m:
+            reasons.extend(failures.get(m.group(1), {}).get(int(m.group(2)) - 1, []))
+        elif pos in reverted_segments:
+            reasons.append("segment_reverted")
+        rejected_changes.append({
+            "position": pos, "original": c.get("original", ""),
+            "revised": c.get("revised", ""), "type": c.get("type", ""),
+            "reason": c.get("reason", ""),
+            "reject_reasons": sorted(set(reasons)) or ["sentence_reverted_by_repair"],
+        })
 
     C.write_json(wk_dir / "polished.json", {"segments": new_segs})
     C.write_json(wk_dir / "changes.json", {"changes": kept_changes})
+    C.write_json(wk_dir / "rejected_changes.json", {"rejected_changes": rejected_changes})
     # re-run verify so verification.json stays truthful
     ver = cmd_verify(wk_dir, skill_root, result)
     ver["reverted_segments"] = reverted_segments
     ver["reverted_sentences"] = reverted_sentences
+    ver["rejected_changes"] = rejected_changes
     C.write_json(wk_dir / "verification.json", ver)
+    rv = result.setdefault("verification", {})
+    rv["rejected_changes"] = rejected_changes
+    rv["reverted_segments"] = reverted_segments
+    rv["reverted_sentences"] = reverted_sentences
     result["coverage"]["reverted_segments"] = len(reverted_segments)
     result["coverage"]["reverted_sentences"] = len(reverted_sentences)
-    result.setdefault("changes", kept_changes)
-    if reverted_sentences or reverted_segments:
+    result["coverage"]["rejected_changes"] = len(rejected_changes)
+    # 直接覆盖而非 setdefault：result.json 里可能残留上一轮 verify/repair 的旧 changes，
+    # 否则 repair 后的 result.changes 与 work/changes.json 不一致（复跑场景）。
+    result["changes"] = kept_changes
+    if rejected_changes:
         result.setdefault("uncertainty", []).append(
-            f"{len(reverted_segments)} 段整段回退、{len(reverted_sentences)} 句回退原文（保护项/限定强度/否定被改），"
-            "其余句子保留，请人工复核回退句并重新逐句润色。"
+            f"{len(rejected_changes)} 处修改被护栏回退（详见 verification.rejected_changes 与 "
+            "work/rejected_changes.json），其余内容保留，请人工复核后重新逐句润色。"
         )
     C.write_result(result)
     print(json.dumps({"reverted_segments": reverted_segments,
                       "reverted_sentences": reverted_sentences,
+                      "rejected_changes": len(rejected_changes),
                       "kept_changes": len(kept_changes),
                       "fail_count": ver.get("fail_count", 0)}, ensure_ascii=False))
     return ver
@@ -681,8 +1046,7 @@ def cmd_repair(wk_dir: Path, skill_root: Path, result: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
-    weak = set(C.read_json(skill_root / "resources" / "hedging_lexicon.json", {}).get("weak_hedging", []))
-    strong = set(C.read_json(skill_root / "resources" / "hedging_lexicon.json", {}).get("strong_definite", []))
+    res = load_semantic_resources(skill_root)
     cases = [
         ("number_tampering", "The accuracy is 95%.", "The accuracy is 96%."),
         ("unit_change", "The dose was 10 mg/kg.", "The dose was 10 μg/kg."),
@@ -707,15 +1071,75 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
         ("storage_unit_tampering_tb", "It writes 1.2TB to disk.", "It writes 1.3TB to disk."),
         ("thousands_comma_tampering", "The GPU has 12,288 cores.", "The GPU has 12,289 cores."),
         ("comma_multiplier_tampering", "The speedup is 10,000×.", "The speedup is 11,000×."),
+        # v1.4.0 新增负路径：单位大小写（mM≠mm）、L1–L5 阶梯漂移、因果升降格、
+        # 否定辖域精确对、同义替换黑名单、凭空新增数字必须被拒
+        ("unit_case_mM_to_mm", "The concentration was 10 mM.", "The concentration was 10 mm."),
+        ("unit_case_mm_to_mM", "The length was 10 mm.", "The length was 10 mM."),
+        ("hedge_ladder_show_to_demonstrate", "We show that the method converges.",
+         "We demonstrate that the method converges."),
+        ("hedge_ladder_demonstrate_to_may", "The data demonstrates the effect.",
+         "The data may reflect the effect."),
+        ("causal_upgrade_associated_to_causes", "Smoking is associated with lung cancer.",
+         "Smoking causes lung cancer."),
+        ("causal_downgrade_causes_to_associated", "Smoking causes lung cancer.",
+         "Smoking is associated with lung cancer."),
+        ("negation_scope_not_all_to_none", "Not all participants completed the study.",
+         "None of the participants completed the study."),
+        ("negation_scope_did_not_show", "The treatment did not show a significant difference.",
+         "The treatment showed no difference."),
+        ("negation_scope_cannot_excluded", "A residual effect cannot be excluded.",
+         "A residual effect is excluded."),
+        ("synonym_validate_to_verify", "We validate the model on the test set.",
+         "We verify the model on the test set."),
+        ("synonym_verify_to_validate", "We verify the model on the test set.",
+         "We validate the model on the test set."),
+        ("synonym_estimate_to_calculate", "We estimate the total cost.",
+         "We calculate the total cost."),
+        ("synonym_significant_to_important", "The improvement is statistically significant.",
+         "The improvement is statistically important."),
+        ("number_fabricated", "We trained the model on GPUs.",
+         "We trained the model on 42 GPUs."),
+        # v1.4.1 新增负路径：数字 span 被更长数字（引用 [49]）掩盖、限定升降格
+        # 被同句第二个同级词掩盖，都必须被拒
+        ("number_masked_by_citation", "We super-resolve with 4× upscaling [49, 33, 5].",
+         "We super-resolve with 8× upscaling [49, 33, 5]."),
+        ("hedge_masked_by_second_will", "We will focus on A and will not discuss B.",
+         "We may focus on A and will not discuss B."),
     ]
     caught, missed = [], []
     for name, orig, pol in cases:
         problems = []
         for sp in find_protected_spans(orig):
-            if sp["span"] not in pol:
+            if not _protected_present(sp["span"], sp["type"], pol):
                 problems.append(f"protected_changed={sp['span']}")
-        problems.extend(_sentence_checks(orig, pol, weak, strong))
+        problems.extend(_number_fabricated(orig, pol))
+        problems.extend(_sentence_checks(orig, pol, res))
         (caught if problems else missed).append(name)
+    # 对照用例（同义改写、同级限定替换等不得误报）
+    control_cases = [
+        ("control_hedge_same_level", "This may improve results.", "This might improve results."),
+        ("control_negation_paraphrase", "The effect was not significant.",
+         "There was no significant effect."),
+        ("control_number_relocated", "We used 42 GPUs for training.",
+         "For training, we used 42 GPUs."),
+        ("control_synonym_allowed", "We evaluate the model.", "We assess the model."),
+        ("control_not_all_kept", "Not all patients responded.", "Not all of the patients responded."),
+        ("control_unit_case_kept", "The dose was 10 mM.", "The dose was 10 mM."),
+        # v1.4.1 新增对照：仅删一个强限定词（不加弱词）、阶梯同级替换不得误报
+        ("control_strong_removed_alone", "We will focus on A and will report B.",
+         "We focus on A and will report B."),
+        ("control_ladder_same_level_show_observe", "We show that the method works.",
+         "We observe that the method works."),
+    ]
+    control_ok, control_failed = [], []
+    for name, orig, pol in control_cases:
+        problems = []
+        for sp in find_protected_spans(orig):
+            if not _protected_present(sp["span"], sp["type"], pol):
+                problems.append(f"protected_changed={sp['span']}")
+        problems.extend(_number_fabricated(orig, pol))
+        problems.extend(_sentence_checks(orig, pol, res))
+        (control_failed if problems else control_ok).append(name)
     # 检测行为断言：期望 span 必须注册、噪声碎片 span 必须不出现
     detection_cases = [
         ("number_unit_percent",
@@ -816,7 +1240,10 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
         segs = _split_segments(repair_draft)
         C.write_json(d / "segments.json", {"source": "selftest fixture", "segments": segs})
         C.write_json(d / "polished.json", {"segments": [{"id": segs[0]["id"], "polished": repair_tampered}]})
-        C.write_json(d / "changes.json", {"changes": []})
+        C.write_json(d / "changes.json", {"changes": [{
+            "position": f"{segs[0]['id']}-s01",
+            "original": repair_draft, "revised": repair_tampered,
+            "type": "grammar", "reason": "number/unit rewrite"}]})
         # 内部 cmd_verify/cmd_repair 会向 stdout 打进度 JSON：重定向掉，避免污染 selftest 输出
         with _ctx.redirect_stdout(_io.StringIO()):
             ver = cmd_verify(d, skill_root, result)
@@ -837,18 +1264,90 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
                 repair_failed.append(f"repair_leftover:{bad}")
         if repaired.get("fail_count", 0) != 0:
             repair_failed.append(f"repair_fail_count={repaired.get('fail_count')}")
+        # rejected_changes：repair 必须显式记录被回退的编辑，不得静默丢弃
+        rejected = repaired.get("rejected_changes", [])
+        if not rejected:
+            repair_failed.append("rejected_changes_missing")
         (repair_failed if repair_failed else repair_ok).append("storage_and_commas_verify_repair")
     except Exception as exc:  # noqa: BLE001
         repair_failed.append(f"storage_and_commas:{type(exc).__name__}:{exc}")
     finally:
         for k, v in saved.items():
             result[k] = v
+    # v1.4.0 新增断言：相似度阈值。整句重写冒充 grammar 修改必须判
+    # rewrite_not_edit + type_mismatch（fail）；正常语法修改不得误报。
+    change_ok, change_failed = [], []
+    try:
+        d = wk_dir / "selftest_changes" / "rewrite_as_edit"
+        segs = _split_segments("The model train well and it perform good.")
+        C.write_json(d / "segments.json", {"source": "selftest fixture", "segments": segs})
+        C.write_json(d / "polished.json", {"segments": [
+            {"id": segs[0]["id"], "polished": "Our novel architecture delivers state-of-the-art results."}]})
+        C.write_json(d / "changes.json", {"changes": [{
+            "position": f"{segs[0]['id']}-s01",
+            "original": "The model train well and it perform good.",
+            "revised": "Our novel architecture delivers state-of-the-art results.",
+            "type": "grammar", "reason": "rewrite for fluency"}]})
+        with _ctx.redirect_stdout(_io.StringIO()):
+            ver = cmd_verify(d, skill_root, result)
+        vissues = ver.get("issues", [])
+        if not any(it.startswith("rewrite_not_edit") for it in vissues):
+            change_failed.append("rewrite_as_edit:rewrite_not_edit_miss")
+        if not any(it.startswith("type_mismatch") for it in vissues):
+            change_failed.append("rewrite_as_edit:type_mismatch_miss")
+        (change_failed if change_failed else change_ok).append("rewrite_as_edit")
+    except Exception as exc:  # noqa: BLE001
+        change_failed.append(f"rewrite_as_edit:{type(exc).__name__}:{exc}")
+    finally:
+        for k, v in saved.items():
+            result[k] = v
+    try:
+        d = wk_dir / "selftest_changes" / "grammar_control"
+        segs = _split_segments("The model train well.")
+        C.write_json(d / "segments.json", {"source": "selftest fixture", "segments": segs})
+        C.write_json(d / "polished.json", {"segments": [
+            {"id": segs[0]["id"], "polished": "The model trains well."}]})
+        C.write_json(d / "changes.json", {"changes": [{
+            "position": f"{segs[0]['id']}-s01",
+            "original": "The model train well.",
+            "revised": "The model trains well.",
+            "type": "grammar", "reason": "subject-verb agreement"}]})
+        with _ctx.redirect_stdout(_io.StringIO()):
+            ver = cmd_verify(d, skill_root, result)
+        vissues = ver.get("issues", [])
+        for code in ("rewrite_not_edit", "type_mismatch"):
+            if any(it.startswith(code) for it in vissues):
+                change_failed.append(f"grammar_control:{code}_false_positive")
+        (change_failed if change_failed else change_ok).append("grammar_control")
+    except Exception as exc:  # noqa: BLE001
+        change_failed.append(f"grammar_control:{type(exc).__name__}:{exc}")
+    finally:
+        for k, v in saved.items():
+            result[k] = v
+    # v1.4.0 新增断言：未改句也留 no-change 行（覆盖度证据）
+    nochange_ok, nochange_failed = [], []
+    try:
+        segs = _split_segments("The model train well. The results are solid.")
+        pol_map = {"seg-001": "The model trains well. The results are solid."}
+        rows = _build_no_change_rows(segs, pol_map)
+        s02 = [r for r in rows if r.get("position") == "seg-001-s02"]
+        if len(s02) != 1 or s02[0].get("type") != "no_change":
+            nochange_failed.append("no_change_row_missing")
+        if any(r.get("position") == "seg-001-s01" for r in rows):
+            nochange_failed.append("changed_sentence_marked_no_change")
+        (nochange_failed if nochange_failed else nochange_ok).append("no_change_rows")
+    except Exception as exc:  # noqa: BLE001
+        nochange_failed.append(f"no_change_rows:{type(exc).__name__}:{exc}")
     out = {
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
+        "control_cases": len(control_cases), "control_ok": control_ok, "control_failed": control_failed,
         "detection_cases": len(detection_cases), "detection_ok": det_ok, "detection_failed": det_failed,
         "genre_cases": len(genre_cases), "genre_ok": genre_ok, "genre_failed": genre_failed,
         "repair_cases": 1, "repair_ok": repair_ok, "repair_failed": repair_failed,
-        "all_passed": bool(not missed and not det_failed and not genre_failed and not repair_failed),
+        "change_cases": 2, "change_ok": change_ok, "change_failed": change_failed,
+        "nochange_cases": 1, "nochange_ok": nochange_ok, "nochange_failed": nochange_failed,
+        "all_passed": bool(not missed and not control_failed and not det_failed and not genre_failed
+                           and not repair_failed and not change_failed and not nochange_failed),
     }
     # 自检结果落盘 result.json（merge 进 verification，不覆盖其余字段），
     # 同时写进 work/verification.json，使后续 verify/repair/finalize 都能保留。

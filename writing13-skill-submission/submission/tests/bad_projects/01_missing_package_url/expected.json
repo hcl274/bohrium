@@ -1,0 +1,9 @@
+{
+  "desc": "故意使用 \\url 但不加载 url/hyperref：构建报 Undefined control sequence，根因应定位为缺宏包；默认 repair 自动补宏包后重建通过。",
+  "first_build": "error",
+  "expect_root_classes": ["undefined_cs"],
+  "expect_needs_package": ["url"],
+  "repair_mode": "default",
+  "rebuild": true,
+  "rebuild_expected": "ok"
+}

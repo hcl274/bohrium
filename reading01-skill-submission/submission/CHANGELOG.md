@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.10.7 (2026-12-03)
+
+新论文自测修复（faster-rcnn.pdf，arXiv:1506.01497v3，14 页双栏）：
+
+- **`N. ` 脚注首行不再成伪标题**：`_is_heading_text` 的脚注守卫此前只匹配 `N `（数字+空格）标记，`N. `（数字+句点+空格）标记的长句流脚注（本文脚注 1/3/6："1. Since the publication of …"、"3. "Region" is a generic term …"、"6. Considering the feature projection layers …"）绕过守卫被误判为章节。现对 `^\d{1,2}\.\s+` 复用同一句流判定（>50% 小写词首 + 文本 >40 字符 → 拒绝标题），脚注回到 `footnotes` 与 `extracted_chrome.md`，`sections` 从 17→14（1/2/3/3.1/3.1.2/3.1.3/3.2/3.3/4/4.1/4.2/4.3/5/REFERENCES，无伪标题）。多级编号标题（"3.1 Region Proposal Networks"）不匹配该守卫、行为不变。
+- **change_log 解析异常不再互相覆盖**：`_record_parse_change` 每次调用都会丢弃所有 `source=parse.anomaly` 旧条目再追加一条，导致一次 parse 内的表格几何重建/span 推断/公式修复只留最后一条。现改为 `parse()` 开头统一清空 parse 来源条目（重跑幂等重建），函数内只追加不丢弃；faster-rcnn 一次解析 8 条异常全部保留（1 表格几何 + 4 span 推断 + 3 公式修复）。
+- **章节结构证据改引逐字源块**：finalize `_build_evidence` 此前用去字距后的标题（"1 INTRODUCTION"）作 quote，而源块是字距标题（"1 I NTRODUCTION"），C1 逐字校验必失败。现改为引用 `section.block` 的原始块文本（claim 仍显示整洁标题），字母间距标题 6 条结构证据 verified=false→true。
+
+验证：faster-rcnn.pdf 全量重跑标题/作者/摘要逐字不变，伪标题 3→0，footnote 28→35（含续行），change_log 8 条全部复核清零；`--pages 1-3` 冒烟通过（sections 4、footnote 1/3 正确入侧车）。selftest 合成 PDF 在本环境 pdflatex 布局下 `two_column_reading_order` 检查为 false（第 1 页右栏极短、投影阈值把整片右半误当 gutter，属既有启发式限制，与本版三处修复无关；真实 faster-rcnn 双栏阅读顺序正常，col==1 块 667）。
+
+## 1.10.6 (2026-12-03)
+
+竞争情报落地（阅读01）：
+
+- **解析预算 `--pages/--max-pages`**：`parse_pdf.py run|parse --pages 1-8|2,5-9`、`--max-pages N`（取交集），按题目物理页码范围解析，省请求留给作答。连续区间直接传 `pdftotext -f/-l`（bbox 路径）、`pdftoppm -f/-l`（渲染图检测/OCR）；`source.page_scope`/`parse.pages_parsed` 记录实际范围，`source.pages`/`parse.pages` 保持全文档页数，证据页码越界校验不受影响。空范围回退全量并记 error。selftest 新增 page_scope 正例（只解析第 2 页时无第 1 页 block）。
+- **页眉页脚判定参数化**：`mark_chrome(..., margin_ratio=0.08, repeat_min=2)` —— 外缘 8% 高度带（top y1≤0.08h / bottom y0≥0.92h）且归一化文本重复 ≥2 个不同页才标记 header/footer；标记不删块、保留坐标（块留在 parsed.json，正文 dump 排除、`extracted_chrome.md` 保留）。`parsed.chrome_config` 记录参数。gpt3.pdf 实测新/旧带 chrome_counts 一致（header 0/footer 0/page_number 74/footnote 29/side_rail 5/figure_label 3）。
+- **表格空单元格语义**：`_grid_from_run`/`_grid_from_run_clustered`/原生表路径产出与 `rows` 平行的 `cells` 网格——文本=内容、`""`=有框无文本（行 x 延展覆盖该列带但无词）、`null`=该行不存在此单元格（几何推断，`cell_semantics` 说明）；finalize 把 `cells` 带入 `primary_result.document.tables`。gpt3.pdf 22 张表中 11 张含 null 单元格、3 张含 "" 单元格。
+- **重叠文本去重与 OCR/原生分离**：`_dedup_overlap_words` 删除同位置（±1pt 网格桶）+ 同文本 + IoU≥0.8 的重复词（重复内容流/透明叠加），计数进 `source.overlap_duplicates_removed` 并列入 change_log；OCR 只在无原生文字层时兜底、OCR 块带 `ocr:true` 与原生块分离存储，`extracted_text.md` 对 OCR 页加 `[OCR 页面]` 标记，`source.ocr_pages`/`native_text_pages` 分列；fitz 后备路径同一图像放置只识别一次（`_DUP_IMG_SKIPPED`），`_extract_figures` 按 (page,bbox) 去重。
+- **模型复审 change_log（低成本版）**：解析异常项（乱码页、OCR 兜底、表格几何重建、单元格 span 推断、公式符号修复、重叠去重、原生库后备）写入 `result.changes`，状态 `pending_review`；Agent 复审置 `confirmed`/`corrected`/`dismissed`，finalize 新增 C8 报告复核进度（未复核只计 warning 不计失败）。重跑 parse 幂等重建 parse 来源条目。
+- **精简包体**：删除 `scripts/build_deck.py`、`scripts/render_preview.py`、`scripts/benchmark.py` 与 `benchmarks/`（阅读01 真实题面与 output_contract 均不依赖 PPT/基准；SKILL.md/README 相应更新，finalize 移除对应 runtime 版本项，schema 移除 evidence_map_path）。脚本从 6 个收敛到 2 个确定性脚本（parse_pdf + finalize）+ 共享模块。
+- **docs/usage-gain.md**：skill-tests3/reading01 真实案例（gpt3.pdf，75 页）「裸 pdftotext -layout 基线 vs 本包」实测对照：Agent 证据 quote 连续命中 10/14 → 14/14（块级 C1 校验；正文 dump 13/14，1 条因跨块断词连字符）；q6 参考文献 144 行原始 `[` 标记行 → 143 条结构化条目；页眉页脚分离 86 条裸数字行混入正文 → 74 页码 + 29 脚注 + 5 侧轨进侧车；表格 0 → 22 张结构化网格；`--pages 1-3` 阅读量 8.6KB/242KB（3.5%）。
+
+验证：selftest 双模式 pass（正例 + page_scope + 空输入负例）；gpt3.pdf 端到端复跑 status=ok、证据 195/195 verified（旧参考 128/128，结构证据随 22 表/89 图增加）、fail_count=0、coverage 13/14、合同字段齐全、C8 复核后 warnings 归零；`--pages 1-3` 冒烟通过。
+
 ## 1.10.5 (2026-12-01)
 
 修复（bert.pdf arXiv:1810.04805，16 页双栏真实论文端到端测试发现，5 处）：

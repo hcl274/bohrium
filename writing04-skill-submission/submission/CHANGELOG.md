@@ -1,5 +1,25 @@
 # 变更记录
 
+## 1.5.1 — 2026-12-03
+
+修复（DCGAN 真实论文全流程自测发现，`skill-tests3/writing04/input-new`，case `w04-dcgan-refs-001`）：
+
+- **已重排列表上的再次 renumber 编号错位（关键修复）**：首次 renumber 后文末列表已按首次出现顺序重排、正文编号指当前列表位置；此时再跑 renumber（如 `insert` 新引用之后，SKILL 步骤 9）仍用 `dedup.json` 的合并前原始索引 `canonical_of` 路由，且 first_seen 读取 `citations.json` 的旧标记快照（编号空间已过期），把新插入的编号映射到错误条目并静默调换文末列表（真实回归：插入 `[29]` 后 renumber 将其当作 sohl2015deep 而非 deng2009imagenet，正文零改写、列表 28/29 调换；修复路由后进一步暴露 Fig `[1]` 被改写成 `[3]` 的错位，由 place 兜底重排才恢复）。1.5.1 起 `_renumber_routing` 检测 bibliography.json 的 `renumbered`/`placed` 标志：已重排时按当前列表位置**恒等路由**（合并已在首轮解析完毕），首轮（未重排）仍走原始索引路由处理去重合并错位；`_first_seen_positions` 一律从**当前稿件正文**的实际标记建立首次出现顺序（跳过非引用数字），不再读 citations.json 旧快照；ledger 的 `original_key` 标注同步改用当前列表 key。
+- **自测扩到 26 例**：新增 `renumber_final_order_identity_routing`（已重排=恒等路由、首轮=原始索引路由的对照断言）与 `renumber_first_seen_from_current_text`（first_seen 取自当前正文、非引用数字跳过）。README/SKILL 同步说明该行为。
+- **result.json 的 `pending_human` 写盘去重**：同一会话重复执行 verify/place/dedup 等子命令会追加相同提示信息（本案例两次 verify 产生两条相同的 unverified 汇总），`_common.write_result` 写盘前按内容去重并保持首次出现顺序。
+
+## 1.5.0 — 2026-12-03
+
+新增能力（竞争情报提炼：事务式编号更新 / 论断支持五档 / DOI 三态 / 计划式编辑 / 真实案例 A/B 对照）：
+
+- **renumber 事务式更新（防编号碰撞与串级错位）**：重编号前对稿件算 `base_sha256`；逐条 old→new 映射构建为带预期文本的编辑计划，应用前逐条核验 `text[start:end] == old_text`、检测编号碰撞（不同 canonical 条目的旧编号不得映射到同一新编号，去重合并组除外）、编辑区间必须不相交；全部编辑**一次性单遍应用**（禁连续全局替换，杜绝 `[5]→[1]` 后又被 `[1]→[3]` 改写的串级错位），应用后再核验每个新标记落在预期偏移处；任一步失败**退出码 1 且不写主稿**（manuscript.json/bibliography.json/ledger.json 均不动，result.json 记 error）。每次运行写 `work/citation_audit.json`（before/after 标记快照 + base/after 双哈希 + 排除的非引用数字清单）与 `work/citation_audit.jsonl` 历史。真实案例（BERT 稿件 21 标记）：naive 顺序全局替换误改 5–8 个标记，本包 0 误改（`docs/usage-gain.md`）。
+- **verify 论断支持五档（替换 1.4.x 内容词重叠二元判定）**：`direct / partial / background / contradicts / unverified`（+ 元数据-only 条目 `skipped` 保留），每条附 `evidence_depth`（metadata/abstract/fulltext，离线仅前两者）。判定按「主体—条件—方法—方向/数值—适用范围」拆句（`_claim_facets`，确定性词表 + 数值正则）：内容词重叠带轻量前缀容错（questions≈question）并排除 task/model/language 等通用词；首字母缩写对齐（GELU↔Gaussian Error Linear Units、ULMFiT↔Universal Language Model Fine-Tuning）；数值对齐；否定词与条目内容词同句同从句（±40 字符）判 `contradicts`。语义变化：`contradicts` 判 `claim_entry_mismatch` 硬失败（退出码 1）；`unverified` 只进 `pending_human` 待人工复核、不判失败。真实案例：旧版 7 处硬 mismatch（其中 GELU、SQuAD QA 句等为误报）→ 新版 0 contradicts + 7 处 unverified 人工复核清单，correct 引用不再被误判失败。
+- **DOI 三态语义 + 原始字符串与字段级修正**：CrossRef 核验输出 `verified / mismatch / uncertainty`（解析成功且题名一致=verified、解析成功但题名相似度 <0.35=mismatch、404/网络失败等任何解析失败=uncertainty，年份不符只记 `year_mismatch` 不作 mismatch）；条目保留原始 DOI 字符串（`doi_raw`）并在解析时记录字段级修正（`doi_field_corrections`，如去掉 `https://doi.org/` 前缀）；离线模式也输出逐条 DOI 状态（`unchecked`/`uncertainty`(格式非法)/`skipped`），不冒充已核验。
+- **计划式编辑（anchor/insert 子命令）**：`cite.py anchor` 为每个引用生成「quote 窗口 + marker_offset」锚点（`work/anchor_map.json`），外部改稿后 `cite.py anchor --reapply` 按 quote 重定位标记并报告漂移清单（`work/anchor_report.json`）；`cite.py insert <anchor_id> <number>` 在锚点处**零宽插入**新引用 `[N]`，仅接受原始文本精确定位（归一化近似定位一律拒绝），锚点无法定位时退出码 1 且不改稿。
+- **非引用数字排除（non_citation_offsets）**：`prepare/renumber/place/check/verify/finalize` 一致跳过方程号/图表号等非引用方括号数字（如 `equation [7]`、`图 3 [7]`），被排除标记记录在 `citations.json` 的 `non_citation_offsets`（含原文位置）与 renumber 审计快照，供人工复核。
+- **docs/usage-gain.md 真实案例 A/B 对照**：以 skill-tests3/writing04（case_id `w04-bert-refs-001`，BERT 稿件 21 标记 + 20 条文献 + 1 组重复 + 1 处越界 `[42]`）跑「无校验基线（naive1/naive2 顺序全局替换，不跑 check/verify）vs 本包」：基线误改 5/8 个标记、漏检 8 处缺陷；本包 0 误改、8 处缺陷全部检出（`[42]` 由 check 硬捕获退出码 1，7 处可疑对由 verify 五档列 unverified），复现脚本 `docs/baseline_sim.py`（纯标准库）。
+- **自测扩到 24 例**：新增 `renumber_transactional_apply_and_abort`（预期文本核验 + 失败不改原文）、`renumber_collision_detection`（不同 canonical 碰撞检出、合并组放行）、`non_citation_equation_marker_skipped`、`five_tier_support_status`（五档 + acronym + evidence_depth）、`doi_tri_state_and_raw_preserved`（三态 + 原始 DOI + 修正记录）、`anchor_build_locate_drift_insert`（锚点定位/漂移检测/零宽插入）；`claim_entry_author_year_match` 迁移到五档语义（author_year→partial、零证据→unverified）。`tests/run_tests.sh` 增加 citation_audit 断言，`tests/checks.py` 断言五档计数存在。
+
 ## 1.4.3 — 2026-12-01
 
 修复（真实论文 LoRA 63 条文献库端到端测试发现）：

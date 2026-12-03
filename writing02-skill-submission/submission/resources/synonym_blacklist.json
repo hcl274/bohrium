@@ -1,0 +1,35 @@
+{
+  "_note": "同义替换黑名单：以下词对在学术语境下并不同义，把其一换成另一个会改变含义（双向都查）。若原文出现一侧词、改文删掉该侧且引入另一侧词，判 synonym_blacklist=<a>-><b>（fail，可被 repair 回退）。",
+  "pairs": [
+    {
+      "terms": ["validate", "validates", "validated", "validating"],
+      "counterparts": ["verify", "verifies", "verified", "verifying"],
+      "reason": "validation（确认满足需求/适用性）与 verification（确认正确性）不是同义词"
+    },
+    {
+      "terms": ["estimate", "estimates", "estimated", "estimating"],
+      "counterparts": ["calculate", "calculates", "calculated", "calculating"],
+      "reason": "估计（estimate，带不确定性）与精确计算（calculate）含义不同"
+    },
+    {
+      "terms": ["significant", "significantly"],
+      "counterparts": ["important", "importantly"],
+      "reason": "统计显著（significant）不等于重要（important），互换会改变结论含义"
+    },
+    {
+      "terms": ["accuracy"],
+      "counterparts": ["precision"],
+      "reason": "准确率（accuracy）与精确率（precision）是不同指标"
+    },
+    {
+      "terms": ["reliability"],
+      "counterparts": ["validity"],
+      "reason": "信度（reliability）与效度（validity）是不同测量学概念"
+    },
+    {
+      "terms": ["sensitivity"],
+      "counterparts": ["specificity"],
+      "reason": "灵敏度（sensitivity）与特异度（specificity）是不同指标"
+    }
+  ]
+}

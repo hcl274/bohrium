@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.4.1（2026-12-03）
+
+修复（skill-tests3/writing08 新论文自测，DCGAN/SRGAN/Faster R-CNN 真实素材诊断的 4 个问题）：
+
+- **空白词面交集只算实词**：`_gap_terms` 新增英文停用词/功能词过滤（`_GAP_LATIN_STOP`，the/and/of/for/was/not/… 不计票），避免「the/and」这类词面重叠让推不出来的空白误过（假阴性）。
+- **空白夸大英文正则容错中间修饰语**：`_GAP_OVERCLAIM` 第 4 条「no prior work … addressed」在主语与 `has/have` 之间允许 ≤40 字符修饰语（`in the field`/`to date` 等），"No prior work in the field has addressed" 现可被 `gap_overclaims_literature` 捕获。
+- **quote 数字检查排除引用编号**：`_quote_tokens`/`_number_tokens` 在 token 化前剔除 `[N]/[N,M]/[N-M]` 引用标记（`_CITE_MARK`），模糊窗口里的 `[48]` 不再被误当数字 token，诚实改写（quote 本身无数字）不再被 `number_mismatch` 误拒；同时修复了因窗口 `[56]` 先行触发 number 检查而掩盖 `polarity_flip` 的问题。
+- **access 分级**：`_find_sources` 保留 refs.json 的显式 `access`（此前丢弃 → 全文被降为 relevant_excerpt）；无显式 access 时 `_classify_source_access` 按正文是否含 References/Bibliography/Conclusion 章节标题（且足够长）自动判 `full_text`，否则 `relevant_excerpt`（新增 `_FULL_TEXT_HEADING`/`_looks_full_text`）。
+- **英文作者声态不再误报无引用论断**：`_AUTHOR_JUDGE_HINT` 加 `re.IGNORECASE` 并扩为 we propose/present/introduce/develop/design/show/demonstrate/report/study/address/solve/contribute + in this paper，"We propose…"/"Our…" 作者自己的贡献陈述不再判 `unsourced_claim_in`，第三人称事实/经验性论断（Zhang et al. propose…）仍照拦。
+- selftest 新增 5 组夹具：`gap_stopword_fixture`、`gap_overclaim_modifier_fixture`、`quote_citation_number_fixture`、`access_grading_fixture`、`author_voice_fixture`。
+- 版本字符串：`intro.py`/`_common.py` `__version__ = "1.4.1"`；SKILL.md `version`、README 标题同步。
+
+## 1.4.0（2026-12-03）
+
+竞争情报提炼落地（情报报告 writing08-intel-report.md 第 4 节建议 1–5）：
+
+- **空白两票制 + 词面交集**（`gap_under_supported` / `gap_not_derived`）：每个带引用的空白句须 ≥2 篇已引工作支撑、每篇有非空 limitation（comparison_matrix 行的 `limitation`、gap_response_map 链接的 `supporting_limitations`、sources.json 来源记录的 `limitation` 字段三处取票）；空白措辞与支撑文献 limitation 的词面交集须 ≥2 个实词（CJK 二字词或 ≥3 字符拉丁词），否则判「推不出来」。`cmd_check`/`cmd_finalize` 把矩阵行与 gap 链接传入 `_run_checks`（selftest 与 check 仍共用同一函数）。
+- **双语容差正则四组**：`BANNED_PHRASES` 升级为四组带容差正则——空转（7 条，`banned_phrase_in`）、空白夸大（6 条，空白段专用，`gap_overclaims_literature`）、贡献夸大（7 条，贡献段 + 本文自称句，`contribution_overclaim_in`）、占位符（TODO/待补引/`[?]`，`placeholder_in`），中英双语、忽略大小写、容忍修饰词变体。
+- **quote 数值篡改与否定极性拦截**（`claim_N_quote_number_mismatch` / `claim_N_quote_polarity_flip`）：引句逐字未命中时做 token 级模糊匹配（相似度阈值 0.85/0.70；纯 CJK 过短引句不模糊匹配），模糊命中中数字 token 集合不一致或否定极性相反即拒；数字与极性一致的非逐字引句按 `match=fuzzy/fuzzy_weak` 定位（`quote_status=found_in_cited_source` 语义相应收紧说明）。
+- **access 分级与 support 纪律**（`claim_N_direct_support_unavailable`）：sources.json 每个来源新增 `access`（full_text / relevant_excerpt / abstract_only / metadata_only / second_hand / unreadable），`prep` 按实际可读材料自动分级（标注「该文献自身全文不在输入中/并非来源论文自身文本」的二手摘录 → second_hand；无可读正文有摘要 → abstract_only；声明 text_file 但读不到 → unreadable）；`claim.support=direct` 仅当全部被引来源 access ≥ abstract_only；`sources_used.md` 与 `result.sources[]` 逐条显示 access。
+- **贡献动词强度校准表**（`contribution_verb_strength_mismatch`）：8 类强度（提及/采用/改进/达到/提出/论证/解决/首创），贡献句动词强度超过其论断映射（claim 文本或原文引句）支持的强度 ≥2 级即拦（proposes≠improves）。
+- selftest 新增 6 组夹具：`gap_two_vote_fixture`、`regex_groups_fixture`、`quote_tamper_fixture`、`access_fixture`、`verb_strength_fixture`，以及 gap 经 comparison_matrix 取 limitation 的正例。
+- 文档同步：SKILL.md Validation 扩为 11 条（含空白两票制第 5 条）、failure modes/自检清单补行、claim_map 增加可选 `support` 字段与 access 分级表；prompts.md 换为四组禁用表述 + 动词强度表 + access 纪律；checklist.md、result_schema.json（`access` 字段、`quote_status` 补 `rejected_number_mismatch`/`rejected_polarity_flip`）同步。
+- 新增 `docs/usage-gain.md`：skill-tests3/writing08 真实案例（writing08-bert-e2e-20261201）跑「无校验基线 vs 本包」对照，量化空转句数、无引用断言数、两票制拦截数等（数字来自真实运行）。
+- 版本字符串：`intro.py`/`_common.py` `__version__ = "1.4.0"`。
+
 ## 1.3.2（2026-12-01）
 
 修复（评审意见 round-2 audit 第 1 项 + renumber 传播）：

@@ -1,5 +1,5 @@
 {
-  "_note": "修改类型受控词表：changes[].type 只能取下列值，保证修改记录可复核。",
+  "_note": "修改类型受控词表：changes[].type 只能取下列值，保证修改记录可复核。no_change 为覆盖度证据行（未改句在 changes.csv 附录留行），不进 result.changes，也不会与真实修改混淆。",
   "edit_types": {
     "grammar": "语法（主谓一致/时态/语态/冠词/介词/单复数）",
     "punctuation": "标点",
@@ -9,6 +9,7 @@
     "register": "语域/语气（口语化/宣传化/绝对化）",
     "redundancy": "冗余/名词化/直译腔",
     "logic_connector": "逻辑连接词",
-    "format": "格式（大小写/连字符/编号样式）"
+    "format": "格式（大小写/连字符/编号样式）",
+    "no_change": "未做修改（覆盖度证据，只出现在 changes.csv 附录）"
   }
 }

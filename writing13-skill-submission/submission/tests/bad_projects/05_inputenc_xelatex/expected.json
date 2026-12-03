@@ -1,0 +1,11 @@
+{
+  "desc": "故意给 fontspec 工程写死过时的 % !TEX program = pdflatex 指令并加载 inputenc：pdflatex 下 fontspec 致命报错，根因应为 engine_mismatch（指令优先但引擎不可用）；Agent 按根因提示移除过时指令后自动回落到 xelatex，repair --safe 顺手移除 unicode 引擎下多余的 inputenc，重建通过。",
+  "first_build": "error",
+  "expect_root_classes": ["engine_mismatch"],
+  "agent_edit": {"find": "% !TEX program = pdflatex\n", "replace": ""},
+  "repair_mode": "safe",
+  "expect_repair_actions": ["remove_inputenc"],
+  "no_inputenc_after_repair": true,
+  "rebuild": true,
+  "rebuild_expected": "ok"
+}

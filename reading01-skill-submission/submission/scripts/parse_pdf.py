@@ -23,6 +23,15 @@ Usage:
   python3 parse_pdf.py inventory      # list inputs + read/parse status
   python3 parse_pdf.py parse          # full parse -> work/parsed.json
   python3 parse_pdf.py run            # inventory + parse + write partial result
+  python3 parse_pdf.py run --pages 1-8      # parse only physical pages 1-8
+  python3 parse_pdf.py run --pages 2,5-9    # parse only the listed pages
+  python3 parse_pdf.py run --max-pages 6    # parse at most the first 6 pages
+
+--pages/--max-pages implement the parsing budget: only the pages the task asks
+about are parsed, so the Agent spends its requests answering instead of reading
+irrelevant pages.  Physical page numbers (pdfinfo order), 1-based; both
+arguments may be combined (their intersection is parsed).  Evidence page bounds
+still refer to the full document, whose page count stays in source.pages.
 """
 
 from __future__ import annotations
@@ -113,8 +122,12 @@ def inventory(input_root: Path) -> dict:
 #   {"id", "page", "x0", "y0", "x1", "y1", "text", "type", "col"}
 # type is one of text | heading | table | figure | formula | caption | ref
 
+_DUP_IMG_SKIPPED = 0
+
+
 def _make_blocks_from_fitz(pdf_path: Path, fitz) -> list:
     blocks = []
+    global _DUP_IMG_SKIPPED
     try:
         doc = fitz.open(str(pdf_path))
         for pno, page in enumerate(doc, start=1):
@@ -133,16 +146,25 @@ def _make_blocks_from_fitz(pdf_path: Path, fitz) -> list:
                         "x1": round(float(x1), 1), "y1": round(float(y1), 1),
                         "text": text, "type": "text", "col": 0,
                     })
-            # images -> figure blocks
+            # images -> figure blocks.  A repeated image placement (the same
+            # xref placed at the same rect, e.g. duplicated page content) is
+            # recognised only once, so it cannot inflate the figure inventory.
+            seen_placements = set()
             try:
                 for img in page.get_images(full=True):
                     try:
                         rects = page.get_image_rects(img[0])
                         for r in rects:
+                            placement = (round(r.x0, 1), round(r.y0, 1),
+                                         round(r.x1, 1), round(r.y1, 1))
+                            if placement in seen_placements:
+                                _DUP_IMG_SKIPPED += 1
+                                continue
+                            seen_placements.add(placement)
                             blocks.append({
                                 "id": f"IMG{pno:04d}{len(blocks):03d}", "page": pno,
-                                "x0": round(r.x0, 1), "y0": round(r.y0, 1),
-                                "x1": round(r.x1, 1), "y1": round(r.y1, 1),
+                                "x0": placement[0], "y0": placement[1],
+                                "x1": placement[2], "y1": placement[3],
                                 "text": "", "type": "figure", "col": 0,
                             })
                     except Exception:
@@ -185,25 +207,113 @@ def _make_blocks_from_pdfplumber(pdf_path: Path, plumber) -> list:
     return blocks
 
 
-def _parse_bbox_words(pdf_path: Path):
+def _contiguous_range(page_set) -> tuple | None:
+    """Return (first, last) when the set is a single contiguous range, else None."""
+    if not page_set:
+        return None
+    pages = sorted(page_set)
+    if pages[-1] - pages[0] + 1 == len(pages):
+        return pages[0], pages[-1]
+    return None
+
+
+def _parse_page_spec(spec: str) -> set:
+    """Parse "1-8", "2,5-9", "3" into a set of 1-based physical page numbers.
+
+    Never raises: malformed tokens are ignored; an empty result means "all
+    pages" is communicated by the caller as None.
+    """
+    out = set()
+    for token in re.split(r"[,\s;]+", (spec or "").strip()):
+        if not token:
+            continue
+        m = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?", token)
+        if not m:
+            continue
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else start
+        if start < 1 or end < start:
+            continue
+        for page in range(start, min(end, 100000) + 1):
+            out.add(page)
+    return out
+
+
+_OVERLAP_REMOVED = 0
+
+
+def _dedup_overlap_words(words: list) -> list:
+    """Drop duplicate words: same text at (nearly) the same page position.
+
+    Duplicated content streams / transparent text overlays emit the same word
+    twice at one position.  Only exact-text, high-IoU duplicates are dropped;
+    different words (scripts, stacked glyphs) are never touched.  Removed count
+    is accumulated in the module-level _OVERLAP_REMOVED for the parse report.
+    """
+    global _OVERLAP_REMOVED
+    if not words:
+        return words
+    seen = {}
+    kept = []
+    for w in sorted(words, key=lambda w: (w[1], w[0])):
+        key = (int(round(w[0])), int(round(w[1])), str(w[4]).strip())
+        duplicate = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                other = seen.get((key[0] + dx, key[1] + dy, key[2]))
+                if other is None:
+                    continue
+                ix = min(w[2], other[2]) - max(w[0], other[0])
+                iy = min(w[3], other[3]) - max(w[1], other[1])
+                if ix <= 0 or iy <= 0:
+                    continue
+                area = max(1.0, (w[2] - w[0]) * (w[3] - w[1]))
+                oarea = max(1.0, (other[2] - other[0]) * (other[3] - other[1]))
+                if (ix * iy) / min(area, oarea) >= 0.8:
+                    duplicate = True
+                    break
+            if duplicate:
+                break
+        if duplicate:
+            _OVERLAP_REMOVED += 1
+            continue
+        seen[key] = w
+        kept.append(w)
+    return kept
+
+
+def _parse_bbox_words(pdf_path: Path, page_set=None):
     """Return {page_number: [(x0, y0, x1, y1, text), ...]} from pdftotext -bbox.
 
-    Returns ({pages: {...}}, dims) where dims is {page: (w, h)}. Never raises.
+    Returns ({pages: {...}}, dims) where dims is {page: (w, h)}.  When page_set
+    is given, only those pages are extracted (and only they appear in dims); a
+    contiguous range is passed to pdftotext as -f/-l so Poppler skips the rest.
+    Duplicate overlapping words (duplicated content streams) are removed once.
+    Never raises.
     """
     pages, dims = {}, {}
     try:
-        rc, out, _ = C.run_cmd(["pdftotext", "-bbox", str(pdf_path), "-"], timeout=300)
+        argv = ["pdftotext", "-bbox"]
+        prange = _contiguous_range(page_set)
+        if prange:
+            argv += ["-f", str(prange[0]), "-l", str(prange[1])]
+        argv += [str(pdf_path), "-"]
+        rc, out, _ = C.run_cmd(argv, timeout=300)
         if rc != 0:
             return pages, dims
         # Each <page> element carries its own width/height; split on it so page
-        # boundaries are never guessed from word coordinates.
+        # boundaries are never guessed from word coordinates.  With -f the
+        # first emitted <page> element is physical page `first`, so start the
+        # counter there instead of at 1.
         page_chunks = re.split(r"<page width=\"([\d.]+)\" height=\"([\d.]+)\">", out)
         # page_chunks = [preamble, w1, h1, words1, w2, h2, words2, ...]
-        pno = 0
+        pno = 0 if prange is None else prange[0] - 1
         for i in range(1, len(page_chunks), 3):
             pno += 1
             if i + 2 >= len(page_chunks):
                 break
+            if page_set is not None and pno not in page_set:
+                continue
             w, h = float(page_chunks[i]), float(page_chunks[i + 1])
             dims[pno] = (round(w, 1), round(h, 1))
             chunk = page_chunks[i + 2]
@@ -211,7 +321,7 @@ def _parse_bbox_words(pdf_path: Path):
             for m in re.finditer(r"<word xMin=\"([\d.]+)\" yMin=\"([\d.]+)\" xMax=\"([\d.]+)\" yMax=\"([\d.]+)\">([^<]*)</word>", chunk):
                 ws.append((float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)), m.group(5)))
             if ws:
-                pages[pno] = ws
+                pages[pno] = _dedup_overlap_words(ws)
     except Exception:
         pass
     return pages, dims
@@ -257,6 +367,10 @@ def _word_gutter(words: list) -> float | None:
 
     Same top/bottom projection as _detect_column_split but at the word level, so
     line splitting can use the real gutter before blocks are assembled.
+
+    Full-width rows (title/abstract lines, full-width table rows, and fused
+    left+right lines) cross the gutter by construction and only hide it, so
+    they are excluded from the projection: only column-width rows vote.
     """
     if len(words) < 40:
         return None
@@ -264,6 +378,31 @@ def _word_gutter(words: list) -> float | None:
     w_max = max(w[2] for w in words)
     width = w_max - w_min
     if width < 380:
+        return None
+    # Group words into visual rows (same tolerance as _words_to_blocks) so a
+    # full-width line can be recognised and dropped before it pollutes the
+    # gutter bins of one page half.
+    heights = sorted((w[3] - w[1]) for w in words if w[3] > w[1])
+    med_h = heights[len(heights) // 2] if heights else 10.0
+    tol = max(med_h * 0.6, 3.0)
+    rows = {}
+    for w in sorted(words, key=lambda w: (w[1], w[0])):
+        placed = False
+        for key in rows:
+            if abs(key - (w[1] + w[3]) / 2) <= tol:
+                rows[key].append(w)
+                placed = True
+                break
+        if not placed:
+            rows[(w[1] + w[3]) / 2] = [w]
+    row_words = []
+    for key in sorted(rows):
+        ws = sorted(rows[key], key=lambda w: w[0])
+        span = max(w[2] for w in ws) - min(w[0] for w in ws)
+        if span > 0.62 * width:
+            continue  # full-width line: cannot indicate the gutter
+        row_words.extend(ws)
+    if len(row_words) < 20:
         return None
     y_min = min(w[1] for w in words)
     y_max = max(w[3] for w in words)
@@ -273,7 +412,7 @@ def _word_gutter(words: list) -> float | None:
     n = int(width) + 1
     top = [0.0] * n
     bot = [0.0] * n
-    for w in words:
+    for w in row_words:
         x0, y0, x1, y1 = w[0], w[1], w[2], w[3]
         lo = int(x0 - w_min)
         hi = int(math.ceil(x1 - w_min))
@@ -304,12 +443,15 @@ def _word_gutter(words: list) -> float | None:
     if not candidates:
         return None
     candidates.sort(key=lambda c: (c[0], -(c[2] - c[1])))
-    _, gi, gj = candidates[0]
-    split = w_min + (gi + gj) / 2.0
-    left = sum(1 for w in words if w[2] <= split)
-    right = sum(1 for w in words if w[0] >= split)
-    if left >= 10 and right >= 10:
-        return split
+    # Try bands in preference order: the whitest/widest band may be a right-
+    # edge margin (beside a lone page number) that fails the two-sided check,
+    # in which case the true gutter band must still get its chance.
+    for _, gi, gj in candidates:
+        split = w_min + (gi + gj) / 2.0
+        left = sum(1 for w in words if w[2] <= split)
+        right = sum(1 for w in words if w[0] >= split)
+        if left >= 10 and right >= 10:
+            return split
     return None
 
 
@@ -426,8 +568,8 @@ def _words_to_blocks(page: int, words: list, gutter: float | None = None) -> lis
     return blocks
 
 
-def _make_blocks_from_pdftotext_bbox(pdf_path: Path) -> list:
-    pages, _ = _parse_bbox_words(pdf_path)
+def _make_blocks_from_pdftotext_bbox(pdf_path: Path, page_set=None) -> list:
+    pages, _ = _parse_bbox_words(pdf_path, page_set)
     blocks = []
     for page in sorted(pages):
         blocks.extend(_words_to_blocks(page, pages[page], _word_gutter(pages[page])))
@@ -459,16 +601,17 @@ def _make_blocks_from_pdftotext_layout(pdf_path: Path) -> list:
 _LAST_TEXT_BACKEND = "unavailable"
 
 
-def extract_blocks(pdf_path: Path) -> list:
+def extract_blocks(pdf_path: Path, page_set=None) -> list:
     """Prefer word-coordinate blocks; native libraries are a fallback only.
 
     Native page dictionaries can merge columns, table cells and footnotes into
     large lines.  The Poppler bbox path preserves word geometry and has passed
     the column/table/formula regressions, so installing an optional library must
-    never silently lower extraction quality.
+    never silently lower extraction quality.  page_set (1-based physical pages)
+    restricts extraction to the parsing budget; None parses every page.
     """
     global _LAST_TEXT_BACKEND
-    blocks = _make_blocks_from_pdftotext_bbox(pdf_path)
+    blocks = _make_blocks_from_pdftotext_bbox(pdf_path, page_set)
     if blocks:
         _LAST_TEXT_BACKEND = "pdftotext-bbox"
         return blocks
@@ -480,12 +623,16 @@ def extract_blocks(pdf_path: Path) -> list:
         fitz = _try_import_fitz()
         if fitz:
             blocks = _make_blocks_from_fitz(pdf_path, fitz)
+            if page_set is not None:
+                blocks = [b for b in blocks if b["page"] in page_set]
             if any(str(b.get("text", "")).strip() for b in blocks):
                 _LAST_TEXT_BACKEND = "pymupdf-fallback"
                 return blocks
         plumber = _try_import_pdfplumber()
         if plumber:
             blocks = _make_blocks_from_pdfplumber(pdf_path, plumber)
+            if page_set is not None:
+                blocks = [b for b in blocks if b["page"] in page_set]
             if any(str(b.get("text", "")).strip() for b in blocks):
                 _LAST_TEXT_BACKEND = "pdfplumber-fallback"
                 return blocks
@@ -493,13 +640,14 @@ def extract_blocks(pdf_path: Path) -> list:
     return []
 
 
-def get_page_dims(pdf_path: Path) -> dict:
-    """Return {page_number: (width_pt, height_pt)} for every page.
+def get_page_dims(pdf_path: Path, page_set=None) -> dict:
+    """Return {page_number: (width_pt, height_pt)} for every (in-scope) page.
 
     Prefers PyMuPDF; falls back to the per-page <page width height> attributes
     emitted by `pdftotext -bbox`, and finally to `pdfinfo`'s single Page size
     applied to every page. Chrome/column detection depends on these numbers, so
-    the fallback must work without PyMuPDF.
+    the fallback must work without PyMuPDF.  page_set restricts the returned
+    pages to the parsing budget (dims are still keyed by physical page number).
     """
     dims = {}
     fitz = _try_import_fitz()
@@ -507,6 +655,8 @@ def get_page_dims(pdf_path: Path) -> dict:
         try:
             doc = fitz.open(str(pdf_path))
             for pno, page in enumerate(doc, start=1):
+                if page_set is not None and pno not in page_set:
+                    continue
                 r = page.rect
                 dims[pno] = (round(r.width, 1), round(r.height, 1))
             doc.close()
@@ -515,16 +665,16 @@ def get_page_dims(pdf_path: Path) -> dict:
         except Exception:
             pass
 
-    # bbox fallback: per-page dimensions are authoritative.
-    try:
-        rc, out, _ = C.run_cmd(["pdftotext", "-bbox", str(pdf_path), "-"], timeout=300)
-        if rc == 0:
-            for i, m in enumerate(re.finditer(r"<page width=\"([\d.]+)\" height=\"([\d.]+)\">", out), start=1):
-                dims[i] = (round(float(m.group(1)), 1), round(float(m.group(2)), 1))
-            if dims:
-                return dims
-    except Exception:
-        pass
+    # bbox fallback: per-page dimensions are authoritative (reuses the cached
+    # extraction shape and the page-scope -f/-l shortcut).
+    bbox_pages, bbox_dims = _parse_bbox_words(pdf_path, page_set)
+    if bbox_dims:
+        return bbox_dims
+    if bbox_pages:
+        # Even without <page> elements, word bboxes bound each parsed page.
+        for page in sorted(bbox_pages):
+            ws = bbox_pages[page]
+            dims[page] = (round(max(w[2] for w in ws), 1), round(max(w[3] for w in ws), 1))
 
     # pdfinfo fallback: one size for the whole document.
     rc, out, _ = C.run_cmd(["pdfinfo", str(pdf_path)], timeout=60)
@@ -533,7 +683,8 @@ def get_page_dims(pdf_path: Path) -> dict:
         if m:
             w, h = round(float(m.group(1)), 1), round(float(m.group(2)), 1)
             pages = page_count(pdf_path)
-            for pno in range(1, pages + 1):
+            scope = page_set if page_set is not None else range(1, pages + 1)
+            for pno in scope:
                 dims[pno] = (w, h)
     return dims
 
@@ -590,7 +741,16 @@ def _mark_side_rails(blocks: list, page_dims: dict) -> int:
                 flush = all(b["x1"] >= w * 0.965 for b in strip)
             # A strip that is flush against the paper edge is allowed a smaller
             # gap to the text column (arXiv rails can sit ~14pt from the text).
-            if gap < 30 and not (flush and gap >= 10):
+            # When the text column genuinely starts flush at the same x as the
+            # rail ends (arXiv v3/NIPS-style pages put body text at x≈36 while
+            # the rotated rail ends at x≈36.3), the rail may even abut it; that
+            # is only accepted when the strip is dominated by tall, narrow
+            # vertical-text runs (>= 30pt tall at <= 40pt wide), which ordinary
+            # horizontal text lines never are.
+            tall_narrow = sum(1 for b in strip if (b["y1"] - b["y0"]) >= 30.0)
+            ok_gap = gap >= 30 or (flush and (gap >= 10
+                                              or (gap >= -6 and tall_narrow >= 2)))
+            if not ok_gap:
                 continue
             for b in strip:
                 b["chrome"] = "side_rail"
@@ -598,19 +758,29 @@ def _mark_side_rails(blocks: list, page_dims: dict) -> int:
     return marks
 
 
-def mark_chrome(blocks: list, page_dims: dict) -> dict:
+def mark_chrome(blocks: list, page_dims: dict, margin_ratio: float = 0.08,
+                repeat_min: int = 2) -> dict:
     """Mark recurring top/bottom matter as header/footer/page_number/footnote.
 
-    Returns counts; mutates each block by adding a "chrome" field. Repeated text
-    (>=2 pages) in the top/bottom margin band is header/footer; a lone short
-    digit/roman numeral in the bottom band is a page number; short blocks in the
-    lower band that start with a footnote marker are footnotes.
+    Returns counts; mutates each block by adding a "chrome" field.  The
+    header/footer rule is parameterised: only text whose block sits inside the
+    outer `margin_ratio` band of the page height (default 8%: top y1 <= 0.08*h,
+    bottom y0 >= 0.92*h) AND whose normalised text repeats on at least
+    `repeat_min` distinct pages (default 2) is marked header/footer.  A lone
+    short digit/roman numeral in the bottom band is a page number; short blocks
+    in the lower band that start with a footnote marker are footnotes.
+
+    Marking is non-destructive: blocks keep their page, text and coordinates;
+    they are only excluded from the body-text dump and listed in
+    extracted_chrome.md, so nothing is silently deleted.
 
     Runs after semantic classification, so section headings (type heading) and
     reference entries (type ref) are structurally excluded from the footnote
     test — a numbered heading at the bottom of a page is a heading, never a
     footnote.
     """
+    margin_ratio = max(0.0, min(float(margin_ratio), 0.49))
+    repeat_min = max(1, int(repeat_min))
     pages = sorted({b["page"] for b in blocks})
     top, bottom = {}, {}
     for idx, b in enumerate(blocks):
@@ -620,15 +790,15 @@ def mark_chrome(blocks: list, page_dims: dict) -> dict:
         t = _norm_chrome(b["text"])
         if not t or b["type"] not in ("text", "heading", "caption", "formula", "ref"):
             continue
-        if b["y1"] <= h * 0.06 + 6:
+        if b["y1"] <= h * margin_ratio:
             top.setdefault(t, []).append(idx)
-        elif b["y0"] >= h * 0.93 - 6:
+        elif b["y0"] >= h * (1.0 - margin_ratio):
             bottom.setdefault(t, []).append(idx)
 
     kinds = {}
     for zone, kind in ((top, "header"), (bottom, "footer")):
         for txt, idxs in zone.items():
-            if len({blocks[i]["page"] for i in idxs}) >= 2:
+            if len({blocks[i]["page"] for i in idxs}) >= repeat_min:
                 for i in idxs:
                     kinds[i] = kind
 
@@ -637,9 +807,22 @@ def mark_chrome(blocks: list, page_dims: dict) -> dict:
         if idx in kinds:
             continue
         _, h = page_dims.get(b["page"], (0, 0))
-        if h <= 0 or b["y0"] < h * 0.93 - 6:
+        if h <= 0 or b["y0"] < h * (1.0 - margin_ratio):
             continue
         if re.fullmatch(r"[0-9]{1,4}|[ivxlcdmIVXLCDM]{1,6}", b["text"].strip()):
+            kinds[idx] = "page_number"
+
+    # standalone page numbers in the top band: a lone short digit that equals
+    # the physical page number (arXiv v3/NIPS papers put "1", "2", ... in the
+    # top corner; different digits per page defeat the header-repeat rule).
+    for idx, b in enumerate(blocks):
+        if idx in kinds:
+            continue
+        _, h = page_dims.get(b["page"], (0, 0))
+        if h <= 0 or b["y1"] > h * margin_ratio:
+            continue
+        t = b["text"].strip()
+        if re.fullmatch(r"[0-9]{1,4}", t) and t == str(b["page"]):
             kinds[idx] = "page_number"
 
     # footnotes: lower band, short, footnote marker.  Blocks already classified
@@ -698,7 +881,7 @@ def _is_footnote_marker_start(text: str) -> bool:
     m = re.match(r"^\[[0-9]+\]", t)
     if m:
         rest = t[m.end():]
-        if rest[:1] in (",", ".", ";"):
+        if rest[:1] in (",", ".", ";", ")"):
             return False
         return True
     return False
@@ -768,6 +951,13 @@ def _detect_column_split(blocks: list, page: int) -> float | None:
     width = w_max - w_min
     if width < 380:  # page too narrow for two meaningful columns (pt)
         return None
+    # Full-width lines (title/authors/abstract, wide table rows, fused
+    # left+right blocks) cross the gutter by construction: they can only hide
+    # it, so they do not vote in the projection.
+    narrow = [b for b in page_blocks if (b["x1"] - b["x0"]) <= 0.62 * width]
+    if len(narrow) < 6:
+        return None
+    page_blocks = narrow
     y_min = min(b["y0"] for b in page_blocks)
     y_max = max(b["y1"] for b in page_blocks)
     y_mid = (y_min + y_max) / 2.0
@@ -812,13 +1002,15 @@ def _detect_column_split(blocks: list, page: int) -> float | None:
     if not candidates:
         return None
     # Prefer the whitest band; among equally white bands prefer the widest.
+    # A right-edge margin band (beside a lone page number) can win that
+    # preference yet fail the two-sided check, so try bands in order.
     candidates.sort(key=lambda c: (c[0], -(c[2] - c[1])))
-    _, gi, gj = candidates[0]
-    split = w_min + (gi + gj) / 2.0
-    left = sum(1 for b in page_blocks if b["x1"] <= split)
-    right = sum(1 for b in page_blocks if b["x0"] >= split)
-    if left >= 3 and right >= 3:
-        return split
+    for _, gi, gj in candidates:
+        split = w_min + (gi + gj) / 2.0
+        left = sum(1 for b in page_blocks if b["x1"] <= split)
+        right = sum(1 for b in page_blocks if b["x0"] >= split)
+        if left >= 3 and right >= 3:
+            return split
     return None
 
 
@@ -861,7 +1053,7 @@ def assign_columns(blocks: list) -> list:
         abstract_top = None
         for b in page_blocks:
             if not b.get("chrome") and re.match(
-                    r"^Abstract(?:\s*$|\s*[:.])", b.get("text", "").strip(), re.IGNORECASE):
+                    r"^Abstract(?:\s*$|\s*[:.\u2014\u2013\-])", b.get("text", "").strip(), re.IGNORECASE):
                 abstract_top = b["y0"]
                 break
         for b in page_blocks:
@@ -1013,7 +1205,8 @@ def _is_heading_text(text: str) -> bool:
     # and long real headings are Title-Case phrases with few lowercase words
     # ("4 Measuring and Preventing Memorization Of Benchmarks"); multi-level
     # numbers ("2.1 ...") do not match this pattern at all.
-    m_foot = re.match(r"^(\d{1,2})\s+(\S.*)$", text)
+    m_foot = (re.match(r"^(\d{1,2})\s+(\S.*)$", text)
+              or re.match(r"^(\d{1,2})\.\s+(\S.*)$", text))
     if m_foot:
         rest = m_foot.group(2)
         words = rest.split()
@@ -1185,11 +1378,20 @@ def _ends_refs_heading(text: str, x0: float | None, base_x0: float | None) -> bo
         return False
     if text.count(",") >= 2:
         return False  # comma-joined author list of a reference entry
+    # A lone caption keyword ("Figure"/"Table") inside the reference section is
+    # a caption remnant whose numbering was dropped by the extractor, never a
+    # section heading that closes the references.
+    if text.lower().strip(".:") in ("figure", "fig", "table", "figures", "tables"):
+        return False
     if re.match(r"^Appendix\b", text, re.I):
         return True
     words = text.split()
     if not words or len(words) > 8:
         return False  # stronger evidence needed: a short Title-Case phrase
+    if len(words) < 2:
+        # A single word ("Each", "Figure", ...) is a caption/body fragment,
+        # not evidence that the reference section ended.
+        return False
     if not all(w[:1].isupper() for w in words if w[:1].isalpha()):
         return False
     if x0 is not None and base_x0 is not None and x0 > base_x0 + 6:
@@ -1312,6 +1514,35 @@ def _lettered_appendix_heading(b: dict, blocks: list, toc_numbers: dict,
 
 def classify_blocks(blocks: list) -> list:
     _merge_formula_fragments(blocks)
+    # Stitch a lone caption keyword ("Figure"/"Table") back to its number when
+    # a wide layout gap split them into two blocks on the same visual line
+    # (arXiv/NIPS captions extract as "Figure" + "6: Selected examples ...").
+    # Without this the pair is never recognised as a caption and can leak into
+    # the reference section as stray fragments.
+    dropped_ids = set()
+    for b in blocks:
+        t = b["text"].strip()
+        if (b.get("chrome") or not t
+                or not re.match(r"^(?:Fig(?:ure)?s?|Table|图|表)\.?$", t, re.I)):
+            continue
+        for other in blocks:
+            if other is b or other["page"] != b["page"] or other.get("chrome"):
+                continue
+            ot = other["text"].strip()
+            if not re.match(r"^(?:[A-Z]\.)?\d+(?:[\.:]|\s)", ot):
+                continue
+            dy = abs((other["y0"] + other["y1"]) - (b["y0"] + b["y1"])) / 2.0
+            gap = other["x0"] - b["x1"]
+            if dy <= 4 and -3 <= gap <= 60:
+                b["text"] = (t.rstrip(".") + " " + ot).strip()
+                b["x0"] = min(b["x0"], other["x0"])
+                b["y0"] = min(b["y0"], other["y0"])
+                b["x1"] = max(b["x1"], other["x1"])
+                b["y1"] = max(b["y1"], other["y1"])
+                dropped_ids.add(other["id"])
+                break
+    if dropped_ids:
+        blocks = [b for b in blocks if b["id"] not in dropped_ids]
     # Right-aligned bare numbers that sit on the same visual line as a
     # letter+title line mark a TOC listing (see _lettered_appendix_heading).
     toc_numbers = {}
@@ -1501,7 +1732,11 @@ def _build_sections(blocks: list) -> list:
             level = 1
             if re.match(r"^\d+\.\d+", b["text"]):
                 level = 2
-            sections.append({"heading": b["text"], "page": b["page"], "level": level,
+            # Letterspaced display type extracts as "1 I NTRODUCTION"; collapse
+            # it for the heading label (the underlying block keeps the raw text
+            # so evidence quotes still match the dump).
+            sections.append({"heading": _collapse_letterspacing(b["text"].strip()),
+                             "page": b["page"], "level": level,
                              "block": b["id"]})
     if not sections and blocks:
         sections.append({"heading": "Full text", "page": min(b["page"] for b in blocks),
@@ -1659,7 +1894,15 @@ def _grid_from_run(run: list, split_gap: float):
     if any(len(c[4]) > 60 for c in template_cells):
         return _grid_from_run_clustered(run, split_gap)
     centers = [(c[0] + c[1]) / 2.0 for c in template_cells]
+    # Column x-bands derived from the template cells: used to distinguish a
+    # bordered-but-empty cell (text "") from an absent cell (null) per row.
+    col_bounds = []
+    for j, c in enumerate(centers):
+        lo = template_cells[0][0] if j == 0 else (centers[j - 1] + c) / 2.0
+        hi = template_cells[-1][1] if j == len(centers) - 1 else (c + centers[j + 1]) / 2.0
+        col_bounds.append((lo, hi))
     grid = []
+    cell_grid = []
     bbox = None
     spans = []
     for row_idx, (_, ws, cells) in enumerate(run):
@@ -1683,6 +1926,19 @@ def _grid_from_run(run: list, split_gap: float):
             if buckets[i]:
                 row[i] = " ".join(buckets[i]).strip()
         grid.append(row)
+        row_x0 = min(w[0] for w in ws)
+        row_x1 = max(w[2] for w in ws)
+        # Empty-cell semantics: a column whose band the row physically spans
+        # but has no text is a bordered empty cell -> ""; a column the row
+        # never reaches is an absent cell -> null.  Bands are a geometric
+        # inference from the column template, not drawn-border evidence.
+        cell_grid.append([
+            row[j] if row[j].strip() else
+            ("" if (row_x0 - 2.0 <= col_bounds[j][0] and col_bounds[j][1] <= row_x1 + 2.0)
+                  or (col_bounds[j][0] <= (row_x0 + row_x1) / 2.0 <= col_bounds[j][1])
+             else None)
+            for j in range(ncols)
+        ])
         x0, y0 = min(w[0] for w in ws), min(w[1] for w in ws)
         x1, y1 = max(w[2] for w in ws), max(w[3] for w in ws)
         if bbox is None:
@@ -1708,17 +1964,20 @@ def _grid_from_run(run: list, split_gap: float):
         if before >= 2 and after >= 2 and not grid[i - 1][0].strip():
             value = grid[i][0].strip()
             grid[i - 1][0] = value
+            cell_grid[i - 1][0] = value
             spans.append({"column": 0, "start_row": i - 1, "end_row": i + 1,
                           "text": value, "method": "centered-single-cell-inferred"})
             remove.add(i)
     if remove:
         grid = [row for i, row in enumerate(grid) if i not in remove]
+        cell_grid = [row for i, row in enumerate(cell_grid) if i not in remove]
         for span in spans:
             shift = sum(1 for i in remove if i < span["start_row"])
             span["start_row"] -= shift
             span["end_row"] -= sum(1 for i in remove if i <= span["end_row"])
-    return {"rows": grid, "ncols": ncols, "spans": spans,
-            "bbox": [round(v, 1) for v in bbox]}
+    return {"rows": grid, "cells": cell_grid, "ncols": ncols, "spans": spans,
+            "bbox": [round(v, 1) for v in bbox],
+            "cell_semantics": "text=单元格内容; \"\"=有框无文本; null=该行不存在此单元格"}
 
 
 def _grid_from_run_clustered(run: list, split_gap: float):
@@ -1736,6 +1995,7 @@ def _grid_from_run_clustered(run: list, split_gap: float):
         return None
     bounds = [(min(c), max(c)) for c in clusters]
     grid = []
+    cell_grid = []
     bbox = None
     for (_, ws, _) in run:
         buckets = {i: [] for i in range(ncols)}
@@ -1746,6 +2006,17 @@ def _grid_from_run_clustered(run: list, split_gap: float):
             if buckets[i]:
                 row[i] = " ".join(w[4] for w in sorted(buckets[i], key=lambda w: w[0])).strip()
         grid.append(row)
+        row_x0 = min(w[0] for w in ws)
+        row_x1 = max(w[2] for w in ws)
+        # Same empty-cell semantics as _grid_from_run: "" = bordered empty,
+        # null = the row has no such cell.
+        cell_grid.append([
+            row[j] if row[j].strip() else
+            ("" if (row_x0 - 2.0 <= bounds[j][0] and bounds[j][1] <= row_x1 + 2.0)
+                  or (bounds[j][0] <= (row_x0 + row_x1) / 2.0 <= bounds[j][1])
+             else None)
+            for j in range(ncols)
+        ])
         x0, y0 = min(w[0] for w in ws), min(w[1] for w in ws)
         x1, y1 = max(w[2] for w in ws), max(w[3] for w in ws)
         if bbox is None:
@@ -1768,17 +2039,20 @@ def _grid_from_run_clustered(run: list, split_gap: float):
         if before >= 2 and after >= 2 and not grid[i - 1][0].strip():
             value = grid[i][0].strip()
             grid[i - 1][0] = value
+            cell_grid[i - 1][0] = value
             spans.append({"column": 0, "start_row": i - 1, "end_row": i + 1,
                           "text": value, "method": "centered-single-cell-inferred"})
             remove.add(i)
     if remove:
         grid = [row for i, row in enumerate(grid) if i not in remove]
+        cell_grid = [row for i, row in enumerate(cell_grid) if i not in remove]
         for span in spans:
             shift = sum(1 for i in remove if i < span["start_row"])
             span["start_row"] -= shift
             span["end_row"] -= sum(1 for i in remove if i <= span["end_row"])
-    return {"rows": grid, "ncols": ncols, "spans": spans,
-            "bbox": [round(v, 1) for v in bbox]}
+    return {"rows": grid, "cells": cell_grid, "ncols": ncols, "spans": spans,
+            "bbox": [round(v, 1) for v in bbox],
+            "cell_semantics": "text=单元格内容; \"\"=有框无文本; null=该行不存在此单元格"}
 
 
 def _caption_blocks(blocks: list) -> dict:
@@ -1990,7 +2264,7 @@ def _rescue_run(cap: dict, rows: list, cap_boxes: list, split_gap: float,
     return expanded if len(expanded) >= 3 else None
 
 
-def _table_run_regions(pdf_path: Path) -> list:
+def _table_run_regions(pdf_path: Path, page_set=None) -> list:
     """Rectangles of short-cell vertical runs, detected from bbox words.
 
     Mirrors the run-detection step of `_detect_tables_bbox` (rows of >=2 short
@@ -2000,7 +2274,7 @@ def _table_run_regions(pdf_path: Path) -> list:
     """
     regions = []
     try:
-        pages, _ = _parse_bbox_words(pdf_path)
+        pages, _ = _parse_bbox_words(pdf_path, page_set)
     except Exception:
         return regions
     split_gap = 8.0
@@ -2041,7 +2315,7 @@ def _table_run_regions(pdf_path: Path) -> list:
     return regions
 
 
-def _mark_table_run_blocks(pdf_path: Path, blocks: list) -> int:
+def _mark_table_run_blocks(pdf_path: Path, blocks: list, page_set=None) -> int:
     """Flag blocks that sit inside a detected table-cell run (`table_run`).
 
     Only short, cell-like blocks fully contained in a run rectangle are
@@ -2052,7 +2326,7 @@ def _mark_table_run_blocks(pdf_path: Path, blocks: list) -> int:
     section title is never demoted by an adjacent table — only bare cell
     words such as "Method" or data cells such as "1.7 M" are.
     """
-    regions = _table_run_regions(pdf_path)
+    regions = _table_run_regions(pdf_path, page_set)
     if not regions:
         return 0
     by_page = {}
@@ -2087,7 +2361,7 @@ def _mark_table_run_blocks(pdf_path: Path, blocks: list) -> int:
     return marks
 
 
-def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
+def _detect_tables_bbox(pdf_path: Path, blocks: list, page_set=None) -> list:
     """Reconstruct table grids from pdftotext -bbox word coordinates.
 
     The evaluation sandbox has neither PyMuPDF nor pdfplumber, so a 2-column
@@ -2098,12 +2372,13 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
          two-column body, whose left/right segments are long sentences);
       4. collect vertical runs of such rows and cluster word x-centres into the
          modal number of columns, assigning every word back to its column.
-    Returns one dict per table with page, bbox, equal-length `rows`, `ncols`,
-    method/confidence and an associated caption when one is nearby.
+    Returns one dict per table with page, bbox, equal-length `rows` and `cells`
+    (text / "" bordered-empty / null absent), `ncols`, method/confidence and an
+    associated caption when one is nearby.  page_set restricts to the budget.
     """
     tables = []
     try:
-        pages, _ = _parse_bbox_words(pdf_path)
+        pages, _ = _parse_bbox_words(pdf_path, page_set)
     except Exception:
         return tables
     caption_blocks = _caption_blocks(blocks)
@@ -2275,6 +2550,8 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                                 "page": page,
                                 "bbox": grid2["bbox"],
                                 "rows": grid2["rows"],
+                                "cells": grid2.get("cells"),
+                                "cell_semantics": grid2.get("cell_semantics", ""),
                                 "ncols": grid2["ncols"],
                                 "spans": grid2.get("spans", []),
                                 "method": "bbox-grid",
@@ -2380,6 +2657,8 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                                 "page": page,
                                 "bbox": grid2["bbox"],
                                 "rows": grid2["rows"],
+                                "cells": grid2.get("cells"),
+                                "cell_semantics": grid2.get("cell_semantics", ""),
                                 "ncols": grid2["ncols"],
                                 "spans": grid2.get("spans", []),
                                 "method": "bbox-grid",
@@ -2408,6 +2687,8 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                 "page": page,
                 "bbox": grid["bbox"],
                 "rows": grid["rows"],
+                "cells": grid.get("cells"),
+                "cell_semantics": grid.get("cell_semantics", ""),
                 "ncols": grid["ncols"],
                 "spans": grid.get("spans", []),
                 "method": "bbox-grid",
@@ -2447,6 +2728,8 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
                 "page": page,
                 "bbox": grid["bbox"],
                 "rows": grid["rows"],
+                "cells": grid.get("cells"),
+                "cell_semantics": grid.get("cell_semantics", ""),
                 "ncols": grid["ncols"],
                 "spans": grid.get("spans", []),
                 "method": "bbox-grid",
@@ -2513,37 +2796,48 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list) -> list:
     return tables
 
 
-def _extract_tables(pdf_path: Path, blocks: list) -> list:
+def _extract_tables(pdf_path: Path, blocks: list, page_set=None) -> list:
     """Use the validated bbox grid first; native finders are fallback only.
 
     This keeps table provenance aligned with the same word-coordinate blocks
     used for captions and reading order.  Native extraction is attempted only
-    when no bbox grid could be reconstructed.
+    when no bbox grid could be reconstructed.  page_set restricts detection to
+    the parsing budget.
     """
-    tables = _detect_tables_bbox(pdf_path, blocks)
+    tables = _detect_tables_bbox(pdf_path, blocks, page_set)
     if tables:
         return tables
     if not _fallback_only():
         fitz = _try_import_fitz()
         if fitz:
-            tables = _tables_from_fitz(pdf_path, fitz)
+            tables = _tables_from_fitz(pdf_path, fitz, page_set)
             if tables:
                 return _complete_native_tables(tables, blocks)
         plumber = _try_import_pdfplumber()
         if plumber:
-            tables = _tables_from_pdfplumber(pdf_path, plumber)
+            tables = _tables_from_pdfplumber(pdf_path, plumber, page_set)
             if tables:
                 return _complete_native_tables(tables, blocks)
     return []
 
 
 def _complete_native_tables(tables: list, blocks: list) -> list:
-    """Add common evidence fields and captions to native table-finder output."""
+    """Add common evidence fields and captions to native table-finder output.
+
+    Native finders report an empty *bordered* cell as None/""; a column the row
+    does not reach at all is absent.  cells therefore maps bordered-empty to ""
+    and pads missing columns with null, matching the bbox-grid semantics.
+    """
     captions = _caption_blocks(blocks)
     for table in tables:
         rows = table.get("rows") or []
+        raw_cells = table.get("cells") or table.get("rows") or []
         ncols = max((len(row) for row in rows), default=0)
         table["rows"] = [list(row) + [""] * (ncols - len(row)) for row in rows]
+        table["cells"] = [list(row) + [None] * (ncols - len(row)) for row in raw_cells]
+        table["cell_semantics"] = table.get(
+            "cell_semantics",
+            "text=单元格内容; \"\"=有框无文本; null=该行不存在此单元格")
         table["ncols"] = ncols
         table["text"] = "\n".join(" | ".join(str(cell) for cell in row) for row in rows)
         table.setdefault("spans", [])
@@ -2560,11 +2854,13 @@ def _complete_native_tables(tables: list, blocks: list) -> list:
     return tables
 
 
-def _tables_from_fitz(pdf_path: Path, fitz) -> list:
+def _tables_from_fitz(pdf_path: Path, fitz, page_set=None) -> list:
     tables = []
     try:
         doc = fitz.open(str(pdf_path))
         for pno, page in enumerate(doc, start=1):
+            if page_set is not None and pno not in page_set:
+                continue
             try:
                 found = page.find_tables()
                 for ti, tab in enumerate(found.tables, start=1):
@@ -2573,7 +2869,9 @@ def _tables_from_fitz(pdf_path: Path, fitz) -> list:
                         tables.append({
                             "id": f"T{pno:02d}-{ti}", "page": pno,
                             "bbox": [round(v, 1) for v in tab.bbox],
+                            # None = bordered empty cell inside the detected grid.
                             "rows": [[c if c is not None else "" for c in r] for r in rows],
+                            "cells": [[c if c is not None else "" for c in r] for r in rows],
                             "ncols": max((len(r) for r in rows), default=0),
                             "method": "fitz.find_tables",
                             "confidence": "high",
@@ -2586,17 +2884,21 @@ def _tables_from_fitz(pdf_path: Path, fitz) -> list:
     return tables
 
 
-def _tables_from_pdfplumber(pdf_path: Path, plumber) -> list:
+def _tables_from_pdfplumber(pdf_path: Path, plumber, page_set=None) -> list:
     tables = []
     try:
         with plumber.open(str(pdf_path)) as pdf:
             for pno, page in enumerate(pdf.pages, start=1):
+                if page_set is not None and pno not in page_set:
+                    continue
                 for ti, tab in enumerate(page.extract_tables(), start=1):
                     if tab:
                         tables.append({
                             "id": f"T{pno:02d}-{ti}", "page": pno,
                             "bbox": None,
+                            # None = bordered empty cell inside the detected grid.
                             "rows": [[c if c is not None else "" for c in r] for r in tab],
+                            "cells": [[c if c is not None else "" for c in r] for r in tab],
                             "ncols": max((len(r) for r in tab), default=0),
                             "method": "pdfplumber.extract_tables",
                             "confidence": "medium",
@@ -2606,14 +2908,14 @@ def _tables_from_pdfplumber(pdf_path: Path, plumber) -> list:
     return tables
 
 
-def _detect_figures_render(pdf_path: Path, blocks: list) -> list:
+def _detect_figures_render(pdf_path: Path, blocks: list, page_set=None) -> list:
     """Fallback figure-region detection with pdftoppm + PIL.
 
-    Renders each page to a low-resolution grayscale image, masks out regions
-    already covered by extracted text words, and reports the remaining large
-    connected components as figure/graphic regions. This covers vector/raster
-    figures when PyMuPDF is unavailable, at the cost of a per-page render.
-    Marked method="render-ink" and confidence="low".
+    Renders each (in-scope) page to a low-resolution grayscale image, masks out
+    regions already covered by extracted text words, and reports the remaining
+    large connected components as figure/graphic regions. This covers
+    vector/raster figures when PyMuPDF is unavailable, at the cost of a
+    per-page render.  Marked method="render-ink" and confidence="low".
     """
     figures = []
     if not blocks:
@@ -2631,13 +2933,17 @@ def _detect_figures_render(pdf_path: Path, blocks: list) -> list:
     try:
         with tempfile.TemporaryDirectory(prefix="figdetect") as td:
             td = Path(td)
-            rc, _, _ = C.run_cmd(
-                [pdftoppm, "-png", "-gray", "-r", "72", str(pdf_path), str(td / "pg")], timeout=600)
+            argv = [pdftoppm, "-png", "-gray", "-r", "72"]
+            prange = _contiguous_range(page_set)
+            if prange:
+                argv += ["-f", str(prange[0]), "-l", str(prange[1])]
+            argv += [str(pdf_path), str(td / "pg")]
+            rc, _, _ = C.run_cmd(argv, timeout=600)
             if rc != 0:
                 return figures
             for png in sorted(td.glob("pg-*.png")):
                 page = int(re.sub(r"\D", "", png.stem.split("-")[-1]) or 0)
-                if page <= 0:
+                if page <= 0 or (page_set is not None and page not in page_set):
                     continue
                 try:
                     img = Image.open(png).convert("L")
@@ -2722,7 +3028,8 @@ def _detect_figures_render(pdf_path: Path, blocks: list) -> list:
     return merged
 
 
-def _extract_figures(pdf_path: Path, blocks: list, tables: list | None = None) -> list:
+def _extract_figures(pdf_path: Path, blocks: list, tables: list | None = None,
+                     page_set=None) -> list:
     figures = []
     for b in blocks:
         if b["type"] == "figure":
@@ -2730,7 +3037,21 @@ def _extract_figures(pdf_path: Path, blocks: list, tables: list | None = None) -
                             "bbox": [b["x0"], b["y0"], b["x1"], b["y1"]], "block": b["id"],
                             "method": "fitz-images"})
     if not figures:
-        figures = _detect_figures_render(pdf_path, blocks)
+        figures = _detect_figures_render(pdf_path, blocks, page_set)
+    # A repeated image placement is recognised only once: two figure records
+    # with the same page and (nearly) the same bbox are one figure.
+    seen_boxes = set()
+    dedup = []
+    for f in figures:
+        if not f.get("bbox"):
+            dedup.append(f)
+            continue
+        key = (f["page"], tuple(round(v, 1) for v in f["bbox"]))
+        if key in seen_boxes:
+            continue
+        seen_boxes.add(key)
+        dedup.append(f)
+    figures = dedup
     # Ruled table borders survive the text mask as ink components and would
     # otherwise be reported as captionless figures.  Drop any ink component
     # that sits (almost) entirely inside a reconstructed table's bbox.
@@ -2965,11 +3286,22 @@ def _extract_references(blocks: list) -> list:
     refs = []
     for b in ref_blocks:
         value = b["text"].strip()
-        if not refs or _starts_reference_entry(value, b.get("x0"), _base_for(b.get("x0"))):
+        # Caption remnants and image labels inside a figure whose caption the
+        # backend dropped ("Figure", "person : 0.941") are not reference text;
+        # they can neither open an entry (no marker) nor continue one.
+        opens = _starts_reference_entry(value, b.get("x0"), _base_for(b.get("x0")))
+        if not opens and (value.lower().strip(".:") in ("figure", "fig", "table",
+                                                        "figures", "tables")
+                          or re.match(r"^[A-Za-z' ]+ : 0?\.\d", value)):
+            continue
+        if opens:
             refs.append({"id": f"R{b['page']:02d}-{len(refs)+1}", "page": b["page"],
                          "text": value, "raw_text": value,
                          "normalization": "", "block": b["id"], "blocks": [b["id"]]})
-        else:
+        elif refs:
+            # Continuation of the current entry.  A block that neither opens
+            # an entry nor follows one (stray fragment before the first entry)
+            # is skipped rather than forced into a fake first reference.
             combined = refs[-1]["text"] + " " + value
             normalized = re.sub(r"(?<=[A-Za-z])-\s+(?=[a-z])", "", combined)
             if normalized != combined:
@@ -2982,7 +3314,7 @@ def _extract_references(blocks: list) -> list:
 
 _AFFIL_KEYWORDS = re.compile(
     r"(University|Universidad|Institute|College|School|Laboratory|Laboratories|Lab\b|Department|Dept\.?|"
-    r"Center|Centre|Academy|Corp\.?|Inc\.?|Ltd\.?|Hospital|"
+    r"Center|Centre|Academy|\bCorp\.?\b|\bInc\.?\b|\bLtd\.?\b|Hospital|"
     r"Google|DeepMind|OpenAI|Microsoft|Amazon|IBM|Apple\b|Facebook|Meta\b|Tencent|Baidu|Alibaba|Huawei|"
     r"医院|大学|学院|研究所|研究院|实验室|研究中心|学院|系|"
     r"@[a-z0-9.\-]+\.[a-z]{2,}|Beijing|Shanghai|Guangzhou|Shenzhen|Hangzhou|Nanjing|Wuhan|"
@@ -3061,7 +3393,7 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
     author_blocks, affil_blocks, abstract_blocks = [], [], []
 
     def _abstract_match(text: str) -> bool:
-        return bool(re.match(r"^Abstract(?:\s*$|\s*[:.]\s*)",
+        return bool(re.match(r"^Abstract(?:\s*$|\s*[:.\u2014\u2013\-]\s*)",
                              _collapse_letterspacing(text), re.IGNORECASE))
 
     # Title: topmost large-font line(s) above the Abstract heading.  Pure
@@ -3142,7 +3474,7 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
         if _AFFIL_KEYWORDS.search(t) or t.startswith("{"):
             affil_lines.append(t)
             affil_blocks.append(b.get("id", ""))
-        elif len(t.split()) <= 8 and not re.search(r"[.!?。！？]\s*$", t):
+        elif len(t.split()) <= 12 and not re.search(r"[.!?。！？]\s*$", t):
             author_lines.append(t)
             author_blocks.append(b.get("id", ""))
         # Long sentence-like lines are abstract/body text, never authors.
@@ -3172,17 +3504,55 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
         author_lines_flat.extend(_split_glued_names(ln))
     authors = "; ".join(author_lines_flat)[:1200]
     affiliations = "; ".join(affil_lines[:14])[:400]
+    if not affiliations:
+        # Some layouts (arXiv v3 / NIPS style) print the author credits as a
+        # bulleted list at the bottom of page 1, *below* the Abstract heading,
+        # so the title->abstract band stays empty.  Fall back to scanning the
+        # rest of page 1 for bullet/affiliation-keyword lines; stop once a run
+        # of non-matching body lines follows the credits.
+        page_w = page_dims.get(1, (0, 0))[0] if page_dims else 0.0
+        used_ids = set(title_blocks) | set(author_blocks) | set(affil_blocks)
+        misses = 0
+        for b in page1:
+            if b.get("id") in used_ids:
+                continue
+            t = b["text"].strip()
+            if not t:
+                continue
+            if page_w > 0 and (b["x1"] - b["x0"]) > 0.75 * page_w:
+                continue  # full-width title/abstract lines are not credits
+            if not (_AFFIL_KEYWORDS.search(t) or t.startswith("{")
+                    or t.startswith("\u2022")):
+                misses += 1
+                if affil_lines and misses >= 2:
+                    break
+                continue
+            misses = 0
+            affil_lines.append(t)
+            affil_blocks.append(b.get("id", ""))
+            if len(affil_lines) >= 14:
+                break
+        affiliations = "; ".join(affil_lines[:14])[:400]
 
     # Abstract: same column as the "Abstract" heading, until the next heading
     # or an author-credit/venue footnote line ("∗ Equal contribution...").
+    # IEEE-style pages fuse the heading with the first sentence on one line
+    # ("Abstract—State-of-the-art ..."): the remainder of that block belongs
+    # to the abstract.  "Index Terms—" ends the abstract band.
     abstract_col = None
     for b in page1:
         t = b["text"].strip()
         if _abstract_match(t):
             abstract_col = b.get("col", 0)
+            m = re.match(r"^Abstract\s*[:.\u2014\u2013\-]\s*(.+)$", t, re.IGNORECASE)
+            if m and m.group(1):
+                abstract += m.group(1) + " "
+                abstract_blocks.append(b.get("id", ""))
             continue
         if abstract_col is not None and b.get("col", 0) == abstract_col:
             if b["type"] == "heading":
+                break
+            if re.match(r"^Index\s+Terms\b", t, re.IGNORECASE):
                 break
             if (_is_footnote_marker_start(t) and page_h > 0 and b["y0"] >= page_h * 0.55):
                 break
@@ -3215,6 +3585,10 @@ def write_extracted_text(blocks: list, out_path: Path, tables: list | None = Non
                        and not b.get("formula_group_parent")
                        and b["type"] in ("text", "heading", "caption", "caption_continuation",
                                          "formula", "formula_number", "ref")]
+        # OCR text is stored under the same page marker but explicitly flagged,
+        # so native-layer and OCR text can never be mistaken for each other.
+        if any(b.get("ocr") for b in page_blocks):
+            lines.append("[OCR 页面：无原生文字层，文本来自 300 dpi 识别]")
         replacements = {}
         skipped = set()
         for table in tables:
@@ -3275,11 +3649,14 @@ def write_extracted_chrome(blocks: list, out_path: Path) -> str:
     return text
 
 
-def _ocr_pdf(pdf_path: Path, out_dir: Path, result: dict) -> list:
+def _ocr_pdf(pdf_path: Path, out_dir: Path, result: dict, page_set=None) -> list:
     """OCR a scanned (no-text-layer) PDF with pdftoppm + tesseract.
 
-    Returns blocks in the same shape as the extraction ladder. If tesseract or
-    the language packs are missing, records an honest degradation and returns [].
+    Returns blocks in the same shape as the extraction ladder, each tagged
+    ``ocr: true`` so native-text and OCR text can never be confused.  When
+    page_set is given, only those pages are rendered and recognised (a
+    contiguous range uses pdftoppm -f/-l).  If tesseract or the language packs
+    are missing, records an honest degradation and returns [].
     """
     blocks = []
     pdftoppm = C.find_tool("pdftoppm")
@@ -3296,8 +3673,12 @@ def _ocr_pdf(pdf_path: Path, out_dir: Path, result: dict) -> list:
     try:
         with tempfile.TemporaryDirectory(prefix="ocr") as td:
             td = Path(td)
-            rc, _, err = C.run_cmd(
-                [pdftoppm, "-png", "-r", "300", str(pdf_path), str(td / "page")], timeout=900)
+            argv = [pdftoppm, "-png", "-r", "300"]
+            prange = _contiguous_range(page_set)
+            if prange:
+                argv += ["-f", str(prange[0]), "-l", str(prange[1])]
+            argv += [str(pdf_path), str(td / "page")]
+            rc, _, err = C.run_cmd(argv, timeout=900)
             if rc != 0:
                 C.record_degradation(result, f"pdftoppm render failed for OCR: {err[:120]}", "parse.ocr")
                 return blocks
@@ -3311,7 +3692,7 @@ def _ocr_pdf(pdf_path: Path, out_dir: Path, result: dict) -> list:
                 langs = ["eng"]
             for png in sorted(td.glob("page-*.png")):
                 page = int(re.sub(r"\D", "", png.stem.split("-")[-1]) or 0)
-                if page <= 0:
+                if page <= 0 or (page_set is not None and page not in page_set):
                     continue
                 rc3, out3, err3 = C.run_cmd(
                     [tess, str(png), "-", "-l", "+".join(langs), "--psm", "1"], timeout=300)
@@ -3369,11 +3750,48 @@ def _probe_encrypted(pdf_path: Path) -> bool:
     return rc != 0 and bool(re.search(r"encrypt|password", (err or ""), re.I))
 
 
-def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
+def _record_parse_change(result: dict, what: str, detail: str, where: str) -> None:
+    """Append a parse anomaly to the review change_log.
+
+    Parse-time anomalies are listed with status pending_review; the Agent is
+    expected to review each entry and set status to confirmed / corrected (with
+    an optional correction note) / dismissed before finalize, which reports the
+    review state as check C8.  Re-running parse regenerates the parse-source
+    entries (idempotent); entries the Agent added or reviewed keep their source.
+    """
+    changes = [c for c in result.get("changes", []) if isinstance(c, dict)]
+    changes.append({
+        "id": f"CHG{len(changes) + 1:03d}",
+        "source": "parse.anomaly",
+        "what": what,
+        "detail": detail,
+        "where": where,
+        "status": "pending_review",
+        "decided_by": None,
+        "reviewed_at": None,
+        "at": C._now(),
+    })
+    result["changes"] = changes
+
+
+def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict,
+          page_set=None) -> dict:
+    global _OVERLAP_REMOVED, _DUP_IMG_SKIPPED
+    _OVERLAP_REMOVED = 0
+    _DUP_IMG_SKIPPED = 0
+    # A re-run regenerates all parse-source change entries (idempotent); entries
+    # the Agent added or reviewed keep their (non-parse) source and are preserved.
+    result["changes"] = [c for c in result.get("changes", [])
+                         if isinstance(c, dict) and c.get("source") != "parse.anomaly"]
     started = time.time()
+    total_pages = page_count(pdf_path)
+    scope = None
+    if page_set:
+        scope = sorted(p for p in page_set if 1 <= p <= (total_pages or p))
     meta = {
         "file": str(pdf_path),
-        "pages": page_count(pdf_path),
+        "pages": total_pages,
+        "page_scope": scope,
         "text_layer": text_layer_present(pdf_path),
         "ocr": False,
     }
@@ -3382,14 +3800,23 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
     except OSError:
         meta["bytes"] = 0
     meta["sha256"] = C.sha256_file(pdf_path)
-    blocks = extract_blocks(pdf_path)
+    blocks = extract_blocks(pdf_path, scope)
     meta["text_backend"] = _LAST_TEXT_BACKEND
     if not blocks:
         # Scanned or image-only PDF: run OCR automatically rather than leaving
-        # the agent to hand-roll it (which the base agent can also do).
-        blocks = _ocr_pdf(pdf_path, out_dir, result)
+        # the agent to hand-roll it (which the base agent can also do).  OCR
+        # only ever runs where the native layer produced nothing, so native
+        # text and OCR text are kept apart by construction and every OCR block
+        # carries ocr=true.
+        blocks = _ocr_pdf(pdf_path, out_dir, result, scope)
         if blocks:
             meta["ocr"] = True
+            _record_parse_change(
+                result, "OCR 兜底",
+                "原生文字层缺失，文本来自 300 dpi OCR（block.ocr=true 与原生物理块分离存储）",
+                "parse.ocr")
+    meta["ocr_pages"] = sorted({b["page"] for b in blocks if b.get("ocr")})
+    meta["native_text_pages"] = sorted({b["page"] for b in blocks if not b.get("ocr")})
     if blocks:
         garbled, garbled_pages = _garbled_ratio(blocks)
         meta["garbled_ratio"] = round(garbled, 4)
@@ -3401,6 +3828,11 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
                 "characters preserved as-is, affected pages need visual re-check",
                 "parse.garbled",
             )
+            _record_parse_change(
+                result, "乱码页复核",
+                f"{len(garbled_pages)} 页存在 ≥3% 替换/控制字符，字符原样保留，"
+                f"受影响页需渲染目视复核（pages {garbled_pages[:8]}）",
+                "parse.garbled")
     elif _probe_encrypted(pdf_path):
         C.record_error(
             result,
@@ -3408,14 +3840,14 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
             "no text was extracted and no password is available",
             "parse.encrypted",
         )
-    page_dims = get_page_dims(pdf_path)
+    page_dims = get_page_dims(pdf_path, scope)
     # 1) margin side rails (rotated arXiv metadata) must never fake a second
     #    column on an otherwise single-column first page;
     # 2) classify before chrome-marking so headings/references are
     #    structurally excluded from the footnote heuristic.
     rail_marks = _mark_side_rails(blocks, page_dims)
     blocks = assign_columns(blocks)
-    _mark_table_run_blocks(pdf_path, blocks)
+    _mark_table_run_blocks(pdf_path, blocks, scope)
     blocks = classify_blocks(blocks)
     figure_label_marks = _mark_figure_labels(blocks)
     chrome_counts = mark_chrome(blocks, page_dims)
@@ -3423,7 +3855,7 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
     chrome_counts["side_rail"] += rail_marks
     chrome_counts.setdefault("figure_label", 0)
     chrome_counts["figure_label"] += figure_label_marks
-    tables = _extract_tables(pdf_path, blocks)
+    tables = _extract_tables(pdf_path, blocks, scope)
     if blocks and meta["text_backend"].endswith("-fallback"):
         C.record_degradation(
             result,
@@ -3431,6 +3863,10 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
             "columns/table cells and requires visual review",
             "parse.native_fallback",
         )
+        _record_parse_change(
+            result, "原生 PDF 库后备",
+            "Poppler 不可用，改由原生 PDF 库提取，栏/单元格可能被合并，需目视复核",
+            "parse.native_fallback")
     if tables and any(t.get("method") == "bbox-grid" for t in tables):
         C.record_degradation(
             result,
@@ -3438,16 +3874,45 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
             "(heuristic grid, medium confidence)",
             "parse.tables",
         )
+        _record_parse_change(
+            result, "表格几何重建",
+            f"{len(tables)} 张表由 pdftotext -bbox 词坐标重建（列心分配、"
+            "空单元格语义为几何推断），关键数字请对照原页渲染复核",
+            "parse.tables")
+    for table in tables:
+        if table.get("spans"):
+            _record_parse_change(
+                result, "表格跨行/跨列推断",
+                f"{table['id']} (p.{table['page']}) 含几何推断的单元格 span，"
+                "引用时按 cells 网格与原页复核",
+                "parse.tables")
+    for formula in _extract_formulas(blocks):
+        if formula.get("symbol_repairs"):
+            _record_parse_change(
+                result, "公式符号启发式修复",
+                f"{formula['id']} (p.{formula['page']}) 的 normalized_text 含启发式符号修复，"
+                "raw_text/components 保留全部原片段",
+                "parse.formula")
+    if _OVERLAP_REMOVED:
+        _record_parse_change(
+            result, "重叠文本去重",
+            f"{_OVERLAP_REMOVED} 个同位置同文本的重复词已去重（重复内容流/透明文本叠加），"
+            "去重只作用于逐字相同的重叠词",
+            "parse.dedup")
+    meta["overlap_duplicates_removed"] = _OVERLAP_REMOVED
+    if _DUP_IMG_SKIPPED:
+        meta["duplicate_images_skipped"] = _DUP_IMG_SKIPPED
     parsed = {
         "source": meta,
         "title_meta": _extract_title_meta(blocks, page_dims),
         "pages": sorted({b["page"] for b in blocks}),
         "page_dims": page_dims,
         "chrome_counts": chrome_counts,
+        "chrome_config": {"margin_ratio": 0.08, "repeat_min": 2},
         "blocks": blocks,
         "sections": _build_sections(blocks),
         "tables": tables,
-        "figures": _extract_figures(pdf_path, blocks, tables),
+        "figures": _extract_figures(pdf_path, blocks, tables, scope),
         "formulas": _extract_formulas(blocks),
         "footnotes": _extract_footnotes(blocks),
         "references": _extract_references(blocks),
@@ -3473,7 +3938,11 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict) -> dict:
         C.record_degradation(result, f"{pdf_path.name} has no usable text layer and OCR was unavailable", "parse")
     parse_status = ("failed" if not blocks else
                     "partial" if result.get("errors") or result.get("degradations") else "ok")
-    result["parse"] = {"status": parse_status, "pages": meta["pages"], "blocks": len(blocks)}
+    pages_parsed = len({b["page"] for b in blocks})
+    result["parse"] = {"status": parse_status, "pages": meta["pages"],
+                       "pages_parsed": pages_parsed,
+                       "page_scope": meta["page_scope"],
+                       "blocks": len(blocks)}
     result["case_status"] = "failed" if parse_status == "failed" else "incomplete"
     return parsed
 
@@ -3617,6 +4086,24 @@ def cmd_selftest() -> dict:
             "pass": bool(checks) and all(checks.values()),
         }
 
+        # 解析预算：--pages 只解析指定物理页，其余页不产出 block。
+        wk3 = base / "work_scope"; out3 = base / "out_scope"
+        _os.environ[C._ENV_WORK] = str(wk3)
+        _os.environ[C._ENV_OUTPUT] = str(out3)
+        res3 = C.load_result()
+        parsed3 = parse(in_dir / "paper.pdf", out3, wk3, res3, page_set={2})
+        scope_blocks = parsed3.get("blocks", [])
+        results["page_scope"] = {
+            "requested": [2],
+            "page_scope_recorded": parsed3.get("source", {}).get("page_scope"),
+            "blocks_pages": sorted({b["page"] for b in scope_blocks}),
+            "total_pages_kept": parsed3.get("source", {}).get("pages"),
+            "pass": (parsed3.get("source", {}).get("page_scope") == [2]
+                     and sorted({b["page"] for b in scope_blocks}) == [2]
+                     and parsed3.get("source", {}).get("pages") == 2
+                     and bool(scope_blocks)),
+        }
+
         # 负例：空输入（无 PDF）仍产出 17 必填字段的 result.json
         in2 = base / "in_neg"; wk2 = base / "work_neg"; out2 = base / "out_neg"
         in2.mkdir(parents=True)
@@ -3645,6 +4132,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("command", choices=["inventory", "parse", "run", "selftest"])
     ap.add_argument("--pdf", help="explicit PDF path (otherwise auto-discover)")
+    ap.add_argument("--pages", metavar="SPEC",
+                    help="1-based physical pages to parse (e.g. 1-8 or 2,5-9); "
+                         "only these pages are extracted")
+    ap.add_argument("--max-pages", metavar="N", type=int,
+                    help="parse at most the first N physical pages "
+                         "(combined with --pages via intersection)")
     args = ap.parse_args(argv)
 
     C.ensure_dirs()
@@ -3680,6 +4173,21 @@ def main(argv=None):
         return 0
 
     if args.command in ("parse", "run"):
+        # Parsing budget: restrict to the pages the task asks about so the
+        # request budget is spent answering instead of reading every page.
+        page_set = None
+        if args.pages is not None or args.max_pages is not None:
+            total = page_count(pdf_path)
+            page_set = _parse_page_spec(args.pages) if args.pages is not None else None
+            if args.max_pages is not None and args.max_pages >= 1:
+                cap = set(range(1, args.max_pages + 1))
+                page_set = cap if page_set is None else (page_set & cap)
+            if total > 0:
+                page_set = {p for p in (page_set or set()) if 1 <= p <= total}
+            if not page_set:
+                C.record_error(result, "page budget resolved to an empty page set; "
+                                       "parsing the whole document instead", "parse.budget")
+                page_set = None
         # Write an honest partial result.json *before* parsing so a kill/timeout
         # still leaves a well-formed artifact for the harness to inspect.
         result["status"] = "partial"
@@ -3687,9 +4195,11 @@ def main(argv=None):
         result["case_status"] = "incomplete"
         result["summary"] = f"Parsing started for {pdf_path.name}."
         C.write_result(result)
-        parsed = parse(pdf_path, out_dir, wk_dir, result)
+        parsed = parse(pdf_path, out_dir, wk_dir, result, page_set)
+        scope_note = (f", scope={parsed['source'].get('page_scope')}"
+                      if parsed["source"].get("page_scope") else "")
         result["summary"] = (
-            f"Parsed {parsed['source']['file']} ({parsed['source']['pages']} pages, "
+            f"Parsed {parsed['source']['file']} ({parsed['source']['pages']} pages{scope_note}, "
             f"{len(parsed['blocks'])} blocks, {len(parsed['sections'])} sections, "
             f"{len(parsed['tables'])} tables, {len(parsed['figures'])} figures, "
             f"{len(parsed['formulas'])} formulas, {len(parsed['references'])} references)."
@@ -3697,6 +4207,8 @@ def main(argv=None):
         result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
         C.write_result(result)
         print(json.dumps({"status": result["status"], "blocks": len(parsed["blocks"]),
+                          "pages": parsed["source"]["pages"],
+                          "page_scope": parsed["source"].get("page_scope"),
                           "sections": len(parsed["sections"]), "tables": len(parsed["tables"]),
                           "figures": len(parsed["figures"]), "formulas": len(parsed["formulas"]),
                           "references": len(parsed["references"])}, ensure_ascii=False))

@@ -4,47 +4,168 @@
   "status": "ok",
   "summary": "引言与相关工作：3 来源，4 处引用，4 条论断，校验 fail 0。",
   "artifacts": [
-    {"path": "/app/output/manuscript.md", "kind": "markdown"},
-    {"path": "/app/output/sources_used.md", "kind": "markdown"},
-    {"path": "/app/output/claim_source_map.md", "kind": "markdown"},
-    {"path": "/app/output/change_log.md", "kind": "markdown"},
-    {"path": "/app/output/verification.json", "kind": "markdown"}
+    {
+      "path": "/app/output/manuscript.md",
+      "kind": "markdown"
+    },
+    {
+      "path": "/app/output/sources_used.md",
+      "kind": "markdown"
+    },
+    {
+      "path": "/app/output/claim_source_map.md",
+      "kind": "markdown"
+    },
+    {
+      "path": "/app/output/change_log.md",
+      "kind": "markdown"
+    },
+    {
+      "path": "/app/output/verification.json",
+      "kind": "markdown"
+    }
   ],
   "primary_result": {
     "manuscript_path": "/app/output/manuscript.md",
-    "sections": {"background": "## 研究背景…", "related_work": "## 相关工作…", "gap": "## 研究空白…", "contributions": "## 贡献…"},
+    "sections": {
+      "background": "## 研究背景…",
+      "related_work": "## 相关工作…",
+      "gap": "## 研究空白…",
+      "contributions": "## 贡献…"
+    },
     "claims": [
-      {"claim": "张等人 [2] 表明该方法的准确率达到 95%。", "source_numbers": [2], "anchor": "相关工作第1段", "quote": "accuracy 95%"}
+      {
+        "claim": "张等人 [2] 表明该方法的准确率达到 95%。",
+        "source_numbers": [
+          2
+        ],
+        "anchor": "相关工作第1段",
+        "quote": "accuracy 95%"
+      }
     ],
-    "task_spec": {"target_journal": "Demo Journal", "language": "zh", "citation_format": "numeric", "genre": "research paper introduction and related work", "audience": "peer reviewers"}
+    "task_spec": {
+      "target_journal": "Demo Journal",
+      "language": "zh",
+      "citation_format": "numeric",
+      "genre": "research paper introduction and related work",
+      "audience": "peer reviewers"
+    }
   },
   "evidence": [
-    {"id": "E1", "claim": "张等人 [2] 表明该方法的准确率达到 95%。", "quote": "accuracy 95%",
-     "source_numbers": [2], "locator": {"source_number": 2, "anchor": "相关工作第1段"},
-     "verified": true, "citation_linked": true, "quote_status": "found_in_cited_source",
-     "quote_locators": [{"source_number": 2, "file": "materials/zhang2021.pdf", "access": "pdf_text", "page": 1, "line": 12}]}
+    {
+      "id": "E1",
+      "claim": "张等人 [2] 表明该方法的准确率达到 95%。",
+      "quote": "accuracy 95%",
+      "source_numbers": [
+        2
+      ],
+      "locator": {
+        "source_number": 2,
+        "anchor": "相关工作第1段"
+      },
+      "verified": true,
+      "citation_linked": true,
+      "quote_status": "found_in_cited_source",
+      "quote_locators": [
+        {
+          "source_number": 2,
+          "file": "materials/zhang2021.pdf",
+          "access": "pdf_text",
+          "page": 1,
+          "line": 12
+        }
+      ]
+    }
   ],
   "sources": [
-    {"number": 1, "key": "smith2020", "title": "Layout analysis", "authors": "A. Smith", "year": "2020", "venue": "J. Doc.", "doi": ""},
-    {"number": 2, "key": "zhang2021", "title": "Table extraction", "authors": "B. Zhang", "year": "2021", "venue": "Proc. Conf.", "doi": ""}
+    {
+      "number": 1,
+      "key": "smith2020",
+      "title": "Layout analysis",
+      "authors": "A. Smith",
+      "year": "2020",
+      "venue": "J. Doc.",
+      "doi": ""
+    },
+    {
+      "number": 2,
+      "key": "zhang2021",
+      "title": "Table extraction",
+      "authors": "B. Zhang",
+      "year": "2021",
+      "venue": "Proc. Conf.",
+      "doi": ""
+    }
   ],
-  "coverage": {"citations": 4, "sources": 3, "claims": 4, "fail_count": 0, "sections": ["background", "related_work", "gap", "contributions"]},
+  "coverage": {
+    "citations": 4,
+    "sources": 3,
+    "claims": 4,
+    "fail_count": 0,
+    "sections": [
+      "background",
+      "related_work",
+      "gap",
+      "contributions"
+    ]
+  },
   "missing_information": [],
-  "verification": {"checks": [], "fail_count": 0, "warn_count": 0, "sections_found": ["background", "related_work", "gap", "contributions"], "required_sections": ["background", "related_work", "gap", "contributions"]},
+  "verification": {
+    "checks": [],
+    "fail_count": 0,
+    "warn_count": 0,
+    "sections_found": [
+      "background",
+      "related_work",
+      "gap",
+      "contributions"
+    ],
+    "required_sections": [
+      "background",
+      "related_work",
+      "gap",
+      "contributions"
+    ]
+  },
   "uncertainty": [],
   "pending_human": [],
   "errors": [],
   "degradations": [],
   "changes": [],
-  "runtime": {"requests": 3, "elapsed_seconds": 45.0, "script_versions": {"intro": "1.3.2", "_common": "1.3.2", "citation_style": "1.0", "comparison_matrix": "1.0"}},
+  "runtime": {
+    "requests": 3,
+    "elapsed_seconds": 45.0,
+    "script_versions": {
+      "intro": "1.4.0",
+      "_common": "1.4.0",
+      "citation_style": "1.0",
+      "comparison_matrix": "1.0"
+    }
+  },
   "output_contract": {
     "_note": "示意：output_contract 的声明字段回填实际产物值（与顶层同名字段一致）",
-    "fields": ["manuscript", "claim_source_map", "comparison_matrix"],
-    "required": ["manuscript", "claim_source_map"],
+    "fields": [
+      "manuscript",
+      "claim_source_map",
+      "comparison_matrix"
+    ],
+    "required": [
+      "manuscript",
+      "claim_source_map"
+    ],
     "manuscript": "## 研究背景\n…\n## 相关工作\n…\n## 研究空白\n…\n## 贡献\n…",
     "claim_source_map": [
-      {"claim": "张等人 [2] 表明该方法的准确率达到 95%。", "source_numbers": [2], "anchor": "相关工作第1段", "quote": "accuracy 95%"}
+      {
+        "claim": "张等人 [2] 表明该方法的准确率达到 95%。",
+        "source_numbers": [
+          2
+        ],
+        "anchor": "相关工作第1段",
+        "quote": "accuracy 95%"
+      }
     ],
-    "comparison_matrix": {"rows": []}
+    "comparison_matrix": {
+      "rows": []
+    }
   }
 }

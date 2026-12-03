@@ -23,11 +23,11 @@
 
 稿件/模板/文献库发现 + Markdown→LaTeX 脚手架（`tabularx` 可换行三线表、原生 `.bib`、提供 `.sty`、中文 `xeCJK`）+ 全工程静态 lint（递归子文件、剔除注释/verbatim、花括号/数学定界符/重复 label/未定义 ref-cite/环境配对）+ 隔离目录真实编译（主文件支持子目录，`\input/\include` 与 `.bib/.sty/.cls` 相对主文件/工程根解析，bibtex/biber 按 `backend=` 选择）+ 引擎显式探测 + 日志错误分类 + 最终 ref/cite/rerun/Overfull 检查 + 模板必填项与题目要求台账 + fact guard（数字/单位/上下标/符号/引用键/label-ref/公式编号/模板文件改动）+ 句级引用审计 + PDF 渲染预览与目检记录 + 同源码树重复构建字节一致性弱证据 + 源码/PDF 新鲜度 + output_contract 与产物路径回填校验。单脚本多子命令：
 
-`run / prep / scaffold / lint / build / repair / cites / preview / ampersands / verify / rollback / check / doctor / selftest / finalize`
+`run / prep / scaffold / lint / build / repair / repair --safe / cites / preview / ampersands / verify / rollback / check / check --require / doctor / selftest / selftest --bad-projects / finalize`
 
 ## 依赖
 
-脚本纯 Python 标准库；编译依赖 TeX 发行版（优先 xelatex，回退 pdflatex；仅按 PATH 探测，不硬编码发行版路径），运行环境提供则用，不提供则声明 `unverified`。
+脚本纯 Python 标准库；编译依赖 TeX 发行版，按引擎回退链探测：`% !TEX program` 指令与 `case.json` 的 `engine` 字段优先（只在二进制真实存在时采用）→ 正文 CJK 优先 xelatex → latexmk → xelatex → pdflatex → lualatex → tectonic（latexmk 驱动级失败标 superseded 回退直引擎）；全部缺失时如实声明 `unverified`。仅按 PATH 探测，不硬编码发行版路径。
 
 ## 输入 / 输出
 
@@ -47,7 +47,7 @@
 
 ```bash
 SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
-python3 "$SKILL_DIR/scripts/latex.py" doctor    # 可选：探测 xelatex/pdflatex/bibtex/biber/pdftotext/TeX 版本
+python3 "$SKILL_DIR/scripts/latex.py" doctor    # 可选：探测 latexmk/xelatex/pdflatex/lualatex/tectonic/bibtex/biber/pdftotext/TeX 版本
 python3 "$SKILL_DIR/scripts/latex.py" run       # prep→scaffold→lint→build→安全repair→cites→check(渲染预览)→finalize
 ```
 
@@ -90,6 +90,8 @@ python3 "$SKILL_DIR/scripts/latex.py" selftest   # 负例
 
 - `examples/example_project/` 可编译示例工程（main.tex + refs.bib）。
 - `examples/example_result.json` 示意输出（非正式案例结果）。
+- `tests/bad_projects/` 坏工程自评集 + `tests/run_bad_projects.py`（`selftest --bad-projects` 跑 5 个故意缺陷工程，断言根因定位与修复）。
+- `docs/usage-gain.md` 「无 skill 基线 vs 本包」实测对照（真实案例 + 坏工程集）。
 - `BENCHMARK.md` 自建缺陷回归与消融记录（非官方案例、非平台得分）
 - `CHECKLIST.md` 交付前逐项检查清单。
 - `RUBRIC.md` 按公开五维组织的自评与证据索引。

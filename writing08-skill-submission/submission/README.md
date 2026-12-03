@@ -1,4 +1,4 @@
-# intro-related-work-writing（v1.3.2）
+# intro-related-work-writing（v1.4.1）
 
 基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），引用落在具体论断，交付可复核的来源清单与论断—来源映射。
 
@@ -6,16 +6,19 @@
 
 基础 Agent 写引言与相关工作的失败模式，本 Skill 用「模板 + 规则 + 机械核验」固定：
 
-1. 编造文献/作者/年份/数字 → 只用素材，缺失标 `unknown`。
+1. 编造文献/作者/年份/数字 → 只用素材，缺失标 `unknown`；引句模糊匹配中数字 token 集合不一致或否定极性相反直接拒绝（`claim_N_quote_number_mismatch` / `claim_N_quote_polarity_flip`）。
 2. 相关工作按年份逐篇罗列 → 分组矩阵（问题/方法/数据）+ `related_work_no_grouping` 校验。
-3. 空白凭空说"尚未研究" → 空白段必须含已引文献，校验也会拦截常见无范围的绝对化空白写法（`gap_overclaims_literature`）。
-4. 贡献无锚点 → 每条贡献必须有 图/表/节/实验/结果/数据 锚点（`contributions_missing_anchor` 校验）。
-5. "近年来受到广泛关注"空转铺垫 → 禁用词表 + 校验拦截。
+3. 空白凭空说"尚未研究" → 空白两票制：每个带引用空白句 ≥2 篇已引工作、每篇有非空 limitation，措辞与 limitation 词面交集 ≥2 个实词（`gap_under_supported` / `gap_not_derived`），并拦截无范围的绝对化空白写法（`gap_overclaims_literature`）。
+4. 贡献无锚点 → 每条贡献必须有 图/表/节/实验/结果/数据 锚点（`contributions_missing_anchor`）；贡献动词强度与论断映射匹配（8 类校准表，`contribution_verb_strength_mismatch`）。
+5. "近年来受到广泛关注"空转铺垫 → 双语容差正则四组（空转 7 条/空白夸大 6 条/贡献夸大 7 条/占位符），逐句拦截。
 6. 引用挂空/编号不一致 → 编号一致性 + 逐句核查引用与对应论断（`citation_occurrence_without_claim`）。
 7. 四段彼此割裂 → 相邻段落尾/头部共享关键词校验（`section_bridge_weak` 警告）+ 钩子句/衔接句式模板。
 8. 引用错配/超范围转述 → 交叉核验（审稿模式）清单，按严重度处置并留痕。
-9. 删除文献后编号错乱 → `renumber N` 统一前移正文/claim_map/gap_response_map/comparison_matrix/sources（`source_documents` 键同步、`basis_ids` 保留、被删矩阵行写入报告），`change_log` 每个移动编号各留一条记录。
-10. 预算不可复核 → `tick` 把模型请求数与耗时写回 `result.runtime`。
+9. 弱来源冒充强证据 → access 分级（full_text→unreadable 六级），metadata_only 及以下禁标 `support=direct`。
+10. 删除文献后编号错乱 → `renumber N` 统一前移正文/claim_map/gap_response_map/comparison_matrix/sources（`source_documents` 键同步、`basis_ids` 保留、被删矩阵行写入报告），`change_log` 每个移动编号各留一条记录。
+11. 预算不可复核 → `tick` 把模型请求数与耗时写回 `result.runtime`。
+
+校验收益的量化对照见 `docs/usage-gain.md`（skill-tests3/writing08 真实案例：无校验基线 18 项 fail → 本包校验稿 0 项 fail）。
 
 ## 方法
 

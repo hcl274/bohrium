@@ -84,7 +84,12 @@
         "fail_count": {"type": "integer"},
         "glossary_terms": {"type": "integer"},
         "warnings": {"type": "integer"},
-        "reverted": {"type": "integer"}
+        "reverted": {"type": "integer"},
+        "reverted_segments": {"type": "integer"},
+        "reverted_sentences": {"type": "integer"},
+        "rejected_changes": {"type": "integer"},
+        "unchanged_sentences": {"type": "integer"},
+        "unchanged_segments": {"type": "integer"}
       }
     },
     "verification": {
@@ -105,13 +110,55 @@
         },
         "fail_count": {"type": "integer"},
         "warn_count": {"type": "integer"},
+        "segments_total": {"type": "integer"},
+        "segments_polished": {"type": "integer"},
+        "changes_count": {"type": "integer"},
+        "glossary_terms": {"type": "integer"},
+        "issues": {"type": "array", "items": {"type": "string"}},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "reverted_segments": {"type": "array", "items": {"type": "string"}},
+        "reverted_sentences": {"type": "array", "items": {"type": "string"}},
+        "rejected_changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["position", "original", "revised", "type", "reason", "reject_reasons"],
+            "properties": {
+              "position": {"type": "string"},
+              "original": {"type": "string"},
+              "revised": {"type": "string"},
+              "type": {"type": "string"},
+              "reason": {"type": "string"},
+              "reject_reasons": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
         "selftest": {
           "type": "object",
           "properties": {
             "cases": {"type": "integer"},
             "caught": {"type": "array", "items": {"type": "string"}},
             "missed": {"type": "array", "items": {"type": "string"}},
-            "caught_count": {"type": "integer"}
+            "caught_count": {"type": "integer"},
+            "control_cases": {"type": "integer"},
+            "control_ok": {"type": "array", "items": {"type": "string"}},
+            "control_failed": {"type": "array", "items": {"type": "string"}},
+            "detection_cases": {"type": "integer"},
+            "detection_ok": {"type": "array", "items": {"type": "string"}},
+            "detection_failed": {"type": "array", "items": {"type": "string"}},
+            "genre_cases": {"type": "integer"},
+            "genre_ok": {"type": "array", "items": {"type": "string"}},
+            "genre_failed": {"type": "array", "items": {"type": "string"}},
+            "repair_cases": {"type": "integer"},
+            "repair_ok": {"type": "array", "items": {"type": "string"}},
+            "repair_failed": {"type": "array", "items": {"type": "string"}},
+            "change_cases": {"type": "integer"},
+            "change_ok": {"type": "array", "items": {"type": "string"}},
+            "change_failed": {"type": "array", "items": {"type": "string"}},
+            "nochange_cases": {"type": "integer"},
+            "nochange_ok": {"type": "array", "items": {"type": "string"}},
+            "nochange_failed": {"type": "array", "items": {"type": "string"}},
+            "all_passed": {"type": "boolean"}
           }
         }
       }

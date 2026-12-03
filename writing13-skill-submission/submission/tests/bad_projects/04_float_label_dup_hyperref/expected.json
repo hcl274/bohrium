@@ -1,0 +1,8 @@
+{
+  "desc": "故意埋 4 个常见排版缺陷：float [h]、\\label 在 \\caption 之前、重复加载 amsmath、hyperref 未最后加载。文档能编译但 \\ref 编号错；repair --safe 应逐规则命中 4 条且全部验证通过，重建不坏。",
+  "first_build": "ok",
+  "repair_mode": "safe",
+  "expect_repair_actions": ["label_after_caption", "float_h_to_htbp", "dedup_usepackage", "hyperref_last"],
+  "rebuild": true,
+  "rebuild_expected": "ok"
+}

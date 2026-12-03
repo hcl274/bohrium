@@ -44,7 +44,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-VERSION = "1.1.2"
+VERSION = "1.2.2"
 
 MIN_TEXT_CHARS_DEFAULT = 200
 
@@ -269,38 +269,60 @@ def find_pdftotext() -> str | None:
     return shutil.which("pdftotext")
 
 
-def extract_text(path: Path, work_text_cache: Path | None) -> tuple[str, str | None]:
-    """Return (text, gap). gap 描述缺口；text 为空且 gap 非空 = 无法抽取。"""
+def extract_text(path: Path, work_text_cache: Path | None) -> tuple[str, str | None, str | None]:
+    """Return (text, gap, warn).
+
+    gap 描述阻断性缺口（text 为空且 gap 非空 = 无法抽取）；
+    warn 描述非阻断提示（如 pdftotext 退出码非 0 但已抽出足量文本，仍按可用文本继续，
+    并写 corpus-gaps.md 声明，便于人工复核文本完整性）。
+    """
     if path.suffix.lower() == ".pdf":
         tool = find_pdftotext()
         if not tool:
-            return "", f"未找到 pdftotext（poppler-utils）。请安装后重试，或先用 pdftotext -raw 自行导出 TXT 再以 --paperN file.txt 传入。"
+            return "", f"未找到 pdftotext（poppler-utils）。请安装后重试，或先用 pdftotext -raw 自行导出 TXT 再以 --paperN file.txt 传入。", None
         import subprocess
         out_txt = work_text_cache
-        try:
-            proc = subprocess.run([tool, "-raw", str(path), str(out_txt)],
-                                  capture_output=True, text=True, timeout=300)
-        except FileNotFoundError:
-            return "", f"pdftotext 无法执行：{tool}"
-        except subprocess.TimeoutExpired:
-            return "", "pdftotext 超时（300s）。"
-        except Exception as exc:  # noqa: BLE001
-            return "", f"pdftotext 失败：{type(exc).__name__}: {exc}"
-        if proc.returncode != 0:
-            return "", f"pdftotext 退出码 {proc.returncode}：{proc.stderr.strip()[:200]}"
-        if not out_txt.exists():
-            return "", "pdftotext 未产出文本文件。"
-        try:
-            return out_txt.read_text(encoding="utf-8", errors="replace"), None
-        except Exception as exc:  # noqa: BLE001
-            return "", f"读取 pdftotext 输出失败：{exc}"
+        # 先 -raw（保留段落行结构），失败/无产出时回退普通模式（部分结构损坏的
+        # PDF 在普通模式仍能抽出完整文本层）。
+        attempts = [([tool, "-raw", str(path), str(out_txt)], "raw"),
+                    ([tool, str(path), str(out_txt)], "plain")]
+        last_rc, last_err = 1, ""
+        for argv_, mode in attempts:
+            try:
+                proc = subprocess.run(argv_, capture_output=True, text=True, timeout=300)
+            except FileNotFoundError:
+                return "", f"pdftotext 无法执行：{tool}", None
+            except subprocess.TimeoutExpired:
+                return "", "pdftotext 超时（300s）。", None
+            except Exception as exc:  # noqa: BLE001
+                return "", f"pdftotext 失败：{type(exc).__name__}: {exc}", None
+            last_rc, last_err = proc.returncode, proc.stderr.strip()
+            partial = ""
+            if out_txt.exists():
+                try:
+                    partial = out_txt.read_text(encoding="utf-8", errors="replace")
+                except Exception:  # noqa: BLE001
+                    partial = ""
+            if partial and len(normalize(partial)) >= MIN_TEXT_CHARS_DEFAULT:
+                if proc.returncode == 0:
+                    return partial, None, None
+                # 部分 PDF 结构损坏（缺 trailer/xref 等）但文本层可读：pdftotext
+                # 以非 0 退出码返回的同时仍能写出完整文本。此时不硬失败：按可用
+                # 文本继续，并写非阻断提示声明工具报错，供人工复核文本完整性。
+                warn = (f"pdftotext 退出码 {proc.returncode}（{last_err[:120]}），"
+                        f"但已抽出 {len(normalize(partial))} 字符文本（mode={mode}）；"
+                        f"按可用文本继续，请人工复核文本完整性。")
+                return partial, None, warn
+            if proc.returncode == 0 and not partial:
+                return "", "pdftotext 未产出文本文件。", None
+        return "", f"pdftotext 退出码 {last_rc}：{last_err[:200]}", None
     # TXT input
     for enc in ("utf-8", "utf-8-sig", "latin-1"):
         try:
-            return path.read_text(encoding=enc), None
+            return path.read_text(encoding=enc), None, None
         except Exception:
             continue
-    return "", f"无法读取文本文件：{path}"
+    return "", f"无法读取文本文件：{path}", None
 
 
 def build_paper(paras: list[tuple[str, str]], prefix: str) -> list[dict]:
@@ -361,6 +383,7 @@ def main(argv=None) -> int:
     out_dir = Path(opts["out"])
     out_dir.mkdir(parents=True, exist_ok=True)
     gaps = []
+    warns = []
 
     def paper_record(idx: str) -> dict:
         rec = {
@@ -374,10 +397,12 @@ def main(argv=None) -> int:
             gaps.append(f"{idx}: 文件不存在：{path}")
             return rec, None, None
         cache = out_dir / f"{path.stem}.pdftotext.txt" if path.suffix.lower() == ".pdf" else path
-        text, gap = extract_text(path, cache)
+        text, gap, warn = extract_text(path, cache)
         if gap:
             gaps.append(f"{idx}: {gap}")
             return rec, None, None
+        if warn:
+            warns.append(f"{idx}: {warn}")
         clean = normalize(text)
         if len(clean) < int(opts.get("min_chars", MIN_TEXT_CHARS_DEFAULT)):
             gaps.append(f"{idx}: 正文文本仅 {len(clean)} 字符（< {opts.get('min_chars', MIN_TEXT_CHARS_DEFAULT)}），"
@@ -394,8 +419,9 @@ def main(argv=None) -> int:
     rec1, paras1, src1 = paper_record("1")
     rec2, paras2, src2 = paper_record("2")
 
+    gaps_md = out_dir / "corpus-gaps.md"
     if gaps:
-        (out_dir / "corpus-gaps.md").write_text(
+        gaps_md.write_text(
             "# corpus-gaps — 语料构建缺口\n\n未产出 corpus 文件，原因如下（不伪造段落）：\n\n" +
             "\n".join(f"- {g}" for g in gaps) + "\n", encoding="utf-8")
         print(json.dumps({"status": "failed", "gaps": gaps,
@@ -403,6 +429,15 @@ def main(argv=None) -> int:
                           "hint": "无文本层的 PDF 请先 OCR/改用 TXT，或直接提供平台 JATS 材料"},
                          ensure_ascii=False, indent=2))
         return 1
+    if warns:
+        # 非阻断提示：语料已产出，但工具报错/降级需人工复核（不伪造、不静默）。
+        gaps_md.write_text(
+            "# corpus-gaps — 非阻断提示（语料已产出）\n\n" +
+            "以下为构建过程中的工具报错/降级提示，语料已按可用文本产出，请人工复核：\n\n" +
+            "\n".join(f"- {w}" for w in warns) + "\n", encoding="utf-8")
+    elif gaps_md.exists():
+        # 成功重建后清理上一次失败留下的陈旧缺口声明，避免误导。
+        gaps_md.unlink()
 
     doi1, doi2 = rec1["doi"] or "paper-1", rec2["doi"] or "paper-2"
     p1 = build_paper(paras1, opts["prefix1"])
@@ -465,6 +500,7 @@ def main(argv=None) -> int:
              "input_file": str(src2) if src2 else None, "sha256_secondary_material": h2},
         ],
         "material_sha256": hm,
+        "warnings": warns,
         "files": ["corpus-manifest.json", "material.json", "primary-material.json",
                   "secondary-material.json"] + (["case.json", "task.md"] if not opts["no_case"] else []),
     }, ensure_ascii=False, indent=2))

@@ -1,0 +1,8 @@
+{
+  "desc": "故意用 GBK 编码写中文 main.tex，且输入含 Figure.eps/figure.eps 大小写冲突：prep 解包预检应探测出 GBK 并自动转码 UTF-8、报出大小写冲突；CJK 内容自动选 xelatex（ctexart），一次构建成功。",
+  "first_build": "ok",
+  "preflight_encoding": true,
+  "preflight_case_conflict": true,
+  "src_utf8_cjk": true,
+  "repair_mode": "none"
+}

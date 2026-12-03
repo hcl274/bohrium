@@ -130,6 +130,19 @@ def write_result(result: dict) -> Path:
         for key in result:
             if key in _RESULT_FIELDS or not key.startswith("_"):
                 skeleton[key] = result[key]
+    # pending_human 去重（1.5.1）：同一会话中重复执行 verify/place/dedup 等子命令会
+    # 追加同一提示信息（如两次 verify 产生两条相同的 unverified 汇总），写盘前按内容
+    # 去重并保持首次出现顺序，避免交付物里出现重复待人工项。
+    ph = skeleton.get("pending_human")
+    if isinstance(ph, list):
+        seen, deduped = set(), []
+        for item in ph:
+            key = item if isinstance(item, str) else json.dumps(item, ensure_ascii=False, sort_keys=True)
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(item)
+        skeleton["pending_human"] = deduped
     tmp = path.with_suffix(".json.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
