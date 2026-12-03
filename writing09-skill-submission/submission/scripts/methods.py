@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.6.4)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.6.5)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
 自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
@@ -1925,6 +1925,7 @@ _SECTION_REF_AFTER_RE = re.compile(
 # 掩码只作用于正文扫描，事实抽取与回映射不动。
 _N01_EXEMPT_RE = re.compile(
     r"\b[A-Za-z][A-Za-z0-9._-]*-\d+(?:-\d+)*(?:\.\d+)?\b"   # ResNet-50 / CIFAR-10 / GPT-2 / stage-1 / stage-1-2
+    r"|\b[A-Za-z][A-Za-z0-9._-]*-[A-Za-z]+/\d+(?:\.\d+)?\b"  # ViT-L/16 / ViT-B/16 / ViT-H/14 斜杠型号
     r"|\b(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b"          # 日期 2024-01-15 / 2024/01/15
     r"|\b(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?\b"  # 2024 年 1 月 15 日
     r"|10\.\d{4,9}/[^\s,，。;；:：()\[\]]+"                   # DOI 10.1145/1234567.8910112
@@ -2099,12 +2100,17 @@ def _map_number(val, is_percent, facts):
     prose_cands = {round(val, 9)}
     if is_percent:
         prose_cands.add(round(val / 100.0, 9))
-    hits = []
+    exact = []
+    approx = []
     for f in facts:
         cands = fact_num_candidates(f)
-        if any(nums_close(p, c) or rounds_to(p, c) for p in prose_cands for c in cands):
-            hits.append(f)
-    return hits
+        if any(nums_close(p, c) for p in prose_cands for c in cands):
+            exact.append(f)
+        elif any(rounds_to(p, c) for p in prose_cands for c in cands):
+            approx.append(f)
+    # 精确命中优先于四舍五入容差命中：1.0（cutmix）不能再被 0.999（β2）等
+    # 容差命中抢走来源；无精确命中时仍保留容差兜底（0.912 → 0.91234）。
+    return exact or approx
 
 
 def _scope_from_context(line, col):
@@ -3366,7 +3372,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.6.4"},
+        "script_versions": {"methods.py": "2.6.5"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -3485,6 +3491,13 @@ def cmd_selftest(wk_dir, result):
         ("doi_date_figure_exempt", "结果见 Table 2 与图 3；论文 DOI 10.1145/1234567.8910112，"
                                     "检索日期 2024-01-15（arXiv:2005.14165v4）。", [], "NONE"),
         ("value_after_identifier_still_n01", "ResNet-50 的主干深度为 64。", [], "N01"),
+        # v2.6.5 回归：斜杠型号（ViT-L/16 / ViT-H/14）按标识符豁免，
+        # 型号后的普通数值照常拦截；精确数值命中优先于四舍五入容差命中。
+        ("slash_model_identifier_exempt", "使用 ViT-L/16 主干在 ImageNet-1K 上训练。", [], "NONE"),
+        ("slash_identifier_value_after_still_n01", "ViT-L/16 的主干深度为 64。", [], "N01"),
+        ("rounded_fallback_still_ok", "指标为 0.912。", [
+            {"id": "F1", "kind": "metric", "key": "acc", "value": 0.91234,
+             "file": "r.log", "line": 1, "scope": "test"}], "NONE"),
         # v2.6.1 回归：> 引文行不参与数值/版本溯源（引文是材料原文）；
         # 5x5/3x3 形状数值不得静默跳过；Algorithm 编号按图表号豁免；
         # NA/N-A 占位符只认整词，不命中 convolutional/alternating 内部 "na"。

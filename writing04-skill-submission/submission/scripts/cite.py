@@ -8,7 +8,7 @@
 子命令：
   prepare   读稿件 + 文献库，提取正文引用标记（按首次出现顺序）与文献条目，
              写 citations.json + bibliography.json + 早期 partial result
-  dedup     按 DOI 相同 / 题名归一相同 确定性合并重复条目（作者+年份+题名前缀仅作候选，
+  dedup     按 DOI 相同 / 题名归一相同（且作者或年份一致）确定性合并重复条目（作者+年份+题名前缀仅作候选，
              不自动合并），写 dedup.json + 合并后的 bibliography.json
   renumber  事务式按正文首次出现顺序重排编号：重编号前对稿件算 base_sha256，
              逐条 old→new 映射经预期文本核验后一次性应用（禁连续全局替换防碰撞），
@@ -53,7 +53,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.5.4"
+_VERSION = "1.5.5"
 
 # ---------------------------------------------------------------------------
 # Bibliography parsing
@@ -550,7 +550,12 @@ def _title_prefix(title: str, n: int = 8) -> str:
 
 
 def _find_duplicates(entries: list) -> dict:
-    """Return {'strong': [...], 'candidate': [...]} duplicate groups."""
+    """Return {'strong': [...], 'candidate': [...]} duplicate groups.
+
+    1.5.5：题名归一相同不再是独立强判据。两条文献题名相同但作者归一不同且年份不同时，
+    可能是恰好同名的不同文献（如随机搜索与模拟退火两篇同名论文），不自动合并，降级为候选
+    待人工确认；只有题名归一相同且（作者归一相同或年份相同）才按题名强判据自动合并。
+    """
     strong_groups, candidate_groups = [], []
     by_doi, by_title = {}, {}
     for i, e in enumerate(entries):
@@ -561,21 +566,49 @@ def _find_duplicates(entries: list) -> dict:
         if title:
             by_title.setdefault(title, []).append(i)
     seen = set()
-    for key, idxs in list(by_doi.items()) + list(by_title.items()):
+    for doi, idxs in by_doi.items():
         idxs = sorted(set(idxs))
         if len(idxs) > 1 and tuple(idxs) not in seen:
             seen.add(tuple(idxs))
-            basis = "doi" if key in by_doi else "title_normalized"
-            strong_groups.append({"basis": basis, "entry_indices": idxs,
+            strong_groups.append({"basis": "doi", "entry_indices": idxs,
                                   "keys": [entries[i].get("key") for i in idxs]})
+    for title, idxs in by_title.items():
+        idxs = sorted(set(idxs))
+        if len(idxs) < 2 or tuple(idxs) in seen:
+            continue
+        compatible = True
+        for a in range(len(idxs)):
+            for b in range(a + 1, len(idxs)):
+                ea, eb = entries[idxs[a]], entries[idxs[b]]
+                same_authors = _norm_authors(ea.get("authors", "")) == _norm_authors(eb.get("authors", ""))
+                same_year = bool(ea.get("year")) and bool(eb.get("year")) and ea.get("year") == eb.get("year")
+                if not (same_authors or same_year):
+                    compatible = False
+                    break
+            if not compatible:
+                break
+        if compatible:
+            seen.add(tuple(idxs))
+            strong_groups.append({"basis": "title_normalized", "entry_indices": idxs,
+                                  "keys": [entries[i].get("key") for i in idxs]})
+        else:
+            # 同名不同文献：降级候选，不自动合并（1.5.5）。
+            for a in range(len(idxs)):
+                for b in range(a + 1, len(idxs)):
+                    candidate_groups.append({"basis": "identical_title_conflict",
+                                             "entry_indices": [idxs[a], idxs[b]],
+                                             "keys": [entries[idxs[a]].get("key"), entries[idxs[b]].get("key")]})
     # candidate: authors + year + title prefix (same author, same year, similar title)
-    # 1.4.3：强判据（DOI 相同 / 题名归一相同）已合并的条目对不再列为候选/进 pending_human。
+    # 1.4.3：强判据（DOI 相同 / 题名归一相同且作者或年份一致）已合并的条目对不再列为候选。
     strong_canon = list(range(len(entries)))
     for g in strong_groups:
         idxs = sorted(g["entry_indices"])
         keep = idxs[0]
         for idx in idxs:
             strong_canon[idx] = keep
+    # 已被 DOI 强判据合并的同名冲突对不再重复列为候选。
+    candidate_groups = [g for g in candidate_groups
+                        if strong_canon[g["entry_indices"][0]] != strong_canon[g["entry_indices"][1]]]
     cand_seen = set()
     for i in range(len(entries)):
         for j in range(i + 1, len(entries)):
@@ -629,8 +662,9 @@ def _merge_entries(entries: list, groups: list) -> tuple:
 
 _BASIS_LABELS = {
     "doi": "DOI 完全相同（identical DOI）",
-    "title_normalized": "题名归一化后完全相同（identical normalized title）",
+    "title_normalized": "题名归一化后完全相同且作者或年份一致（identical normalized title with same authors or year）",
     "authors_year_title_prefix": "作者+年份+题名前缀相同（same author + year + title prefix）",
+    "identical_title_conflict": "题名相同但作者与年份均不同（identical title but different authors and year）",
 }
 
 
@@ -672,7 +706,7 @@ def cmd_dedup(wk_dir: Path, result: dict) -> dict:
                                   "merged_keys": m["merged_keys"], "basis": m["basis"]})
     if groups["candidate"]:
         result.setdefault("pending_human", []).append(
-            f"{len(groups['candidate'])} 组作者+年份+题名前缀相同但未自动合并，需人工确认是否同一文献。"
+            f"{len(groups['candidate'])} 组候选重复未自动合并（作者+年份+题名前缀相同，或题名相同但作者与年份均不同），需人工确认是否同一文献。"
         )
     C.write_result(result)
     print(json.dumps({"merged_groups": len(merges), "candidates": len(groups["candidate"]),
@@ -2877,6 +2911,22 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
     )
     cases.append(("uncited_entries_kept_not_fail", None, None, "uncited_entries_kept_not_fail"))
     (caught if uncited_ok else missed).append("uncited_entries_kept_not_fail")
+    # 1.5.5：题名相同但作者与年份均不同的两篇文献不得按题名强判据合并，降级候选
+    title_conflict_entries = [
+        entry("bergstra2012random", "An optimization methodology for neural network weights and architectures",
+              "", "Bergstra, J. and Bengio, Y.", "2012"),
+        entry("ludermir2006simulated", "An optimization methodology for neural network weights and architectures",
+              "", "Ludermir, T. B. and Yamazaki, A. and Zanchettin, C.", "2006"),
+    ]
+    tc_groups = _find_duplicates(title_conflict_entries)
+    tc_ok = (
+        len(tc_groups["strong"]) == 0
+        and len(tc_groups["candidate"]) == 1
+        and tc_groups["candidate"][0]["basis"] == "identical_title_conflict"
+    )
+    cases.append(("identical_title_different_paper_not_merged", None, None,
+                  "identical_title_different_paper_not_merged"))
+    (caught if tc_ok else missed).append("identical_title_different_paper_not_merged")
     report = {"cases": len(cases), "caught": caught, "missed": missed,
               "caught_count": len(caught)}
     print(json.dumps(report, ensure_ascii=False))

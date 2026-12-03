@@ -1,6 +1,15 @@
 # CHANGELOG
 
-## 2.6.4（当前）
+## 2.6.5（当前）
+
+针对 MAE（Masked Autoencoders）论文（He et al., CVPR 2022, arXiv:2111.06377v3）第 6 轮新论文自测（skill-tests3/writing09/input-r6：config.yaml〔mask_ratio=0.75/ViT-L/16/decoder 8×512/lr=1.5e-4/batch=4096/epochs=800/ImageNet-1K/fine-tune lr=1e-3 等〕+ notes.md〔第 3/4 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build→finalize）发现并保守修复：
+
+- **斜杠型号标识符未豁免**：`_N01_EXEMPT_RE` 认 `ResNet-50/CIFAR-10` 类「字母-数字」但不认 `ViT-L/16`/`ViT-H/14` 类「字母-字母/数字」斜杠型号，正文「ViT-L/16」里的 16 会被当普通数值，按值误映射到 `backbone=ViT-L/16` 事实（材料恰好含该值时零 N01 但溯源路径错误，缺该事实时即误报 N01）。补 `\b[A-Za-z][A-Za-z0-9._-]*-[A-Za-z]+/\d+(?:\.\d+)?\b` 斜杠型号分支，16/14 不再进入数值扫描；型号后的普通数值（ViT-L/16 的主干深度为 64）照常 N01。
+- **四舍五入容差抢精确来源**：正文「cutmix 为 1.0」会同时命中 `cutmix=1.0` 与 `β2=0.999`（`rounds_to` 允许 1.0↔0.999，容差 1%），且按事实顺序 β2 先出现，fact_map 把 1.0 误指向 β2。`_map_number` 改为精确命中（`nums_close`）优先、容差命中（`rounds_to`）兜底，1.0 稳定映射到 cutmix，0.912→0.91234 的容差兜底不回归。
+
+验证（mae-methods-r6-001）：57 事实/0 冲突/0 缺口；W01/humanize 引文行豁免（`>` 行 approximately/several/in order to/robust and reliable 不动，自写句 In order to → To 自动去除）、N01 标识符豁免（ViT-L/16/ImageNet-1K/mask_ratio/75%/arXiv:2111.06377v3/DOI 10.48550/arXiv.2111.06377/日期 2021-12-19）均通过；quote 逐字 57/57 命中；coverage.files_read=config.yaml/notes.md/train.log；selftest 全过（新增 slash_model_identifier_exempt/slash_identifier_value_after_still_n01/rounded_fallback_still_ok 3 例，90→93）。
+
+## 2.6.4
 
 针对 Label Smoothing 论文（Müller, Kornblith & Hinton, NeurIPS 2019, arXiv:1906.02629v3）第 5 轮新论文自测（skill-tests3/writing09/input-r5：config.yaml〔α=0.1/温度 T=1.9/1.4/1.13/lr=0.1/batch=128/iterations=64000/epochs=100/CIFAR-10/ImageNet 等〕+ notes.md〔第 3/4 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build→finalize）发现并保守修复：
 

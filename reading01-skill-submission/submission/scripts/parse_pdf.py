@@ -282,6 +282,18 @@ def _dedup_overlap_words(words: list) -> list:
     return kept
 
 
+def _html_unescape(text: str) -> str:
+    """Decode XML/HTML entities that pdftotext -bbox escapes in word text."""
+    if not text:
+        return ""
+    try:
+        import html
+        return html.unescape(text)
+    except Exception:  # noqa: BLE001
+        return (text.replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&amp;", "&").replace("&quot;", '"').replace("&apos;", "'"))
+
+
 def _parse_bbox_words(pdf_path: Path, page_set=None):
     """Return {page_number: [(x0, y0, x1, y1, text), ...]} from pdftotext -bbox.
 
@@ -319,7 +331,10 @@ def _parse_bbox_words(pdf_path: Path, page_set=None):
             chunk = page_chunks[i + 2]
             ws = []
             for m in re.finditer(r"<word xMin=\"([\d.]+)\" yMin=\"([\d.]+)\" xMax=\"([\d.]+)\" yMax=\"([\d.]+)\">([^<]*)</word>", chunk):
-                ws.append((float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)), m.group(5)))
+                # pdftotext XML-escapes & < > inside words; restore the real
+                # characters so "<0.5MB" and "& UC Berkeley" stay verbatim.
+                ws.append((float(m.group(1)), float(m.group(2)), float(m.group(3)),
+                           float(m.group(4)), _html_unescape(m.group(5))))
             if ws:
                 pages[pno] = _dedup_overlap_words(ws)
     except Exception:
@@ -1845,18 +1860,36 @@ def _heading_continuation(blocks: list, heading: dict) -> str:
             continue
         if not (t[0].isupper() or t[0].isdigit()):
             continue
+        # A following section/subsection heading ("2.1 Model Compression") is
+        # not a wrapped second line of this heading; only plain prose fragments
+        # ("Distributed bag of words") qualify as a continuation.
+        if _is_heading_text(t):
+            return ""
         return t
     return ""
 
 
 def _build_sections(blocks: list) -> list:
+    # The Abstract heading ("A BSTRUCT"/"A BSTRACT" when letterspaced) is
+    # metadata, and any large-font title lines above it on page 1 are part of
+    # the title — never numbered sections.
+    abstract_y0 = None
+    for b in blocks:
+        if b.get("page") == 1 and re.fullmatch(
+                r"Abstract|摘要", _collapse_letterspacing(b["text"].strip()), re.IGNORECASE):
+            abstract_y0 = b.get("y0")
+            break
+    body_corpus = " \n ".join(b.get("text", "") for b in blocks if not b.get("chrome"))
     sections = []
     for b in blocks:
         if b["type"] == "heading" and not b.get("chrome"):
             # Abstract is metadata, not a sibling section containing the right
             # column.  Do not invent a "Full text" heading on a failed/empty PDF.
-            if re.fullmatch(r"Abstract|摘要", b["text"].strip(), re.IGNORECASE):
+            if re.fullmatch(r"Abstract|摘要", _collapse_letterspacing(b["text"].strip()),
+                            re.IGNORECASE):
                 continue
+            if b["page"] == 1 and abstract_y0 is not None and b["y0"] < abstract_y0:
+                continue  # title line above the Abstract heading
             level = 1
             if re.match(r"^\d+\.\d+", b["text"]):
                 level = 2
@@ -1880,6 +1913,9 @@ def _build_sections(blocks: list) -> list:
             cont = _heading_continuation(blocks, b)
             if cont and not _is_reference_heading(raw):
                 label = (label + " " + cont).strip()
+            # "3 SQUEEZE NET : ..." -> "3 SQUEEZENET : ..." only when the body
+            # contains the joined camelCase word ("SqueezeNet").
+            label = _rejoin_split_camelcase(label, body_corpus)
             sections.append({"heading": label,
                              "page": b["page"], "level": level,
                              "block": b["id"]})
@@ -3487,7 +3523,28 @@ _TITLE_STOPWORDS = {
 }
 
 
-def _title_case_from_body(title: str, blocks: list) -> str:
+def _rejoin_split_camelcase(text: str, corpus: str) -> str:
+    """Rejoin a camelCase word that letterspacing split into two words.
+
+    "Squeeze Net" -> "SqueezeNet" only when the body contains the joined form
+    as a whole word; genuine two-word phrases ("Related Work", "The Fire
+    Module") never appear joined in the body and stay split.
+    """
+    changed = True
+    while changed:
+        changed = False
+        for m in re.finditer(
+                r"\b([A-Za-z][A-Za-z0-9'\-]{2,})\s+([A-Za-z][A-Za-z0-9'\-]{1,4})\b",
+                text):
+            candidate = m.group(1) + m.group(2)
+            if re.search(rf"\b{re.escape(candidate)}\b", corpus, re.IGNORECASE):
+                text = text[:m.start()] + candidate + text[m.end():]
+                changed = True
+                break
+    return text
+
+
+def _title_case_from_body(title: str, blocks: list, exclude_ids=None) -> str:
     """Recover display-type casing from the paper's own body text.
 
     Letterspaced small-caps titles extract all-caps ("LORA: LOW-RANK ...").
@@ -3496,8 +3553,14 @@ def _title_case_from_body(title: str, blocks: list) -> str:
     adopted verbatim; otherwise the token is title-cased (large -> Large) or
     lower-cased for stopwords (OF -> of).  No external knowledge is used and
     ordinary titles without letterspacing are returned unchanged.
+
+    The title's own blocks are excluded from the corpus so a self-match on the
+    all-caps display line ("MODEL SIZE") can never outvote the body's lowercase
+    form ("model size").
     """
-    corpus = " \n ".join(b.get("text", "") for b in blocks if b.get("page") == 1)
+    exclude = set(exclude_ids or [])
+    corpus = " \n ".join(b.get("text", "") for b in blocks
+                         if b.get("page") == 1 and b.get("id") not in exclude)
 
     def title_part(word: str) -> str:
         return "-".join(p[:1].upper() + p[1:] for p in word.split("-") if p)
@@ -3521,6 +3584,7 @@ def _title_case_from_body(title: str, blocks: list) -> str:
         else:
             rep = title_part(core)
         title = re.sub(rf"\b{re.escape(token)}\b", rep, title)
+    title = _rejoin_split_camelcase(title, corpus)
     return title
 
 
@@ -3572,10 +3636,20 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
             [b for b in top if (b["y1"] - b["y0"]) >= max_h - 1.0],
             key=lambda b: (b["y0"], b["x0"]))
         tb = title_cands[0]  # topmost large line, not the float-noise "tallest"
-        lines = [_collapse_letterspacing(tb["text"].strip())]
+        raw_lines = [tb["text"].strip()]
         title_blocks = [tb.get("id", "")]
         prev = tb
         for b2 in title_cands[1:]:
+            # A wide layout gap can split one display line into two blocks on
+            # the same baseline ("S QUEEZE N ET :" | "A LEX N ET - ...");
+            # extend the current line instead of starting a new one.
+            same_baseline = abs((b2["y0"] + b2["y1"]) - (prev["y0"] + prev["y1"])) <= (
+                (prev["y1"] - prev["y0"]) * 0.5 + 3.0)
+            if same_baseline and b2["x0"] >= prev["x1"] - 4:
+                raw_lines[-1] = raw_lines[-1].rstrip() + " " + b2["text"].strip()
+                title_blocks.append(b2.get("id", ""))
+                prev = b2
+                continue
             if b2["y0"] <= prev["y0"]:
                 continue
             if b2["y0"] - prev["y1"] > (prev["y1"] - prev["y0"]) + 6:
@@ -3587,9 +3661,14 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
             if abs(b2["x0"] - tb["x0"]) > 60 and center_delta > max(
                     60.0, (tb["x1"] - tb["x0"]) / 4.0):
                 continue
-            lines.append(_collapse_letterspacing(b2["text"].strip()))
+            raw_lines.append(b2["text"].strip())
             title_blocks.append(b2.get("id", ""))
             prev = b2
+        # Collapse letter-spacing only on lines that are actually set that way.
+        # A plain small-caps continuation such as "50 X FEWER PARAMETERS" has a
+        # standalone multiplier "X"; collapsing it would glue "X" + "FEWER".
+        lines = [(_collapse_letterspacing(ln) if not ln[:1].isdigit() else ln)
+                 for ln in raw_lines]
         title = ""
         for ln in lines:
             if not title:
@@ -3602,9 +3681,13 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
                     title = trimmed + " " + ln
         title = re.sub(r"(?<=[A-Za-z])\s+-\s*(?=[A-Za-z])", "-", title)
         title = re.sub(r"\s+-\s*$", "-", title)
+        # Normalise title punctuation spacing and the "50 X" times multiplier
+        # that Poppler separates from its number.
+        title = re.sub(r"\s+([:;])", r"\1", title)
+        title = re.sub(r"(?<=\d)\s+[Xx]\s+(?=[A-Za-z])", "x ", title)
         if (tb["y1"] - tb["y0"]) >= 6:
             title_y0, title_y1 = tb["y0"], prev["y1"]
-        title = _title_case_from_body(title, blocks)
+        title = _title_case_from_body(title, blocks, exclude_ids=title_blocks)
 
     # Authors/affiliations: between the title and the Abstract heading.
     # Lone footnote markers (∗ † ‡) between the names are layout noise, not
@@ -3632,6 +3715,11 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
         if (len(t.split()) <= 6 and "," not in t
                 and re.search(r"@\s*[A-Za-z0-9.\-]+\s*\.\s*[A-Za-z]{2,}", t, re.I)):
             continue  # standalone contact e-mail line: not an author, not an affiliation
+        # Brace-wrapped contact lines list several addresses separated by
+        # commas ("{a, b, c}@x.edu"); they are e-mail, not affiliations.
+        if (t.startswith("{")
+                and re.search(r"@\s*[A-Za-z0-9.\-]+\s*\.\s*[A-Za-z]{2,}", t, re.I)):
+            continue
         if _AFFIL_KEYWORDS.search(t) or t.startswith("{"):
             affil_lines.append(t)
             affil_blocks.append(b.get("id", ""))

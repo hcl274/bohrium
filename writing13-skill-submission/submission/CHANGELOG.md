@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.5 — 2026-12-03
+
+修复（SqueezeNet / ICLR 2017 真实工程第六轮自测发现）：
+
+- `repair --safe` 的 `bf_to_textbf` 把注释掉的 `%{\bf ...}` 也当正文改写：SqueezeNet 源码第 585/605 行两处 `%{\bf Sensitivity analysis ...}` 被改成 `%\textbf{...}`，违反「注释/verbatim 不动」的最小修改原则。现在 `bf_to_textbf`、`hyperref_last`、`float_h_to_htbp`、`label_after_caption` 四条 fix 规则都在 `_mask_noncontent` 的注释/verbatim 等长掩码上匹配（补齐 1.8.4 只对 `dedup_usepackage`/`remove_inputenc` 的缺口）；`label_after_caption` 额外要求 label 与 caption 之间空隙不含注释/verbatim 才移动，避免把注释当空白吞掉；`bf_to_textbf`/`float_h_to_htbp` 按掩码对齐索引编辑原文，掩码区不落入匹配范围。
+- `latex.py` 模块 docstring 与 `cmd_run` 写出的 `runtime.script_versions.latex.py` 仍停留在 1.8.3（与 SKILL.md 的 1.8.4 不一致），随版本号同步为 1.8.5；并让 `cmd_finalize` 在分步执行（prep→…→finalize，不经过 `run`）时也把 `runtime.script_versions` 写入结果（此前分步交付的 result.json 该字段恒为空）。
+- selftest 新增 `commented_fix_rules_untouched` 回归夹具（注释掉的 bf/hyperref/[h]/label/caption 不得被改，正文同名规则仍照常应用），与既有 fix 规则夹具一并通过。
+- 验证：SqueezeNet ICLR2017 源码（SqueezeNet_ICLR.tex + SqueezeNet_ICLR.bbl + iclr2017_conference.sty/.bst + natbib/fancyhdr + figures/*.pdf，无 .bib）默认链 latexmk→pdflatex（`latexmk_engine=pdflatex`，latexmk 自动 veto 无 .bib 时的 bibtex 步骤）驱动一次收敛：13 页 PDF、0 未解析引用/文献、随包 .bbl 由 `\bibliography` 机制自动接入、无源码改动即可编译；repair --safe 应用 3 规则（label_after_caption / hyperref_last / bf_to_textbf 9 处正文，注释 2 处不再被改）；同源连续两构建 `byte_identical=true`；伪造 latexmk 驱动级失败验证回退链标 superseded→pdflatex 成功；`check --require` 对 required:true 台账项升级为错误级、回填 done 后 fail_count=0；prep 预检无 encoding/大小写冲突误报；selftest（含新增夹具）与坏工程集 5/5 通过。
+
 ## 1.8.4 — 2026-12-03
 
 修复（DenseNet / arXiv 1608.06993 CVPR2017 多文件真实工程第五轮自测发现）：

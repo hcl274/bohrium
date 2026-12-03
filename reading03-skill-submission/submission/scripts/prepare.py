@@ -1729,6 +1729,29 @@ def cmd_selftest() -> dict:
             "ok": (braced_email in email_prep and braced_email in email_verify),
         }
 
+        # --- v1.3.11 回归：S6 引用/公式编号全角-半角括号等价（en2zh 常见
+        # 「（2017）」「［16,17］」全角写法不得误报缺失）；finalize 的引用核验
+        # 同步去空白/全角归一化（"[16, 17]" 与 "[16,17]"、"［16,17］" 等价）。 ---
+        fw_ok_verify = V.check_segment("Li et al. (2017) see [16,17].",
+                                       "Li et al.（2017）见［16,17］。",
+                                       "text", has_basis=True)
+        fw_bad_verify = V.check_segment("Li et al. (2017).", "Li et al. 2017。",
+                                        "text", has_basis=True)
+        fw_ok_finalize = F._key_tokens_missing("Li et al. (2017) see [16, 17].",
+                                               "Li et al.（2017）见［16,17］。")
+        fw_bad_finalize = F._key_tokens_missing("see [16,17].", "见。")
+        fw_verify_ok = not any(f.startswith(("citations_missing", "formula_numbers_missing"))
+                               for f in fw_ok_verify["failures"])
+        fw_bad_caught = any(f.startswith("formula_numbers_missing")
+                            for f in fw_bad_verify["failures"])
+        results["citation_formula_fullwidth_marker"] = {
+            "verify_fullwidth_pass": fw_verify_ok,
+            "verify_dropped_caught": fw_bad_caught,
+            "finalize_ws_fullwidth_ok": fw_ok_finalize == [],
+            "finalize_dropped_caught": "[16,17]" in " ".join(fw_bad_finalize),
+            "ok": (fw_verify_ok and fw_bad_caught and fw_ok_finalize == []),
+        }
+
         # --- v1.3.9 回归：S4 数字按多重集守恒（重复数字丢失不得因 set 成员判断漏报） ---
         dup_missing = C.missing_number_tokens(
             "Peters et al., 2017 and McCann et al., 2017",

@@ -61,7 +61,8 @@ python3 /skills/weekly-skill/scripts/methods.py selftest  # 负例自检
 
 ## 版本
 
-- 2.6.1（当前）：Adam 论文真实材料全新自测修复：> 引文行不参与数值/版本/比例溯源（原文 784/10,000/5-10x/2015 不再误报 N01）、M01 占位符整词匹配（NA 不再命中 convolutional/alternating 内部 "na"）、5x5/3x3 形状数值参与溯源、Algorithm/Eq./Listing 编号豁免、"tested" 形容词不再绑定 test 作用域、humanize 句首 In order to→To、V-VAGUE/V-STYLE 零命中也写台账、quote_status 逐条持久化到 fact_map；selftest 76→83 例。
+- 2.6.5（当前）：MAE 论文新论文自测修复：斜杠型号标识符（ViT-L/16 / ViT-H/14）进入 N01 豁免白名单（此前 "/16" 的数字按值误映射到 backbone 事实）；正文数值回映射精确命中优先于四舍五入容差（1.0 不再被 0.999 抢来源）；selftest 90→93 例。
+- 2.6.1：Adam 论文真实材料全新自测修复：> 引文行不参与数值/版本/比例溯源（原文 784/10,000/5-10x/2015 不再误报 N01）、M01 占位符整词匹配（NA 不再命中 convolutional/alternating 内部 "na"）、5x5/3x3 形状数值参与溯源、Algorithm/Eq./Listing 编号豁免、"tested" 形容词不再绑定 test 作用域、humanize 句首 In order to→To、V-VAGUE/V-STYLE 零命中也写台账、quote_status 逐条持久化到 fact_map；selftest 76→83 例。
 - 2.6.0：W01 含糊词拦截、humanize 去模板化（只动自写句）、N01 标识符豁免白名单（模型名/数据集名/DOI/arXiv/日期/图表号）、quote 逐字找回校验（Q01，失败退回重取或标 uncertainty）、参数表 quote 列、coverage.files_read/files_not_read、V-VAGUE/V-STYLE/V-QUOTE 台账、故障注入自测 59→76 例、docs/usage-gain.md 真实案例 A/B 对照。
 - 2.5.0：finalize 默认只产出文本工件（不生成 docx/PDF，设 `WEEKLY_METHODS_BINARIES=1` 才开启），result.json 精简（evidence/facts 短引用、fact_map 计数+指向、source_map 剥 quote），修复平台 standalone judge 对二进制/超大 JSON 的 RuntimeError（A/B 对照：纯文本 v1.0.0 正常出分、含二进制 v2.x 全部崩溃）。
 - 2.4.4：脚本调用改为绝对路径 `/skills/weekly-skill/scripts/methods.py`。

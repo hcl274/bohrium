@@ -21,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = "1.4.4"
+__version__ = "1.4.5"
 
 # ---------------------------------------------------------------------------
 # Paths

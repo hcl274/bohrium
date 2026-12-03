@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.3）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.5）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -2414,6 +2414,30 @@ def _selftest_fix_rules() -> dict:
                              and c_reverted == [] and "dedup_usepackage" not in c_rules),
                     "applied_rules": c_rules,
                     "lint_delta": sorted(set(_lint_text(c_text)) - set(_lint_text(commented)))})
+    # 1.8.5 回归：其余 fix --safe 规则（bf/hyperref/float/label）同样不得改动注释/verbatim，
+    # 且仍照常在正文上应用各自规则。
+    commented_fix = (
+        "{\\bf Real title.}\n%{\\bf Commented title.}\n"
+        "\\usepackage{hyperref}\n\\usepackage{xcolor}\n%\\usepackage{hyperref}\n"
+        "%\\begin{figure}[h]\n\\begin{table}[h]\n"
+        "\\begin{figure}\n\\label{fig:r}\n\\caption{Real.}\n\\end{figure}\n"
+        "%\\label{fig:c}\n%\\caption{Commented.}\n"
+        "\\begin{document}\nx\n\\end{document}\n")
+    f_text, f_info, f_reverted = _apply_safe_fixes(commented_fix, "xelatex", {"loaded": []})
+    f_rules = [i.get("rule") for i in f_info]
+    results.append({"case": "commented_fix_rules_untouched",
+                    "pass": ("%{\\bf Commented title.}" in f_text
+                             and "\\textbf{Real title.}" in f_text
+                             and "%\\usepackage{hyperref}" in f_text
+                             and "%\\begin{figure}[h]" in f_text
+                             and "\\begin{table}[htbp]" in f_text
+                             and "\\caption{Real.}\\label{fig:r}" in f_text
+                             and "%\\label{fig:c}" in f_text
+                             and "%\\caption{Commented.}" in f_text
+                             and f_reverted == []
+                             and f_text.find("hyperref") > f_text.find("xcolor")),
+                    "applied_rules": f_rules,
+                    "lint_delta": sorted(set(_lint_text(f_text)) - set(_lint_text(commented_fix)))})
     return {"pass": all(r["pass"] for r in results), "cases": results}
 
 
@@ -3925,6 +3949,10 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         result.setdefault("uncertainty", []).append("输出契约或产物路径复核未通过，已降级 partial。")
     result["contract_validation"] = validation
     result["uncertainty"] = list(dict.fromkeys(result.get("uncertainty", [])))
+    # 分步执行（prep→…→finalize）也把脚本版本写入运行元数据，run 已写则保持一致。
+    _runtime = result.setdefault("runtime", {})
+    if not _runtime.get("script_versions"):
+        _runtime["script_versions"] = {"latex.py": "1.8.5", "_common.py": "1.6.0"}
     C.write_result(result)
     print(json.dumps({"status": status, "build": build.get("status", "unknown"),
                       "root_causes": len(root_causes), "changes": len(records),
@@ -3983,41 +4011,56 @@ def _match_brace_close(text: str, open_idx: int):
 
 
 def _fix_label_before_caption(text: str):
-    r"""\label{X} 紧跟 \caption{...} 之前时移到 caption 之后（\ref 才能取到编号）。"""
+    r"""\label{X} 紧跟 \caption{...} 之前时移到 caption 之后（\ref 才能取到编号）。
+
+    在注释/verbatim 掩码上匹配：注释掉的 \caption/\label 不参与移动，label 与
+    caption 之间的空隙必须不含注释/verbatim（掩码区），避免把注释当空白吞掉。
+    """
     cap_re = re.compile(r"\\caption\{")
+    label_end_re = re.compile(r"\\label\{[^{}]+\}[ \t]*(?:\r?\n[ \t]*)?$")
     out, applied, pos = text, [], 0
     while True:
-        m = cap_re.search(out, pos)
+        masked = _mask_noncontent(out)
+        m = cap_re.search(masked, pos)
         if not m:
             break
         close = _match_brace_close(out, m.end() - 1)
         if close is None:
             pos = m.end()
             continue
-        before = out[:m.start()]
-        lm = re.search(r"\\label\{[^{}]+\}[ \t]*(?:\r?\n[ \t]*)?$", before)
-        if lm:
-            label = lm.group(0)
-            label_core = re.sub(r"[ \t\r\n]*$", "", label)
-            cap_block = out[m.start():close + 1]
-            new = before[:lm.start()] + cap_block + label_core + out[close + 1:]
-            applied.append({"action": "label_after_caption",
-                            "detail": f"{label_core.strip()[:48]} 移到 \\caption 之后"})
-            pos = lm.start() + len(cap_block) + len(label_core)
-            out = new
-        else:
+        before = masked[:m.start()]
+        lm = label_end_re.search(before)
+        if not lm:
             pos = m.end()
+            continue
+        if masked[lm.start():m.start()] != out[lm.start():m.start()]:
+            pos = m.end()
+            continue
+        label_core = re.sub(r"[ \t\r\n]*$", "", lm.group(0))
+        cap_block = out[m.start():close + 1]
+        new = out[:lm.start()] + cap_block + label_core + out[close + 1:]
+        applied.append({"action": "label_after_caption",
+                        "detail": f"{label_core.strip()[:48]} 移到 \\caption 之后"})
+        pos = lm.start() + len(cap_block) + len(label_core)
+        out = new
     return out, applied
 
 
 def _fix_float_h(text: str):
-    """figure/table 的 [h] 补全为 [htbp]，降低 Too many unprocessed floats 风险。"""
+    """figure/table 的 [h] 补全为 [htbp]，降低 Too many unprocessed floats 风险。
+
+    在注释/verbatim 掩码上匹配：注释掉的 \\begin{figure}[h] 不参与改写。
+    """
+    masked = _mask_noncontent(text)
     pat = re.compile(r"(\\begin\{(?:figure|table)\*?\})\s*\[h\]")
-    hits = pat.findall(text)
+    hits = [m for m in pat.finditer(masked)
+            if masked[m.start():m.end()] == text[m.start():m.end()]]
     if not hits:
         return text, []
-    return pat.sub(r"\1[htbp]", text), [
-        {"action": "float_h_to_htbp", "detail": f"{len(hits)} 处 [h] → [htbp]"}]
+    out = text
+    for m in reversed(hits):
+        out = out[:m.start()] + m.group(1) + "[htbp]" + out[m.end():]
+    return out, [{"action": "float_h_to_htbp", "detail": f"{len(hits)} 处 [h] → [htbp]"}]
 
 
 def _fix_dup_usepackage(text: str):
@@ -4055,23 +4098,29 @@ def _fix_dup_usepackage(text: str):
 
 
 def _fix_hyperref_last(text: str):
-    r"""hyperref 移到最后一个 \usepackage 之后（packages.json load_order：应最后加载）。"""
+    r"""hyperref 移到最后一个 \usepackage 之后（packages.json load_order：应最后加载）。
+
+    在注释/verbatim 掩码上匹配：`%\usepackage{hyperref}` 是注释掉的加载，不参与移动。
+    """
+    masked = _mask_noncontent(text)
     lines = text.splitlines(keepends=True)
+    masked_lines = masked.splitlines(keepends=True)
     hr_re = re.compile(r"\\usepackage(?:\[[^\]]*\])?\{[^{}]*\bhyperref\b")
     use_re = re.compile(r"\\usepackage(?:\[[^\]]*\])?\{")
-    hr_idx = [i for i, ln in enumerate(lines) if hr_re.search(ln)]
+    hr_idx = [i for i, ln in enumerate(masked_lines) if hr_re.search(ln)]
     if not hr_idx:
         return text, []
-    use_idx = [i for i, ln in enumerate(lines) if use_re.search(ln)]
+    use_idx = [i for i, ln in enumerate(masked_lines) if use_re.search(ln)]
     if not use_idx or hr_idx[0] == use_idx[-1]:
         return text, []
     hr = hr_idx[0]
     line = lines.pop(hr)
-    use_idx = [i for i, ln in enumerate(lines) if use_re.search(ln)]
+    masked_lines.pop(hr)
+    use_idx = [i for i, ln in enumerate(masked_lines) if use_re.search(ln)]
     if use_idx:
         ins = use_idx[-1] + 1
     else:
-        doc_idx = [i for i, ln in enumerate(lines) if "\\begin{document}" in ln]
+        doc_idx = [i for i, ln in enumerate(masked_lines) if "\\begin{document}" in ln]
         ins = doc_idx[0] if doc_idx else len(lines)
     lines.insert(ins, line)
     return "".join(lines), [{"action": "hyperref_last",
@@ -4114,13 +4163,21 @@ def _fix_display_math(text: str):
 
 
 def _fix_bf_group(text: str):
-    r"""{\bf x} → \textbf{x}（纯文本内容；含嵌套花括号/命令的不动，保守）。"""
+    r"""{\bf x} → \textbf{x}（纯文本内容；含嵌套花括号/命令的不动，保守）。
+
+    在注释/verbatim 掩码上匹配：注释掉的 {\bf ...} 不得被改写（与
+    dedup_usepackage/remove_inputenc 一致）。
+    """
+    masked = _mask_noncontent(text)
     pat = re.compile(r"\{\s*\\bf\s+([^{}\\]*)\}")
-    hits = pat.findall(text)
+    hits = [m for m in pat.finditer(masked)
+            if masked[m.start():m.end()] == text[m.start():m.end()]]
     if not hits:
         return text, []
-    new = pat.sub(lambda m: "\\textbf{" + m.group(1) + "}", text)
-    return new, [{"action": "bf_to_textbf", "detail": f"{len(hits)} 处 {{\\bf ...}} → \\textbf{{...}}"}]
+    out = text
+    for m in reversed(hits):
+        out = out[:m.start()] + "\\textbf{" + m.group(1) + "}" + out[m.end():]
+    return out, [{"action": "bf_to_textbf", "detail": f"{len(hits)} 处 {{\\bf ...}} → \\textbf{{...}}"}]
 
 
 def _apply_safe_fixes(text: str, engine: str, project: dict):
@@ -4247,7 +4304,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.8.3", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.8.5", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}

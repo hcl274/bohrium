@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.9
+版本：1.1.10
 """
 
 from __future__ import annotations
@@ -128,7 +128,10 @@ def _blocks_from_pdftotext_layout(pdf_path: Path) -> list:
 
 
 _HEADING_RE = re.compile(
-    r"^\d+(\.\d+)*[\.\)]?\s+\S|"
+    # v1.1.10: 编号标题的分隔符后必须是一个字母/汉字，而不是数字或标点 —
+    # 否则表行如 "303 65.9 CMC ..." / "41.1 (+0.5) ..." / "256 512 1024 ..."
+    # 会被误判为章节标题，污染后续段落的 section 跟踪。
+    r"^\d+(\.\d+)*[\.\)]?\s+[A-Za-z\u00c0-\u024f\u4e00-\u9fff]|"
     r"^(?:Abstract|Introduction|Background|Methods?|Materials?|Results?|"
     r"Discussion|Conclusion|Conclusions|References?|Acknowledgments?|"
     r"Appendix|Supplementary|Related Works?|"
@@ -151,9 +154,11 @@ def _heading_title(text: str):
         t = m.group(1).strip()
     if not _HEADING_RE.match(t) or len(t) > 80:
         return None
-    # 词表类标题必须像标题行：以句末标点结尾的多词行是正文句
-    # （如 "Method Z achieves 0.9." 会误中 Methods? 词条），不视为标题。
-    if re.search(r"[.;!?]\s*$", t) and len(t.split()) > 3:
+    # 词表类标题必须像标题行：以句末/冒号结尾的多词行是正文句
+    # （如 "Method Z achieves 0.9." 会误中 Methods? 词条，或表注续行
+    # "methods based on contrastive learning follow:" 误中 Methods?），
+    # 不视为标题。
+    if re.search(r"[.;!?:：]\s*$", t) and len(t.split()) > 3:
         return None
     return t
 
@@ -1002,10 +1007,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.9",
+                                                "version": "1.1.10",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.9",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.10",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -1170,9 +1175,8 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
         basis = a.get("confidence_basis")
         if basis and basis not in ("direct_evidence", "indirect_inference"):
             problems.append(f"bad_confidence_basis={basis}")
-        # confidence/basis consistency (rubric: indirect_inference cannot be high)
-        if conf == "high" and basis == "indirect_inference":
-            problems.append("confidence_basis_inconsistent")
+        # confidence/basis consistency (rubric: indirect_inference must be low;
+        # single check so high/medium each emit the problem exactly once).
         if basis == "indirect_inference" and conf not in ("low", None):
             problems.append("confidence_basis_inconsistent")
         eids = a.get("evidence_ids") or []
@@ -1735,12 +1739,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.9", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.10", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.9",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.10",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1900,7 +1904,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.9"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.10"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

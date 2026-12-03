@@ -1,5 +1,13 @@
 # 变更记录
 
+## 1.5.5 — 2026-12-03
+
+修复（SqueezeNet 真实论文第六轮全流程自测发现，`skill-tests3/writing04/input-r6`，case `w04-squeezenet-refs-006`，50 条文献 + 73 处引用 + Sect./Fig./Table 非引用数字与 9 处脚注）：
+
+- **题名归一相同被误当独立强判据（关键修复）**：`_find_duplicates` 原把「题名归一相同」单独作为强判据自动合并，导致恰好同名的**不同文献**被误合并。真实回归：SqueezeNet 的 `.bbl` 中 `randomized-search`（Bergstra & Bengio, JMLR 2012）与 `simulated-annealing`（Ludermir et al., IEEE Trans. Neural Networks 2006）两篇独立论文题名同为 “An optimization methodology for neural network weights and architectures”，1.5.4 会把后者并入前者（49 条），文末列表静默丢失一篇真实文献、`[4]`/`[36]` 两处引用被压到同一条目。1.5.5 起题名归一相同**不再单独作为强判据**：只有「题名归一相同且（作者归一相同或年份相同）」才按 `title_normalized` 自动合并；题名相同但作者与年份均不同的条目对降级为候选 `basis=identical_title_conflict`，写入 `pending_human`/`dedup_report.md`，不自动合并、不丢条目。预印本与正式版（同题名且同年份或同作者）仍正常自动合并；`dedup_rules.md`/SKILL/README 同步。
+- **自测扩到 27 例**：新增 `identical_title_different_paper_not_merged`（题名相同但作者与年份均不同 → strong=0、candidate=1 且 basis=identical_title_conflict）。既有 `merged_pair_not_relisted_as_candidate`（同题名同年份同作者）不受影响。
+- **版本号 1.5.4→1.5.5**。
+
 ## 1.5.4 — 2026-12-03
 
 修复（DenseNet 真实论文第五轮全流程自测发现，`skill-tests3/writing04/input-r5`，case `w04-densenet-refs-005`，43 条文献 + 76 处引用 + Sect./Fig./Table/Eq. 非引用数字）：

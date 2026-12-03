@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.5（2026-12-03）
+
+修复（skill-tests3/writing08 第六轮新论文自测，CLIP / MoCo / BYOL 真实全文素材诊断的 1 个「空白两票制」假阴性）：
+
+- **空白词面交集由「并集计票」改为「逐票计票」**：`_run_checks` 中 `gap_not_derived` 原来把各支撑文献 limitation 与空白措辞的词面交集做并集，只要任一票共享 ≥2 个实词即放行，导致「一票支撑、另一票完全无关」的空白误过。现改为逐票核验：每个带引用的空白句的每篇支撑文献 limitation 都须与空白措辞共享 ≥2 个实词（CJK 二字词或 ≥3 字符拉丁词），任一票不足即判 `gap_not_derived`，与 SKILL.md「每篇有非空 limitation…措辞与支撑文献 limitation 的词面交集须 ≥2 个实词」的口径一致。
+- selftest 既有 `gap_two_vote_fixture` / `gap_stopword_fixture` 在逐票口径下保持通过（原有夹具每票均已 ≥2 实词）。
+- 版本字符串：`intro.py`/`_common.py` `__version__ = "1.4.5"`；SKILL.md `version`、README 标题同步。
+
 ## 1.4.4（2026-12-03）
 
 修复（skill-tests3/writing08 第五轮新论文自测，RoBERTa / DistilBERT / ULMFiT 真实全文素材诊断的 1 个引句极性误拒）：

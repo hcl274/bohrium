@@ -53,7 +53,7 @@ _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
 #       1750 亿、110M↔0.11B、36M↔0.036B 合法；36M→360M 同后缀改数、
 #       裸数字 36→360 必须捕获；
 #   S5/S5b 单位后缀保留或精确换算（5 mg↔0.005 g、25 °C↔298.15 K 合法）。
-_CITE_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
+_CITE_RE = re.compile(r"[\[［]\d+(?:\s*[-–,]\s*\d+)*[\]］]")
 _FORMULA_NUM_RE = re.compile(r"[\(\（]\d+(?:\.\d+)?[\)\）]")
 
 # --- 保护令牌（必须逐字保留） ----------------------------------------------
@@ -120,6 +120,17 @@ def _cite_tokens(text: str) -> list:
 
 def _formula_num_tokens(text: str) -> list:
     return _FORMULA_NUM_RE.findall(text or "")
+
+
+def _norm_marker_text(text: str) -> str:
+    """归一化引用/公式编号标记：去空白 + 全角括号/方括号 → 半角。
+
+    v1.3.11：S6 此前只做去空白比较，未归一化全角/半角括号——中文译文常见
+    「（2017）」「［16,17］」全角写法，与原文半角「(2017)」「[16,17]」语义等价，
+    却被误判为 formula_numbers_missing / citations_missing。统一归一化后比较。
+    """
+    t = re.sub(r"\s+", "", text or "")
+    return t.replace("［", "[").replace("］", "]").replace("（", "(").replace("）", ")")
 
 
 def _protected_tokens(text: str) -> list:
@@ -230,11 +241,11 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
         failures.append(f"number_label_swap={swaps[:4]}")
 
     # S6 引用/公式编号（空格差异不误报，如 [1,2] 与 [1, 2] 等价）
-    zh_cite_norm = re.sub(r"\s+", "", zh)
-    missing_cites = [c for c in _cite_tokens(src) if re.sub(r"\s+", "", c) not in zh_cite_norm]
+    zh_marker_norm = _norm_marker_text(zh)
+    missing_cites = [c for c in _cite_tokens(src) if _norm_marker_text(c) not in zh_marker_norm]
     if missing_cites:
         failures.append(f"citations_missing={missing_cites[:5]}")
-    missing_fnum = [f for f in _formula_num_tokens(src) if re.sub(r"\s+", "", f) not in zh_cite_norm]
+    missing_fnum = [f for f in _formula_num_tokens(src) if _norm_marker_text(f) not in zh_marker_norm]
     if missing_fnum:
         failures.append(f"formula_numbers_missing={missing_fnum[:5]}")
 

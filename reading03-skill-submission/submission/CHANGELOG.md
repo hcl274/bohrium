@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 1.3.11
+
+- S6 引用/公式编号核验归一化全角-半角括号（verify.py，`_norm_marker_text` + `_CITE_RE`）：此前只做去空白比较，中文译文常见的全角写法「（2017）」「［16,17］」与原文半角「(2017)」「[16,17]」语义等价，却被误判为 `formula_numbers_missing`/`citations_missing`；`_CITE_RE` 同时补充匹配全角方括号源文（与公式编号的全角括号源文识别对齐）。新增 selftest 夹具 `citation_formula_fullwidth_marker`（正例全角等价不误报 + 负例缺失仍捕获）。
+- finalize 引用核验与 verify S6 同口径归一化（finalize.py，`_norm_marker_text`）：此前 `_key_tokens_missing` 用裸子串 `t not in zh`，既不归一化空白也不归一化全角——"[16, 17]" 与 "[16,17]"、"［16,17］" 等价写法被误判缺失，导致 `evidence[].verified` 被错误置否、无 required 缺口却降级 partial。现在去空白 + 全角→半角后比较，与 SKILL.md「空格差异不误报」在 finalize 证据核验路径保持一致。
+- 版本 1.3.10 → 1.3.11（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.10
 
 - S7 术语一致率的「术语出现」判定改为整词匹配（verify.py，`_term_occurrence_re`）：此前用裸子串 `term in text`，短缩写会被无关英文词的内部子串命中——Neural ODE 自测中锁定术语 `ODE` 命中 `models`/`decoders`，导致这些不含 ODE 概念的段落被要求出现「常微分方程（ODE）」而误报术语不一致（一致率被压到 0.941）。现在按词边界整词匹配、末词允许复数 `s/es`：`ODE` 只命中 `ODE`/`ODEs`/`ODE-Net`，不再命中 `models`/`decoders`；多词术语仍支持复数（`neural network`→`neural networks`）。新增 selftest 夹具 `glossary_acronym_whole_word`。

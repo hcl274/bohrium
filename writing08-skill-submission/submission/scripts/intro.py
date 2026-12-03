@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.4.4"
+__version__ = "1.4.5"
 
 import _common as C
 from citation_style import resolve_author_year
@@ -1035,11 +1035,14 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
                     issues.append(f"gap_under_supported=[{len(votes)}/2] {statement[:60]}")
                 else:
                     st_terms = _gap_terms(statement)
-                    shared = set()
+                    underived_votes = []
                     for n in votes:
+                        shared_n = set()
                         for lim in limitation_texts[n]:
-                            shared |= (st_terms & _gap_terms(lim))
-                    if len(shared) < 2:
+                            shared_n |= (st_terms & _gap_terms(lim))
+                        if len(shared_n) < 2:
+                            underived_votes.append(n)
+                    if underived_votes:
                         issues.append(f"gap_not_derived={statement[:60]}")
 
     # 6) 贡献条目必须可对照正文锚点（题面"对得上"）
@@ -1493,6 +1496,24 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     gap_mod_bare = _run_checks(srcs, {"text": gap_mod_bare_text}, {"claims": []})
     gap_mod_bare_ok = any("gap_overclaims_literature" in x for x in gap_mod_bare["issues"])
 
+    # 空白逐票词面交集：一票共享 ≥2 实词、另一票无关 → gap_not_derived（逐票核验，
+    # 不得把两票并集当交集放行）。
+    gap_per_vote_srcs = [
+        {"number": 1, "key": "a", "title": "A", "authors": "A", "year": "2020", "venue": "J", "doi": "",
+         "access": "full_text", "limitation": "requires web-scale image-text pairs and high computational cost"},
+        {"number": 2, "key": "b", "title": "B", "authors": "B", "year": "2021", "venue": "C", "doi": "",
+         "access": "full_text", "limitation": "depends on hand-designed vision-specific image augmentations"},
+    ]
+    gap_per_vote_text = (
+        "## 研究背景\n视觉表征学习需处理多栏版式。\n"
+        "## 相关工作\n与 [1] 的规则方法不同，[2] 采用学习式方法；按方法路线分组比较。\n"
+        "## 研究空白\nAmong the reviewed approaches [1,2], CLIP [1] requires web-scale image-text "
+        "pairs and high computational cost, and BYOL [2] is evaluated on unrelated benchmarks.\n"
+        "## 贡献\n(1) 提出端到端框架（见第 3 节方法）。"
+    )
+    gap_per_vote = _run_checks(gap_per_vote_srcs, {"text": gap_per_vote_text}, {"claims": []})
+    gap_per_vote_ok = any("gap_not_derived" in x for x in gap_per_vote["issues"])
+
     # quote 数字检查只对真实数字 token 生效：窗口里的 [48] 引用编号不得误拒无数字的诚实改写。
     cite_num_docs = {
         "1": [{"file": "evidence/a.txt", "access": "text",
@@ -1709,6 +1730,7 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                                  "content_words_counted": gap_stop_pos_ok},
         "gap_overclaim_modifier_fixture": {"in_the_field_flagged": gap_mod_ok,
                                            "bare_flagged": gap_mod_bare_ok},
+        "gap_per_vote_fixture": {"mixed_vote_lexical_derivation_flagged": gap_per_vote_ok},
         "quote_citation_number_fixture": {"no_false_reject": cite_num_ok},
         "access_grading_fixture": {"explicit_kept": explicit_kept,
                                    "full_text_auto": auto_full == "full_text",
@@ -1742,7 +1764,7 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                               and direct_bad_ok and direct_ok_pass and verb_mismatch_ok
                               and bridge_flagged and bridge_kept
                               and gap_stop_neg_ok and gap_stop_pos_ok
-                              and gap_mod_ok and gap_mod_bare_ok
+                              and gap_mod_ok and gap_mod_bare_ok and gap_per_vote_ok
                               and cite_num_ok and access_auto_ok
                               and author_voice_ok and third_person_ok
                               and _shift_citation_token("2", 2) == ""

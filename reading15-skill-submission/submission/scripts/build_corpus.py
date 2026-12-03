@@ -44,7 +44,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-VERSION = "1.2.5"
+VERSION = "1.2.6"
 
 MIN_TEXT_CHARS_DEFAULT = 200
 
@@ -62,6 +62,10 @@ _PURE_NUM_LINE_RE = re.compile(r"\s*[-+]?\d+(?:\.\d+)?\s*")
 _CELL_RE = re.compile(r"^\(?[-+±]?[\d.,]*\d+(?:[x×]\d+)?(?:\.\d+)?(?:±[.\d]+)?(?:[eE][-+]?\d+)?%?[,)]?[A-Za-z]*$")
 # 编号小标题行（"1. Introduction"、"3.1. Residual Learning"）。
 _NUM_HEADING_RE = re.compile(r"\d+(?:\.\d+)*\.?\s+[A-Z][A-Za-z0-9&'\-\. ]*$")
+# Markdown 标题标记（"# " / "## " / "### " 等）：预抽取 TXT 常带 Markdown 标题，
+# 标题识别前先剥掉，避免 "## 6 Conclusion" 与下文正文合并成一段（否则会被误
+# 当成正文并派生 "Conclusion We" 之类伪实体）。
+_MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s*(.*)$")
 # 段落起始的页码/章节号伪影："2 During ..." -> "During ..."（仅当后接正常句子）。
 _LEAD_NUM_RE = re.compile(r"^\d{1,3}\s+(?=[A-Z][a-z])")
 
@@ -97,6 +101,9 @@ def _looks_heading(text: str) -> bool:
     标题行独立成段，不并入下文正文，避免 "5 EMPIRICAL EXPERIMENTS We evaluate ..."
     这类章节号混入段落开头。
     """
+    m = _MD_HEADING_RE.match(text)
+    if m:
+        text = m.group(1).strip()
     if not (1 <= len(text) <= 90):
         return False
     words = text.split()

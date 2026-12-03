@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.10",
-    "prepare": "1.3.10",
-    "verify": "1.3.10",
-    "finalize": "1.3.10",
+    "_common": "1.3.11",
+    "prepare": "1.3.11",
+    "verify": "1.3.11",
+    "finalize": "1.3.11",
 }
 
 
@@ -567,7 +567,18 @@ def build_glossary_csv(glossary: list, path: Path) -> str:
     return str(path)
 
 
-_CITE_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
+_CITE_RE = re.compile(r"[\[［]\d+(?:\s*[-–,]\s*\d+)*[\]］]")
+
+
+def _norm_marker_text(text: str) -> str:
+    """归一化引用标记：去空白 + 全角括号/方括号 → 半角（与 verify.py S6 同口径）。
+
+    v1.3.11：此前 finalize 的引用核验用裸子串 `t not in zh`，既不去空白也不
+    归一化全角/半角——"[16, 17]" 与 "[16,17]"、"［16,17］" 等价写法被误判缺失，
+    导致 evidence.verified 被错误置否。现在与 verify 同口径归一化。
+    """
+    t = re.sub(r"\s+", "", text or "")
+    return t.replace("［", "[").replace("］", "]").replace("（", "(").replace("）", ")")
 
 
 def _key_tokens_missing(src: str, zh: str) -> list:
@@ -584,7 +595,8 @@ def _key_tokens_missing(src: str, zh: str) -> list:
     unit_equiv_values, _unit_notes = C.compute_unit_equivalence(src or "", zh or "")
     missing = C.missing_number_tokens(src or "", zh or "",
                                       unit_equiv_values=unit_equiv_values)
-    missing += [t for t in _CITE_RE.findall(src or "") if t not in (zh or "")]
+    zh_norm = _norm_marker_text(zh)
+    missing += [t for t in _CITE_RE.findall(src or "") if _norm_marker_text(t) not in zh_norm]
     missing += C.missing_unit_suffixes(src or "", zh or "")
     return missing
 

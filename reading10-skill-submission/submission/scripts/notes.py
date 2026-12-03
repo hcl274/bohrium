@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.10）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.11）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,13 +42,13 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.10"
+_VERSION = "1.3.11"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
 _FLOAT_REF_RE = re.compile(
     r"\b(?:Fig(?:ure)?\.?\s*S?\d+[a-z]?|Table\.?\s*\d+[a-z]?|"
-    r"Eq(?:uation)?\.?\s*\d+[a-z]?|[图表]\s*S?\d+[a-z]?)\b",
+    r"Eq(?:uation)?\.?\s*\(?\s*\d+[a-z]?|[图表]\s*S?\d+[a-z]?)\b",
     re.IGNORECASE,
 )
 # 小数点前的空格（PDF 转换 artifact："90 .7"、"75 .2"、"α = 0 .2"）按真实小数折叠，
@@ -416,6 +416,33 @@ def _is_appendix_letter_heading(text: str) -> bool:
         return False
     rest = _collapse_letterspacing(t[m.end():].strip())
     return _appendix_rest_ok(rest)
+
+
+_APPENDIX_NUMBERED_RE = re.compile(r"^([A-Z])(\d+(?:\.\d+)*)([\.\)]?)")
+
+
+def _is_numbered_appendix_heading(text: str) -> bool:
+    """字母+数字编号的附录标题（"A1. Detailed Architectures"、"A2.1 …"）。
+
+    Swin Transformer 等论文附录用 A1/A2/A3 编号，而不是「单字母 + 空格」，
+    `_is_appendix_letter_heading` 匹配不到，导致 `_CORE_HEADING` 命中
+    "Architecture"/"Experimental"/"Experiments" 后被误判为核心章节（回归 1.3.11）。
+    单个大写字母紧跟小节编号即视为附录标题；后缀标题词只做弱校验
+    （有则须 Title Case 词，无则也放行裸 "A1."）。"""
+    t = (text or "").strip()
+    m = _APPENDIX_NUMBERED_RE.match(t)
+    if not m:
+        return False
+    rest = t[m.end():].strip()
+    if not rest:
+        return True
+    if ":" in rest:
+        return False
+    words = rest.split()
+    if len(words) > 8:
+        return False
+    real = [w for w in words if _real_title_word(w)]
+    return bool(real) and _real_title_word(words[0])
 
 
 def _title_case_ok(t: str, max_words: int = 8, min_words: int = 1) -> bool:
@@ -797,7 +824,8 @@ def detect_sections(blocks: list) -> list:
                    "block_ids": [], "blocks": [], "text": "", "char_count": 0,
                    "level": _heading_level(head_collapsed),
                    "is_core": bool(_CORE_HEADING.search(head_collapsed))
-                   and not _is_appendix_letter_heading(_clean_heading(head_text))}
+                   and not _is_appendix_letter_heading(_clean_heading(head_text))
+                   and not _is_numbered_appendix_heading(_clean_heading(head_text))}
             continue
         if cur is None:
             # front matter before the first heading (title/authors/abstract)
@@ -1036,7 +1064,8 @@ def _sections_from_text(text: str) -> list:
             cur = {"id": "", "heading": _clean_heading(head_collapsed), "page": 1, "block_ids": [],
                    "text": "", "char_count": 0, "level": _heading_level(head_collapsed),
                    "is_core": bool(_CORE_HEADING.search(head_collapsed))
-                   and not _is_appendix_letter_heading(_clean_heading(p)), "paras": []}
+                   and not _is_appendix_letter_heading(_clean_heading(p))
+                   and not _is_numbered_appendix_heading(_clean_heading(p)), "paras": []}
             continue
         if cur is None:
             cur = {"id": "", "heading": "Front matter", "page": 1, "block_ids": [],
@@ -1696,7 +1725,7 @@ def _anchor_state(anchor: str, sections: list, full_text: str,
     if index:
         m3 = re.search(
             r"\b(?:Fig(?:ure)?\.?\s*S?\d+[a-z]?|Table\.?\s*\d+[a-z]?|"
-            r"Eq(?:uation)?\.?\s*\d+[a-z]?|[图表]\s*S?\d+[a-z]?)\b",
+            r"Eq(?:uation)?\.?\s*\(?\s*\d+[a-z]?|[图表]\s*S?\d+[a-z]?)\b",
             anchor, re.IGNORECASE)
         if m3:
             key = _float_key(m3.group(0))
@@ -2652,6 +2681,43 @@ def cmd_selftest() -> None:
             "appendix_not_core": all(not s.get("is_core") for s in _appx_secs),
         }
 
+        # --- 字母+数字编号附录（A1/A2/A3）不得被误判为核心（回归 1.3.11，Swin）---
+        results["numbered_appendix_heading"] = {
+            "a1_heading": _is_numbered_appendix_heading("A1. Detailed Architectures"),
+            "a2_heading": _is_numbered_appendix_heading("A2. Detailed Experimental Settings"),
+            "a3_heading": _is_numbered_appendix_heading("A3. More Experiments"),
+            "a2_1_heading": _is_numbered_appendix_heading(
+                "A2.1. Image classification on ImageNet-1K"),
+            "bare_a1_heading": _is_numbered_appendix_heading("A1."),
+            "normal_numbered_not_appendix": not _is_numbered_appendix_heading(
+                "3.1. Overall Architecture"),
+            "letter_space_not_numbered": not _is_numbered_appendix_heading(
+                "A        Details of Common Crawl Filtering"),
+        }
+        md_appx = (
+            "# Abstract \n"
+            "We propose a method.\n"
+            "# 1 Introduction \n"
+            "Intro body.\n"
+            "# 4 Experiments \n"
+            "Experiment body.\n"
+            "# A1. Detailed Architectures \n"
+            "Architecture body.\n"
+            "# A2. Detailed Experimental Settings \n"
+            "Settings body.\n"
+        )
+        _md_appx_secs, _ = _sections_from_text(md_appx)
+        results["numbered_appendix_non_core"] = {
+            "headings": [s["heading"] for s in _md_appx_secs],
+            "core_headings": [s["heading"] for s in _md_appx_secs if s.get("is_core")],
+            "a1_not_core": next((not s.get("is_core") for s in _md_appx_secs
+                                if s["heading"] == "A1. Detailed Architectures"), None),
+            "a2_not_core": next((not s.get("is_core") for s in _md_appx_secs
+                                if s["heading"] == "A2. Detailed Experimental Settings"), None),
+            "experiments_core": next((s.get("is_core") for s in _md_appx_secs
+                                      if s["heading"] == "4 Experiments"), None),
+        }
+
         # --- 年份式句首 "1633. He learned …" 不是标题（回归 1.3.3）---
         results["numbered_heading_guard"] = {
             "year_sentence_rejected": not _is_heading(
@@ -3138,6 +3204,25 @@ def cmd_selftest() -> None:
             "fig_abbrev_anchor_verified": _anchor_state("Fig. 1", [], "", [1], _fig_idx) == "verified_loose",
             "figure_full_anchor_verified": _anchor_state("Figure 1", [], "", [1], _fig_idx) == "verified_loose",
             "missing_float_not_found": _anchor_state("Fig. 9", [], "", [1], _fig_idx) == "not_found",
+        }
+
+        # --- Eq. (N) 括号式公式引用纳入 float_refs（回归 1.3.11，Swin 用 Eq. (3)/(4)）---
+        results["eq_parenthesized_float"] = {
+            "eq3_key": _float_key("Eq. (3)") == "eq3",
+            "float_regex_eq3": bool(_FLOAT_REF_RE.search(
+                "notation presented with Eq. (3))")),
+            "float_regex_eq4": bool(_FLOAT_REF_RE.search("see Eq. (4)")),
+            "float_regex_equation": bool(_FLOAT_REF_RE.search("Equation 3")),
+        }
+        _eq_idx = {"anchor_map": {},
+                   "float_refs": [_float_key("Eq. (3)"), _float_key("Eq. (4)")]}
+        results["eq_anchor_parenthesized"] = {
+            "eq_paren_anchor_verified": _anchor_state(
+                "Eq. (3)", [], "", [1], _eq_idx) == "verified_loose",
+            "eq_plain_anchor_verified": _anchor_state(
+                "Eq. 4", [], "", [1], _eq_idx) == "verified_loose",
+            "eq_missing_not_found": _anchor_state(
+                "Eq. 5", [], "", [1], _eq_idx) == "not_found",
         }
 
         # --- 小数点前空格折叠（回归 1.3.10，mixup 表格 "90 .7"/"75 .2"）---

@@ -39,7 +39,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.2.5"
+VERSION = "1.2.6"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -1234,6 +1234,9 @@ _AUTO_DATASET_RE = re.compile(
     r"([A-Z][\w-]+(?:-[A-Z][\w-]+)*)\s+(dataset|benchmark|corpus|leaderboard)\b")
 _AUTO_TASK_RE = re.compile(r"([A-Z][\w-]+)\s+(task)\b", re.I)
 _AUTO_RES_RE = re.compile(r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)\s+(?:et al\.?|proposed|introduced)\b")
+# 首人称/代词等非人名在 "We proposed/introduced ..." 句式中会被上面正则误判为
+# researcher（产生 "We" 之类伪实体）。这些词永远不是研究者姓名，AUTO 基线直接跳过。
+_AUTO_RES_STOPWORDS = {"we", "i", "they", "it", "the", "this", "these", "those", "our", "their"}
 
 _AUTO_USE_CUES = re.compile(r"\b(uses?|used|using|applies?|applied|employ(?:s|ed)?|relies? on)\b", re.I)
 _AUTO_BETTER_CUES = re.compile(r"\b(outperforms?|outperformed|beats?|exceeds?|better than|higher than)\b", re.I)
@@ -1298,7 +1301,10 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
         for m in _AUTO_TASK_RE.finditer(text):
             add_node(f"{m.group(1)} {m.group(2)}".strip(), "task", sid, pid, text)
         for m in _AUTO_RES_RE.finditer(text):
-            add_node(m.group(1).strip(), "researcher", sid, pid, text)
+            name = m.group(1).strip()
+            if name.lower() in _AUTO_RES_STOPWORDS:
+                continue
+            add_node(name, "researcher", sid, pid, text)
 
     def strength_for(window: str) -> str:
         if _ATTRIBUTION_CUE_RE.search(window):

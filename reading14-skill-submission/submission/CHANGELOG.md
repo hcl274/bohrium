@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.10（2026-12-03）
+
+修复（Momentum Contrast / MoCo arXiv:1911.05722 全文 md 第 6 轮自测发现）：
+
+- **编号标题不再把表格行误判为章节**：`_HEADING_RE` 的编号分支此前要求「数字 + 空白 + 任一非空白」，表行如 `303 65.9 CMC …`、`41.1 (+0.5) …`、`256 512 1024 …` 会被当成编号标题，把后续 20+ 段落的 `section` 跟踪污染成表数据。现在编号分隔符后必须是一个**字母/汉字**（`[A-Za-z\u00c0-\u024f\u4e00-\u9fff]`）才算章节标题；`1. Introduction`、`3.2. Momentum Contrast`、`4.1. Linear Classification Protocol` 等真实编号标题不受影响。
+- **以冒号结尾的多词表注续行不再误判为章节**：`_heading_title` 的「正文句不视为标题」守卫此前只识别句末 `. ; ! ?`，表注续行 `methods based on contrastive learning follow:`（以 `:` 结尾、6 词）会误中 `Methods?` 词条并把后续段落的 `section` 跟踪污染成表注文本。现在该守卫同样覆盖 `:`/`：`（>3 词且以句末/冒号结尾 → 正文句）；`Methods:`、`Related Work:` 等短标题不受影响。
+- **`confidence_basis_inconsistent` 不再重复上报**：`check` 里「indirect_inference 不得标 high」与「indirect_inference 只能 low」两条 `if` 同时命中 high+indirect，会在同一断言的 `problems`/`issues[]` 里写两条相同错误。现在合并为单条判定，high/medium+indirect 各只报一次。
+- 版本 1.1.9 → 1.1.10（SKILL.md frontmatter、脚本 docstring/工具版本、README、example_result.json）。
+
+验证：MoCo 全文 md 端到端（extract 229 段 → 8 断言/8 证据 → check fail 0 → finalize status=ok、覆盖率 6/6、missing_information=[]、case_id=reading14-moco-001）；断言四态实测（pass / fail=bad_quote+wrong_page=9999+unmapped_predicate+unresolved_evidence+duplicate_id+confidence_basis_inconsistent / dedup 分组 / quote_too_short+quote_too_long+quote_may_not_support 警告）均按预期上报且 confidence 错误只报一次；quote 收缩、原子性、否定/情态/条件保留、谓词方向与弱关系均逐条人工核对；selftest 7/7 + 20 条样例回归 + v1.1.3–v1.1.9 全部回归组全部通过；demo 合成 20/20 status=ok。
+
 ## 1.1.9（2026-12-03）
 
 修复（Relational inductive biases / graph networks arXiv:1806.01261 全文 md 第 5 轮自测发现）：

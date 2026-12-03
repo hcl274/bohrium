@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.5 — 2026-12-03
+
+- 第 6 轮新论文自测（ConvNeXt 摘要 + 引言前四段真实文本，`w02-convnext-abstract-intro-001`）：prepare→verify→repair→finalize 全链路跑通；未改原文 0 fail（8 段 fail_count=0）；数字保护 span（`87.8%`、`2010s/1980s/2012/2020`、`[n]`/`[23, 24, 27, 57]` 编号引用、`ResNet-50` 中的 `50`）整体注册且篡改必报；相似度阈值（整句重写必报、正常 grammar/punctuation/format/word_choice 最小编辑不误报）；否定辖域/同义黑名单对照不误报；作者-年份引用（selftest 检测断言）整体注册为 citation；no-change 行（38 句 + 4 段覆盖度证据）均通过。
+- 本轮未发现需改动的功能性缺陷（保守原则：不做无依据的行为变更）；仅版本号与文档同步。遗留观察（不改行为）：`the Roaring 20s` 中的 `20s` 被注册为 `number_unit`（秒）而非 `number`（年代），属标签差异——保护/新增数字溯源均按逐字 span 生效，`20s→2020s/30s` 仍被数字边界匹配正确拒绝。
+- selftest 保持 39/39 负路径全命中、对照/检测/语域/repair/change/no-change/glossary 断言全通过（`all_passed=true`）。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.4.5。
+
 ## 1.4.4 — 2026-12-03
 
 - 第 5 轮新论文自测（RoBERTa 摘要 + 引言真实文本，`w02-roberta-abstract-intro-001`）：prepare→verify→repair→finalize 全链路跑通，未改原文 0 fail；确认数字 span（88.5/88.4/4/9 与列表编号整体注册不拆碎片）、相似度阈值（整句重写 `rewrite_not_edit`/`type_mismatch` 必报、正常 grammar/punctuation 修改不误报）、否定辖域/同义黑名单对照不误报、作者-年份引用（`Devlin et al., 2019`、`Yang et al. (2019)`、`Lample and Conneau, 2019`）整体注册为 citation 且篡改必报、no-change 行（13 句 + 4 段覆盖度证据）均通过。

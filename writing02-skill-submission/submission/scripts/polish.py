@@ -29,7 +29,7 @@ from pathlib import Path
 import _common as C
 import _checks as K
 
-VERSION = "1.4.4"
+VERSION = "1.4.5"
 
 # ---------------------------------------------------------------------------
 # Input discovery

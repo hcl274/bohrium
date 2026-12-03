@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.10.11 (2026-12-03)
+
+新论文自测修复（squeezenet.pdf，SqueezeNet，ICLR 2017 单栏小论文 13 页、0.9MB）：
+
+- **标题首行同基线拆块丢失**：`_extract_title_meta` 原来只合并“正下方续行”，同一视觉基线被宽间距拆成两块的首行（"S QUEEZE N ET :" | "A LEX N ET - LEVEL ACCURACY WITH"）只取左块，"AlexNet-Level Accuracy With" 整段丢失。现同基线（y 中心差 ≤ 0.5×行高+3pt）且紧邻的标题块并入当前行。
+- **camelCase 词被字距拆成两词**：SqueezeNet/AlexNet 的小型大写加字距被提取为 "S QUEEZE N ET"/"A LEX N ET"。`_collapse_letterspacing` 只处理“孤立字母+词”，不处理“字母+词+字母+词”。新增 `_rejoin_split_camelcase`：仅当正文语料存在连写词（"SqueezeNet"）时才把 "SQUEEZE NET"→"SQUEEZENET"，真两词短语（"RELATED WORK"、"THE FIRE MODULE"）正文无连写、保持分开；标题与章节标签都走此回接。
+- **标题自身块污染大小写语料**：`_title_case_from_body` 之前把第 1 页全部块（含标题自身）当语料，全大写的 "MODEL SIZE" 自匹配导致 "SIZE" 保持大写。现排除标题块 id，"50 X FEWER ... <0.5MB MODEL SIZE" 正确恢复为 "50x Fewer ... Model Size"；并归一 "50 X"→"50x"、去除标题冒号前空格。
+- **非字距续行被错误 collapse**："50 X FEWER PARAMETERS" 中孤立 "X" 是倍数符号，`_collapse_letterspacing` 会把 "X FEWER" 粘成 "XFEWER"。标题续行以数字开头时不再做字距 collapse（字距标题行如 "L AN -" 不受影响）。
+- **标题续行误判为章节、Abstract 误判为章节、子标题被吸收为续行**：`_build_sections` 现跳过第 1 页 Abstract 上方的标题行与字距 Abstract 标题（"A BSTRUCT"/"A BABSTRACT"）；`_heading_continuation` 拒绝把下一个编号/字母章节标题（"2.1 MODEL COMPRESSION"）当成上一标题的续行，"2 RELATED WORK 2.1 MODEL COMPRESSION" 合并消失。
+- **邮件行混入 affiliations**：花括号多地址行（"{a, b, c}@x.edu" 含逗号）此前绕过单行邮箱守卫进 affiliations；现含 `@域名` 且以 `{` 开头即判为联系方式跳过，affiliations 只留 "1 DeepScale∗ & UC Berkeley 2 Stanford University"。
+- **pdftotext -bbox XML 实体未还原**：词文本里的 `&lt;`/`&amp;` 现经 `html.unescape` 还原，"<0.5MB"、"& UC Berkeley" 逐字保留。
+- **finalize 重跑保留陈旧结构证据**：旧 result.json 里 `source=finalize.structure` 的自动结构证据在改版重跑后未刷新，被删章节/旧引文仍参与 C1 校验并误判失败。现仅保留 Agent 手写证据，结构证据每次由当前 parsed.json 重建。
+
+验证：squeezenet.pdf 全量重跑 title "SqueezeNet: AlexNet-Level Accuracy with 50x Fewer Parameters and <0.5MB Model Size"/6 作者/摘要/19 章节（1–7+2.x–5.x+References）/3 表（Table 1 22×12、Table 2 14×7、Table 3 4×4 数值逐项一致，总参 1,248,424/421,098）/3 图/50 参考文献（首 Ashraf、尾 Zhang）逐项对照 squeezenet.txt；页眉 13 页、页码 13 页、page-1 side_rail 入侧车；`--pages 1-3` 冒烟通过（page_scope=[1,2,3]、total_pages=13、title 不变）。gpt3.pdf 回归 title/authors(31)/22 表/89 图/143 refs 不变；selftest 双模式 pass（`two_column_reading_order` 仍为 false，既有限制见 1.10.7）。
+
 ## 1.10.10 (2026-12-03)
 
 新论文自测修复（wgan.pdf，Wasserstein GAN，arXiv:1701.07875v3，32 页单栏 LaTeX 版式、大量编号公式）：

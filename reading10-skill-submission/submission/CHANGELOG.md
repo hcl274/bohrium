@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.11 (2026-12-03)
+
+修复（Swin Transformer arXiv:2103.14030v2 Markdown 全文第 6 轮自测发现）：
+
+- **字母+数字编号附录（A1/A2/A3）被误判为核心章节**：Swin 附录用 `A1. Detailed Architectures`、`A2. Detailed Experimental Settings`、`A3. More Experiments` 编号，`_is_appendix_letter_heading` 只认「单字母 + 空格」形态匹配不到，`_CORE_HEADING` 命中 Architecture/Experimental/Experiments 后把附录标成核心，core_sections_total 被灌水到 11（正确 8）。新增 `_is_numbered_appendix_heading`（单大写字母紧跟小节编号，后缀标题词弱校验），`detect_sections` 与 `_sections_from_text` 的 is_core 计算统一排除，附录仍成节但不再算核心。
+- **Eq. (N) 括号式公式引用不进 float_refs**：原文 "Eq. (3)"/"Eq. (4)" 带括号，`_FLOAT_REF_RE` 与 `_anchor_state` 的 m3 只匹配 `Eq. 3` 形态，导致 "Eq. (3)" 锚点落不到 float_refs 判 verified_inline。正则增补 `\(?\s*` 允许括号，"Eq. (3)" 与 "Eq. 3" 均归一为 `eq3` 判 verified_loose。
+- 其他：`result.json.runtime.script_versions.notes` 同步 1.3.11；SKILL.md version 同步；selftest 新增 `numbered_appendix_heading`/`numbered_appendix_non_core`/`eq_parenthesized_float`/`eq_anchor_parenthesized` 四组回归（38 组全部通过，原有 34 组不回归）。
+
 ## 1.3.10 (2026-12-03)
 
 修复（mixup arXiv:1710.09412v2 Markdown 全文第 5 轮自测发现）：

@@ -1166,6 +1166,11 @@ def main():
     corpus = C.read_text(out_dir / "extracted_text.md")
     chrome_corpus = C.read_text(out_dir / "extracted_chrome.md")
     old_evidence = result.get("evidence", []) if isinstance(result.get("evidence"), list) else []
+    # Parser-owned structure evidence is rebuilt from the current parsed.json on
+    # every run; keeping a stale copy from a previous parse would re-verify
+    # removed sections / outdated quotes.  Only Agent-authored evidence survives.
+    old_evidence = [e for e in old_evidence
+                    if isinstance(e, dict) and e.get("source") != "finalize.structure"]
     evidence = []
     seen = set()
     for item in old_evidence + _build_evidence(parsed, corpus, chrome_corpus):
@@ -1419,7 +1424,7 @@ def main():
     result["runtime"]["elapsed_seconds"] = round(float(previous_elapsed) + time.time() - t0, 1)
     result["runtime"]["finalize_seconds"] = round(time.time() - t0, 1)
     result["runtime"]["script_versions"] = {
-        "_common": "1.10.10", "parse_pdf": "1.10.10", "finalize": "1.10.10",
+        "_common": "1.10.11", "parse_pdf": "1.10.11", "finalize": "1.10.11",
     }
 
     C.write_result(result)

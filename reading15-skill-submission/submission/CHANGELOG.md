@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.6 — 2026-12-03
+
+- 第 6 轮新论文自测（SimCLR × BYOL，同领域两篇自监督学习，预抽取 TXT 经 `corpus` 子命令建语料：101+174 段、32+39 表段）。无 LLM part_*.json，`finalize` 走确定性 AUTO_EXTRACT 兜底：44 节点 / 6 边 / 2 对齐（distinct）/ 3 查询，结构校验 fail 0、覆盖率 6/6、status=partial（AUTO 封顶）。核验通过：无跨篇边、无跨篇 same_as（情境层 value 一律 distinct）、44 节点 quote 全部为整句且逐字、6 边 quote 句边界对齐且覆盖两端、query_results.json 7 模板真实遍历、9 产物齐全。
+- **修复 Markdown 标题与正文粘连**：`build_corpus._looks_heading` 不识别 `## 6 Conclusion` 这类 Markdown 标题（首字母大写但非全大写、且以 `#` 开头不匹配编号标题正则），标题被并入下一段正文，衍生 "Conclusion We" 之类伪实体（SimCLR/BYOL 实测）。现标题识别前先剥 `#{1,6}` 前缀，`## 6 Conclusion` 等正确独立成段（SimCLR 89→101 段、BYOL 167→174 段）。
+- **修复 AUTO_EXTRACT 把首人称代词当研究者**：`_AUTO_RES_RE` 匹配 "We proposed/introduced ..." 句式时把 "We" 误抽为 researcher。现对 `we/i/they/it/the/this/these/those/our/their` 做停用词跳过，仅影响 AUTO 规则基线（模型路径不受影响）。
+- selftest 17/17 负例 + 正例全通过，demo 通过；v1.2.6 复测 SimCLR×BYOL AUTO_EXTRACT 兜底路径 fail 0。
+- 版本 1.2.5 → 1.2.6（graph.py / build_corpus.py / SKILL.md frontmatter）。
+
 ## v1.2.5 — 2026-12-03
 
 - 第 5 轮新论文自测（DenseNet × Xception，两篇预抽取 TXT 经 `corpus` 子命令建语料：40+31 段、8+1 表段）。无 LLM part_*.json，`finalize` 走确定性 AUTO_EXTRACT 兜底：44 节点 / 19 边 / 1 对齐（distinct）/ 3 查询，结构校验 fail 0、覆盖率 6/6、status=partial（AUTO 封顶）。核验通过：无跨篇边、无跨篇 same_as、节点 quote 为整句、边 quote 为句边界区间且覆盖两端、query_results.json 7 模板真实遍历、nodes.csv/edges.csv/graph.trig/coverage.md/annotations.jsonl 等 9 产物齐全。
