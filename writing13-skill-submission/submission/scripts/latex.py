@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.2）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.3）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -2406,7 +2406,8 @@ def _selftest_fix_rules() -> dict:
 
 
 def _selftest_preflight() -> dict:
-    """预检夹具：GBK 编码探测（可转码）+ Linux 文件名大小写冲突 + UTF-8 不误报。"""
+    """预检夹具：GBK 编码探测（可转码）+ Linux 文件名大小写冲突 + UTF-8 不误报
+    + 单个西文重音高字节（Latin-1）不误报为 GBK。"""
     tmp = Path(tempfile.mkdtemp(prefix="writing13_preflight_"))
     try:
         gbk_doc = "\\documentclass{article}\n\\begin{document}\n中文测试段落。\n\\end{document}\n"
@@ -2414,14 +2415,21 @@ def _selftest_preflight() -> dict:
         (tmp / "ok.tex").write_text(gbk_doc, encoding="utf-8")
         (tmp / "Figure.eps").write_bytes(b"%!PS\n")
         (tmp / "figure.eps").write_bytes(b"%!PS\n")
+        # 1.8.3 回归：Latin-1 的 ü（0xFC）后跟 'r' 会被 GBK 误读成一个 CJK 字符，
+        # 但这是西文重音而非 GBK 文本，预检不得记录为 encoding 问题。
+        (tmp / "refs_latin1.bst").write_bytes(
+            b"%% Modified by J. F\xfcrnkranz\n"
+            b"FUNCTION {default.type} { \"\\begin{thebibliography}{99}\" * }\n")
         pf = _preflight_inputs(tmp)
         enc = [e for e in pf["encoding"] if e["file"] == "main_gbk.tex"]
         enc_ok = bool(enc and enc[0]["encoding"] in ("gbk", "gb18030") and enc[0]["transcode"])
         utf8_ok = all(e["file"] != "ok.tex" for e in pf["encoding"])
+        latin1_ok = all(e["file"] != "refs_latin1.bst" for e in pf["encoding"])
         conflict = [c for c in pf["filename_case_conflicts"] if c["lower"] == "figure.eps"]
         conflict_ok = bool(conflict and len(conflict[0]["files"]) == 2)
-        return {"pass": enc_ok and utf8_ok and conflict_ok,
+        return {"pass": enc_ok and utf8_ok and latin1_ok and conflict_ok,
                 "gbk_detected": enc_ok, "utf8_no_false_positive": utf8_ok,
+                "latin1_no_false_positive": latin1_ok,
                 "case_conflict_detected": conflict_ok}
     except Exception as exc:
         return {"pass": False, "detail": f"{type(exc).__name__}: {exc}"}
@@ -2612,10 +2620,11 @@ def _preflight_inputs(in_dir: Path) -> dict:
     * Linux 文件名大小写冲突：两个文件的相对路径只差大小写时，kpathsea/文件系统会把
       它们解析为同一文件（如 Figure.eps 与 figure.eps），编译期表现为 File not found
       或加载错图。这里在解包时按小写路径分组报出。
-    * GBK/GB18030 编码探测：文本文件 UTF-8 解码失败但 GBK/GB18030 可解码且内容含 CJK
-      字符或 TeX 标记时，标记为编码问题；CJK 字符较多（≥2）且含 TeX 标记时给
-      `transcode=true`，prep 解包时把该文件转码为 UTF-8 写入 work/src（orig 保留原始
-      字节，fact guard 会把它记为改动）。
+    * GBK/GB18030 编码探测：文本文件 UTF-8 解码失败但 GBK/GB18030 可解码且解码后
+      含 ≥2 个 CJK 字符时，标记为编码问题（单个西文重音高字节被 GBK 误读成的孤立
+      CJK 字符不记录，避免 Latin-1/Windows-1252 文件误报）；CJK ≥2 且含 TeX 标记时
+      给 `transcode=true`，prep 解包时把该文件转码为 UTF-8 写入 work/src（orig 保留
+      原始字节，fact guard 会把它记为改动）。
 
     只做探测与如实记录，不静默改 input；结果写进 project.json.preflight。
     """
@@ -2650,9 +2659,13 @@ def _preflight_inputs(in_dir: Path) -> dict:
                 continue
             cjk_chars = len(_CJK_CHAR_RE.findall(dec))
             tex_markers = bool(re.search(r"\\documentclass|\\begin\{|\\input|\\usepackage", dec))
-            if cjk_chars or tex_markers:
-                # 高置信（CJK ≥2 且含 TeX 标记）才允许解包时自动转码，避免把
-                # 偶发高字节序列误当 GBK 重编码。
+            # 单个非 UTF-8 高字节（如 Latin-1/Windows-1252 的 ü/é/ñ）常被 GBK
+            # 误读成恰好 1 个 CJK 字符；这类西文重音文件在 .bst/.sty/.bib 里很
+            # 常见，不是 GBK 文本。至少 2 个 CJK 字符才算真实 GBK/GB18030 文本
+            # 信号，避免 prep 预检误报，也避免 build 失败时被误升级为
+            # encoding_gbk 根因。tex_markers 只用于把高置信转码（CJK ≥2 且含
+            # TeX 标记）与仅警告区分开。
+            if cjk_chars >= 2:
                 out["encoding"].append({
                     "file": str(rel), "encoding": enc, "cjk_chars": cjk_chars,
                     "tex_markers": tex_markers,
@@ -4215,7 +4228,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.8.2", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.8.3", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}

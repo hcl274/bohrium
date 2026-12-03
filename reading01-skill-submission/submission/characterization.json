@@ -1,154 +1,154 @@
 {
- "skill": "scientific-pdf-evidence-extractor",
- "version": "1.10.8",
- "purpose": "方法边界与失效模式的机器可读特征记录：覆盖范围、已验证的正例/负例、已知降级与证据工件。用于评审复核，不包含平台正式案例、答案或得分。",
- "envelope": [
-  {
-   "axis": "pages",
-   "covered": "2 页合成双栏样张（selftest，含 --pages 解析预算正例）、真实论文 attention.pdf（arXiv:1706.03762v7，15 页单栏 + 首页旋转侧轨）、resnet.pdf（arXiv:1512.03385v1，12 页）、gpt3.pdf（arXiv:2005.14165，75 页含附录 A–H，端到端回归）、lora.pdf（arXiv:2106.09685v2，26 页双栏 + 首页通栏元数据/左宽栏正文/右浮图混合版式，端到端回归）、bert.pdf（arXiv:1810.04805，16 页双栏：居中两行标题、双栏作者-年份参考文献、脚注/FAQ 续行、A/B/C 字母附录与并排双表，端到端回归）；--pages/--max-pages 解析预算（范围外页不产出 block，source.page_scope 记录）",
-   "outside": "未验证：超长文档（>100 页）与竖排（东亚竖排）版面"
-  },
-  {
-   "axis": "layout",
-   "covered": "单栏、双栏（gutter 投影法）、跨栏标题/摘要/通栏表格、栏内表格、居中作者/日期元数据、跨栏续表（2a/2b 与 continued/续 题注分组）、arXiv 旋转元数据侧轨（side_rail 分离）、字母编号附录标题（A–H，字号抬升 + TOC 页码伴随块排除目录同名行）",
-   "outside": "三栏以上只按单一 gutter 处理；正文绕图、边注与水印未做专门过滤；复杂嵌套表头、图片型表格需渲染复核"
-  },
-  {
-   "axis": "source",
-   "covered": "带文字层的 PDF（Poppler bbox 为主后端；PyMuPDF/pdfplumber 后备）；OCR 块带 ocr:true 与原生文字分离存储（正文 dump 加 [OCR 页面] 标记），重叠重复词去重（同位置同文本 IoU≥0.8）",
-   "outside": "无文字层扫描件仅做 300 dpi OCR 兜底（需 tesseract），无 OCR 后端时如实标注 degradation；加密 PDF 检测并报告，不解密"
-  },
-  {
-   "axis": "formula",
-   "covered": "独立公式编号配对、上下标与希腊字母按 Unicode 原样保留、跨块片段保留 raw_text/components、同一视觉基线的拆散公式片段合并检出；整行正文句不再误判为公式",
-   "outside": "不做 LaTeX 重建与数学语义；bbox 后端拍平上下标定位（保留字符，不保留角标位次）；渲染中未打印编号的公式（如 v7 版位置编码公式）按无编号公式记录，不编造编号"
-  },
-  {
-   "axis": "table",
-   "covered": "最完整行模板 + 最近列心分配的网格重建（上限 24 列）：真实论文 Table 1/2/3/4（含 13 列 Model Variations 表）与合成 2 列数值表均重建为等长行列网格；宽标签单元格整格保留并标注 span；跨栏 run 混入邻栏图注/图内标签时按图注侧拆分并重建对侧网格（resnet.pdf 恢复 Table 3/7/8）；题注行与题注续行词不进入 run；同名题注去重（保留行数最多网格）；无题注表格要求真实网格（≥3 行、句末标点占比 ≤20%、非空单元格占比 ≥75%——figure 图解碎片网格去除，真实无题注网格保留）；字母编号题注（Table C.1 等）识别并就近挂接；未被认领的题注经“首单元格短行 run”救援重建网格（Table 6.2 长词表整格保留）；空单元格语义（cells 与 rows 平行：文本/\"\"=有框无文本/null=无此单元格，几何推断）",
-   "outside": "模板行本身读起来像正文时退回词心聚类；跨行/跨列合并的复杂表头需渲染复核（spans 为几何推断，confidence 相应下调）"
-  },
-  {
-   "axis": "figure",
-   "covered": "表格边框墨迹不再报成无题注图（与表格 bbox 重叠 ≥70% 的 render-ink 组件丢弃）；同一图注上方 150pt 内的多个墨迹片段共用同一题注；正文交叉引用句（\"Fig. 3). When ...\"、\"Fig. 6 (middle) shows ...\"、\"Fig. 4. First, ...\"、\"Table 2.1 shows ...\"、\"Figure 1.2 illustrates ...\"）不再判为题注；字母编号图注（Figure G.20 等）识别，无墨迹时输出 bbox=null、kind=caption-only 的题注条目，不虚构图像区域；图注上方短坐标轴/图例标签归入 figure_label 页边侧车",
-   "outside": "细线矢量图（如纯折线图）在 72dpi 渲染下可能无墨迹组件，仅保留 caption-only 记录（bbox=null）；图片型图与复杂示意图的精确边界需渲染复核"
-  },
-  {
-   "axis": "review",
-   "covered": "解析异常项（乱码页/OCR 兜底/表格几何重建与 span 推断/公式符号修复/重叠文本去重/原生库后备）列入 result.changes（status=pending_review），Agent 复审置 confirmed/corrected/dismissed，finalize C8 报告复核进度（未复核只计 warning 不计失败）",
-   "outside": "change_log 不自动修正内容，只列待复核项；corrected 的修正文本由 Agent 写入"
-  }
- ],
- "failure_modes": [
-  {
-   "mode": "扫描版或无文字层页面",
-   "impact": "自动 OCR（300 dpi）；无 tesseract 时该页无文本，parse.status 降级，degradations 记录，不编造正文",
-   "evidence_artifact": "scripts/parse_pdf.py::_ocr_pdf"
-  },
-  {
-   "mode": "加密或口令保护 PDF",
-   "impact": "检测 pdftotext 的 encrypt/password 报错并写入 parse.encrypted 错误，整体 status=failed，不尝试破解",
-   "evidence_artifact": "scripts/parse_pdf.py::_probe_encrypted"
-  },
-  {
-   "mode": "字体缺 ToUnicode、文字乱码",
-   "impact": "原样保留码位，不“修复”；替换/控制字符占比 >=3% 时逐页标注 parse.garbled 并要求视觉复核",
-   "evidence_artifact": "scripts/parse_pdf.py::_garbled_ratio"
-  },
-  {
-   "mode": "表格无线框或仅有题注",
-   "impact": "bbox 词坐标重建行列网格（medium/low confidence + note）；仅有题注无网格时输出 caption-only 记录",
-   "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox"
-  },
-  {
-   "mode": "跨页续表",
-   "impact": "Table 2a/2b 后缀与 continued/续 题注按基号分组（continuation_group/pages），行不合并",
-   "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox 尾部"
-  },
-  {
-   "mode": "题注与表格同页但通栏表格左对齐题注",
-   "impact": "按“对侧单元格是否为长句正文”判定是否限缩网格区域，避免通栏表被按栏切碎",
-   "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox（opposite-side prose 检查）"
-  },
-  {
-   "mode": "首页带 arXiv 旋转元数据侧轨",
-   "impact": "窄条状边缘块标记为 side_rail 页边内容（extracted_chrome.md），不再被投影法当成第二栏；标题/作者/摘要顺序与覆盖恢复",
-   "evidence_artifact": "scripts/parse_pdf.py::_mark_side_rails"
-  },
-  {
-   "mode": "页底章节标题 / [n] 引用续行被误判为脚注",
-   "impact": "先语义分类后标记页边：heading/ref/caption/formula 结构上排除出脚注；[n] 后接逗号/句号视为正文续行",
-   "evidence_artifact": "scripts/parse_pdf.py::mark_chrome + _is_footnote_marker_start"
-  },
-  {
-   "mode": "脚注续行、图注续行编号、列表编号被误判为章节",
-   "impact": "数字+空格开头且以句末标点结尾的长句、\"N.\"+长句且首词为行文词、\"N. Left/Right/...\" 均不判为标题；图注拼接循环吸收 heading 误判续行",
-   "evidence_artifact": "scripts/parse_pdf.py::_is_heading_text + classify_blocks 题注拼接"
-  },
-  {
-   "mode": "图表题注上下皆有时接到上方题注（两张相邻表）",
-   "impact": "距离可比（≤1.5×）时优先取下方 Table 题注，避免上层表格题注误挂下层网格",
-   "evidence_artifact": "scripts/parse_pdf.py::_attach_caption"
-  },
-  {
-   "mode": "首页右侧作者名与图内坐标轴标签混入正文",
-   "impact": "Abstract 之上的作者块归入前置顶流；图注上方短标签标记 figure_label 页边内容进侧车，正文阅读顺序不被碎片打断",
-   "evidence_artifact": "scripts/parse_pdf.py::assign_columns + _mark_figure_labels"
-  }
- ],
- "deviations_from_paper": [
-  {
-   "target": "reading_order",
-   "metric": "inversion_count",
-   "actual_value": 0,
-   "reference_value": 12,
-   "score": 1.0,
-   "note": "参考值是同一合成样张上无栏感知 y 顺序的倒置数（baseline），真值是样张自身标签（SINGLEn/LEFTn/RIGHTn）；数字为本地复现测量，不是平台正式成绩。"
-  },
-  {
-   "target": "character_retention",
-   "metric": "ratio",
-   "actual_value": 1.0054,
-   "reference_value": 1.0,
-   "score": 1.0,
-   "note": "skill 提取字符数与 pdftotext 原文之比；略大于 1 源于 bbox 词重组保留的排版碎片，实际不低于原始字符量。"
-  },
-  {
-   "target": "table_grids",
-   "metric": "count",
-   "actual_value": 2,
-   "reference_value": 2,
-   "score": 1.0,
-   "note": "样张内两张 2 列数值表均重建为等长行列网格。"
-  },
-  {
-   "target": "real_paper_attention_v7",
-   "metric": "e2e_status",
-   "actual_value": "status=ok, case_status=complete, coverage 14/14",
-   "reference_value": "标题/8 作者/完整摘要/23+1 章节/4 表网格（含 13 列 Table 3）/7 公式（3 条带编号，无编号的 PE 公式如实不编号）/40 参考文献",
-   "score": 1.0,
-   "note": "本地对 attention.pdf（arXiv:1706.03762v7）的端到端复跑结果；v7 渲染未打印公式 (4)(5) 编号，按无编号公式记录。数字为本地复现测量，不是平台正式成绩。"
-  },
-  {
-   "target": "real_paper_gpt3",
-   "metric": "e2e_status",
-   "actual_value": "31/31 作者（487 字符）、附录章节 A–H 共 8 个、伪标题 0、22 表（Table 6.2/C.1/D.1/E.1/E.2/H.1 题注全部挂接）、97 图（15 墨迹区 + 82 caption-only，含 64 个字母编号图注）",
-   "reference_value": "31 位作者；附录 A–H 章节；6 张表题注恢复；附录文本框图不得虚构图像区域",
-   "score": 1.0,
-   "note": "本地对 gpt3.pdf（arXiv:2005.14165）的 parse-only 复跑结果；数字为本地复现测量，不是平台正式成绩。"
-  },
-  {
-   "target": "real_paper_gpt3_evidence",
-   "metric": "e2e_evidence_verified",
-   "actual_value": "195/195 verified, fail_count=0, coverage 13/14, status=ok",
-   "reference_value": "裸 pdftotext -layout 基线：14 条 Agent 证据 quote 连续命中 10/14",
-   "score": 1.0,
-   "note": "gpt3.pdf 75 页端到端复跑（答案/证据重放同一 Agent 内容）；块级逐字校验全过，见 docs/usage-gain.md。数字为本地复现测量，不是平台正式成绩。"
-  }
- ],
- "evidence_artifacts": [
-  "docs/usage-gain.md",
-  "scripts/parse_pdf.py selftest",
-  "examples/example_result.json"
- ]
+  "skill": "scientific-pdf-evidence-extractor",
+  "version": "1.10.9",
+  "purpose": "方法边界与失效模式的机器可读特征记录：覆盖范围、已验证的正例/负例、已知降级与证据工件。用于评审复核，不包含平台正式案例、答案或得分。",
+  "envelope": [
+    {
+      "axis": "pages",
+      "covered": "2 页合成双栏样张（selftest，含 --pages 解析预算正例）、真实论文 attention.pdf（arXiv:1706.03762v7，15 页单栏 + 首页旋转侧轨）、resnet.pdf（arXiv:1512.03385v1，12 页）、gpt3.pdf（arXiv:2005.14165，75 页含附录 A–H，端到端回归）、lora.pdf（arXiv:2106.09685v2，26 页双栏 + 首页通栏元数据/左宽栏正文/右浮图混合版式，端到端回归）、bert.pdf（arXiv:1810.04805，16 页双栏：居中两行标题、双栏作者-年份参考文献、脚注/FAQ 续行、A/B/C 字母附录与并排双表，端到端回归）；--pages/--max-pages 解析预算（范围外页不产出 block，source.page_scope 记录）",
+      "outside": "未验证：超长文档（>100 页）与竖排（东亚竖排）版面"
+    },
+    {
+      "axis": "layout",
+      "covered": "单栏、双栏（gutter 投影法）、跨栏标题/摘要/通栏表格、栏内表格、居中作者/日期元数据、跨栏续表（2a/2b 与 continued/续 题注分组）、arXiv 旋转元数据侧轨（side_rail 分离）、字母编号附录标题（A–H，字号抬升 + TOC 页码伴随块排除目录同名行）",
+      "outside": "三栏以上只按单一 gutter 处理；正文绕图、边注与水印未做专门过滤；复杂嵌套表头、图片型表格需渲染复核"
+    },
+    {
+      "axis": "source",
+      "covered": "带文字层的 PDF（Poppler bbox 为主后端；PyMuPDF/pdfplumber 后备）；OCR 块带 ocr:true 与原生文字分离存储（正文 dump 加 [OCR 页面] 标记），重叠重复词去重（同位置同文本 IoU≥0.8）",
+      "outside": "无文字层扫描件仅做 300 dpi OCR 兜底（需 tesseract），无 OCR 后端时如实标注 degradation；加密 PDF 检测并报告，不解密"
+    },
+    {
+      "axis": "formula",
+      "covered": "独立公式编号配对、上下标与希腊字母按 Unicode 原样保留、跨块片段保留 raw_text/components、同一视觉基线的拆散公式片段合并检出；整行正文句不再误判为公式",
+      "outside": "不做 LaTeX 重建与数学语义；bbox 后端拍平上下标定位（保留字符，不保留角标位次）；渲染中未打印编号的公式（如 v7 版位置编码公式）按无编号公式记录，不编造编号"
+    },
+    {
+      "axis": "table",
+      "covered": "最完整行模板 + 最近列心分配的网格重建（上限 24 列）：真实论文 Table 1/2/3/4（含 13 列 Model Variations 表）与合成 2 列数值表均重建为等长行列网格；宽标签单元格整格保留并标注 span；跨栏 run 混入邻栏图注/图内标签时按图注侧拆分并重建对侧网格（resnet.pdf 恢复 Table 3/7/8）；题注行与题注续行词不进入 run；同名题注去重（保留行数最多网格）；无题注表格要求真实网格（≥3 行、句末标点占比 ≤20%、非空单元格占比 ≥75%——figure 图解碎片网格去除，真实无题注网格保留）；字母编号题注（Table C.1 等）识别并就近挂接；未被认领的题注经“首单元格短行 run”救援重建网格（Table 6.2 长词表整格保留）；空单元格语义（cells 与 rows 平行：文本/\"\"=有框无文本/null=无此单元格，几何推断）",
+      "outside": "模板行本身读起来像正文时退回词心聚类；跨行/跨列合并的复杂表头需渲染复核（spans 为几何推断，confidence 相应下调）"
+    },
+    {
+      "axis": "figure",
+      "covered": "表格边框墨迹不再报成无题注图（与表格 bbox 重叠 ≥70% 的 render-ink 组件丢弃）；同一图注上方 150pt 内的多个墨迹片段共用同一题注；正文交叉引用句（\"Fig. 3). When ...\"、\"Fig. 6 (middle) shows ...\"、\"Fig. 4. First, ...\"、\"Table 2.1 shows ...\"、\"Figure 1.2 illustrates ...\"）不再判为题注；字母编号图注（Figure G.20 等）识别，无墨迹时输出 bbox=null、kind=caption-only 的题注条目，不虚构图像区域；图注上方短坐标轴/图例标签归入 figure_label 页边侧车",
+      "outside": "细线矢量图（如纯折线图）在 72dpi 渲染下可能无墨迹组件，仅保留 caption-only 记录（bbox=null）；图片型图与复杂示意图的精确边界需渲染复核"
+    },
+    {
+      "axis": "review",
+      "covered": "解析异常项（乱码页/OCR 兜底/表格几何重建与 span 推断/公式符号修复/重叠文本去重/原生库后备）列入 result.changes（status=pending_review），Agent 复审置 confirmed/corrected/dismissed，finalize C8 报告复核进度（未复核只计 warning 不计失败）",
+      "outside": "change_log 不自动修正内容，只列待复核项；corrected 的修正文本由 Agent 写入"
+    }
+  ],
+  "failure_modes": [
+    {
+      "mode": "扫描版或无文字层页面",
+      "impact": "自动 OCR（300 dpi）；无 tesseract 时该页无文本，parse.status 降级，degradations 记录，不编造正文",
+      "evidence_artifact": "scripts/parse_pdf.py::_ocr_pdf"
+    },
+    {
+      "mode": "加密或口令保护 PDF",
+      "impact": "检测 pdftotext 的 encrypt/password 报错并写入 parse.encrypted 错误，整体 status=failed，不尝试破解",
+      "evidence_artifact": "scripts/parse_pdf.py::_probe_encrypted"
+    },
+    {
+      "mode": "字体缺 ToUnicode、文字乱码",
+      "impact": "原样保留码位，不“修复”；替换/控制字符占比 >=3% 时逐页标注 parse.garbled 并要求视觉复核",
+      "evidence_artifact": "scripts/parse_pdf.py::_garbled_ratio"
+    },
+    {
+      "mode": "表格无线框或仅有题注",
+      "impact": "bbox 词坐标重建行列网格（medium/low confidence + note）；仅有题注无网格时输出 caption-only 记录",
+      "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox"
+    },
+    {
+      "mode": "跨页续表",
+      "impact": "Table 2a/2b 后缀与 continued/续 题注按基号分组（continuation_group/pages），行不合并",
+      "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox 尾部"
+    },
+    {
+      "mode": "题注与表格同页但通栏表格左对齐题注",
+      "impact": "按“对侧单元格是否为长句正文”判定是否限缩网格区域，避免通栏表被按栏切碎",
+      "evidence_artifact": "scripts/parse_pdf.py::_detect_tables_bbox（opposite-side prose 检查）"
+    },
+    {
+      "mode": "首页带 arXiv 旋转元数据侧轨",
+      "impact": "窄条状边缘块标记为 side_rail 页边内容（extracted_chrome.md），不再被投影法当成第二栏；标题/作者/摘要顺序与覆盖恢复",
+      "evidence_artifact": "scripts/parse_pdf.py::_mark_side_rails"
+    },
+    {
+      "mode": "页底章节标题 / [n] 引用续行被误判为脚注",
+      "impact": "先语义分类后标记页边：heading/ref/caption/formula 结构上排除出脚注；[n] 后接逗号/句号视为正文续行",
+      "evidence_artifact": "scripts/parse_pdf.py::mark_chrome + _is_footnote_marker_start"
+    },
+    {
+      "mode": "脚注续行、图注续行编号、列表编号被误判为章节",
+      "impact": "数字+空格开头且以句末标点结尾的长句、\"N.\"+长句且首词为行文词、\"N. Left/Right/...\" 均不判为标题；图注拼接循环吸收 heading 误判续行",
+      "evidence_artifact": "scripts/parse_pdf.py::_is_heading_text + classify_blocks 题注拼接"
+    },
+    {
+      "mode": "图表题注上下皆有时接到上方题注（两张相邻表）",
+      "impact": "距离可比（≤1.5×）时优先取下方 Table 题注，避免上层表格题注误挂下层网格",
+      "evidence_artifact": "scripts/parse_pdf.py::_attach_caption"
+    },
+    {
+      "mode": "首页右侧作者名与图内坐标轴标签混入正文",
+      "impact": "Abstract 之上的作者块归入前置顶流；图注上方短标签标记 figure_label 页边内容进侧车，正文阅读顺序不被碎片打断",
+      "evidence_artifact": "scripts/parse_pdf.py::assign_columns + _mark_figure_labels"
+    }
+  ],
+  "deviations_from_paper": [
+    {
+      "target": "reading_order",
+      "metric": "inversion_count",
+      "actual_value": 0,
+      "reference_value": 12,
+      "score": 1.0,
+      "note": "参考值是同一合成样张上无栏感知 y 顺序的倒置数（baseline），真值是样张自身标签（SINGLEn/LEFTn/RIGHTn）；数字为本地复现测量，不是平台正式成绩。"
+    },
+    {
+      "target": "character_retention",
+      "metric": "ratio",
+      "actual_value": 1.0054,
+      "reference_value": 1.0,
+      "score": 1.0,
+      "note": "skill 提取字符数与 pdftotext 原文之比；略大于 1 源于 bbox 词重组保留的排版碎片，实际不低于原始字符量。"
+    },
+    {
+      "target": "table_grids",
+      "metric": "count",
+      "actual_value": 2,
+      "reference_value": 2,
+      "score": 1.0,
+      "note": "样张内两张 2 列数值表均重建为等长行列网格。"
+    },
+    {
+      "target": "real_paper_attention_v7",
+      "metric": "e2e_status",
+      "actual_value": "status=ok, case_status=complete, coverage 14/14",
+      "reference_value": "标题/8 作者/完整摘要/23+1 章节/4 表网格（含 13 列 Table 3）/7 公式（3 条带编号，无编号的 PE 公式如实不编号）/40 参考文献",
+      "score": 1.0,
+      "note": "本地对 attention.pdf（arXiv:1706.03762v7）的端到端复跑结果；v7 渲染未打印公式 (4)(5) 编号，按无编号公式记录。数字为本地复现测量，不是平台正式成绩。"
+    },
+    {
+      "target": "real_paper_gpt3",
+      "metric": "e2e_status",
+      "actual_value": "31/31 作者（487 字符）、附录章节 A–H 共 8 个、伪标题 0、22 表（Table 6.2/C.1/D.1/E.1/E.2/H.1 题注全部挂接）、97 图（15 墨迹区 + 82 caption-only，含 64 个字母编号图注）",
+      "reference_value": "31 位作者；附录 A–H 章节；6 张表题注恢复；附录文本框图不得虚构图像区域",
+      "score": 1.0,
+      "note": "本地对 gpt3.pdf（arXiv:2005.14165）的 parse-only 复跑结果；数字为本地复现测量，不是平台正式成绩。"
+    },
+    {
+      "target": "real_paper_gpt3_evidence",
+      "metric": "e2e_evidence_verified",
+      "actual_value": "195/195 verified, fail_count=0, coverage 13/14, status=ok",
+      "reference_value": "裸 pdftotext -layout 基线：14 条 Agent 证据 quote 连续命中 10/14",
+      "score": 1.0,
+      "note": "gpt3.pdf 75 页端到端复跑（答案/证据重放同一 Agent 内容）；块级逐字校验全过，见 docs/usage-gain.md。数字为本地复现测量，不是平台正式成绩。"
+    }
+  ],
+  "evidence_artifacts": [
+    "docs/usage-gain.md",
+    "scripts/parse_pdf.py selftest",
+    "examples/example_result.json"
+  ]
 }

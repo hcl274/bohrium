@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.8）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.9）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.8"
+_VERSION = "1.3.9"
 _COMMON_VERSION = "1.2.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -439,26 +439,9 @@ def _short_table_token(w: str) -> bool:
     return len(w) == 1 and w.isalpha()
 
 
-def _is_heading(text: str) -> bool:
-    """判别一行是否为标题。四类来源（先折叠字母间隔排版再匹配）：
-
-    * markdown `#` 标题：直接信任；
-    * 编号标题（`1`/`3.2.1`）：短、不以句末标点结尾（?!: 的多词标题式问句允许）、
-      编号后首词大写或含中文；3 位以上数字 + 句点开头（如年份 "1633. He learned…"）
-      是句子而非标题；小数开头的行（"0.65 Fine-Tune 0.88"）不是标题；
-    * 关键词标题（Abstract/Results/…）：必须是「标题形态」——首字母大写或中文、
-      除短功能词外各词首字母大写（Title Case），从而把 "results to the base model."
-      这类断行残句挡在标题之外；
-    * 字母标题（"A Details of Common Crawl Filtering"）：单字母 + >=2 个真实标题词
-      （或单个已知章节词）的附录标题，由 detect_sections 标记为非核心；
-      "X X"/"U S A"/"A UB∥2" 等裸字母/符号对不算。
-    """
-    t = text.strip()
-    if not t or len(t) > 80:
-        return False
-    c = _collapse_letterspacing(t)
-    if _HEADING_MD_RE.match(c):
-        return True
+def _is_plain_heading(t: str, c: str) -> bool:
+    """编号/关键词/附录标题判据（不含 markdown `#` 前缀）。`t` 为原始行
+    （附录字母前缀按原始行判定），`c` 为字母间隔折叠后的文本。"""
     if re.match(r"^\d", c):
         # 编号标题
         if not _HEADING_NUMBER_RE.match(c):
@@ -523,6 +506,47 @@ def _is_heading(text: str) -> bool:
         rest = _collapse_letterspacing(t[m.end():].strip())
         return _appendix_rest_ok(rest)
     return False
+
+
+def _is_heading(text: str) -> bool:
+    """判别一行是否为标题。四类来源（先折叠字母间隔排版再匹配）：
+
+    * markdown `#` 标题：直接信任（转换器/WordML 的显式标题信号）；
+    * 编号标题（`1`/`3.2.1`）：短、不以句末标点结尾（?!: 的多词标题式问句允许）、
+      编号后首词大写或含中文；3 位以上数字 + 句点开头（如年份 "1633. He learned…"）
+      是句子而非标题；小数开头的行（"0.65 Fine-Tune 0.88"）不是标题；
+    * 关键词标题（Abstract/Results/…）：必须是「标题形态」——首字母大写或中文、
+      除短功能词外各词首字母大写（Title Case），从而把 "results to the base model."
+      这类断行残句挡在标题之外；
+    * 字母标题（"A Details of Common Crawl Filtering"）：单字母 + >=2 个真实标题词
+      （或单个已知章节词）的附录标题，由 detect_sections 标记为非核心；
+      "X X"/"U S A"/"A UB∥2" 等裸字母/符号对不算。
+    """
+    t = text.strip()
+    if not t or len(t) > 80:
+        return False
+    c = _collapse_letterspacing(t)
+    if _HEADING_MD_RE.match(c):
+        return True
+    return _is_plain_heading(t, c)
+
+
+def _md_heading_kind(text: str):
+    """返回 (is_markdown_heading, is_real_section_heading)。
+
+    is_real_section_heading 表示剥掉 `#` 前缀后仍满足编号/关键词/附录标题判据
+    （即真正的章节标题）；用于把转换器产物里的 `# <文件名>.pdf`、`# 论文标题`、
+    `# 作者/邮箱` 等元数据行留在 Front matter，而不是切成空章节。"""
+    t = (text or "").strip()
+    if not t:
+        return False, False
+    c = _collapse_letterspacing(t)
+    if not _HEADING_MD_RE.match(c):
+        return False, _is_plain_heading(t, c)
+    stripped = re.sub(r"^#{1,6}[ \t]+", "", c).strip()
+    if not stripped:
+        return True, False
+    return True, _is_plain_heading(stripped, stripped)
 
 
 def _heading_suspicion(text: str, prev_text: str = "", next_text: str = "") -> str:
@@ -966,11 +990,25 @@ def _sections_from_text(text: str) -> list:
     uncertain = []
     seen_uncertain = set()
     cur = None
+    seen_real_section = False
     for p in paras:
         p = p.strip()
         if not p:
             continue
+        is_md, is_real = _md_heading_kind(p)
+        if is_md and not is_real and not seen_real_section:
+            # 首个真实章节标题之前的 markdown 元数据/论文标题行（转换器常给
+            # `# <文件名>.pdf`、`# 论文标题`、`# 作者/邮箱` 也加 `#`）留在
+            # Front matter，不切成空章节（回归 1.3.9）。
+            if cur is None:
+                cur = {"id": "", "heading": "Front matter", "page": 1, "block_ids": [],
+                       "text": "", "char_count": 0, "level": 0, "is_core": False, "paras": []}
+            cur["paras"].append({"text": p, "char_start": len(cur["text"])})
+            cur["text"] += p + "\n"
+            cur["char_count"] += len(p) + 1
+            continue
         if _is_heading(p):
+            seen_real_section = True
             if cur:
                 sections.append(cur)
             head_collapsed = _collapse_heading(p)
@@ -2586,6 +2624,54 @@ def cmd_selftest() -> None:
             "real_numbered_kept": _is_heading("3.9.4 News Article Generation"),
             "real_short_numbered_kept": _is_heading("1 Introduction"),
             "lowercase_continuation_rejected": not _is_heading("5 mM NaCl at 25 C."),
+        }
+
+        # --- Markdown 元数据/标题行不得切章（回归 1.3.9，Word2Vec 无空行 MD）---
+        # 转换器给文件名/论文标题/作者/邮箱也加 `#`，v1.3.8 无条件信任 markdown
+        # 标题把这些行切成空章节；标题行 ≤80 字符时还会被切成章节、吞掉作者块，
+        # 导致 document.title 回退到 `1301.3781v3.pdf`。首个真实章节标题之前，
+        # 剥前缀后不满足编号/关键词/附录判据的 markdown 行留在 Front matter；
+        # 真实 markdown 章节仍被信任（含 3.3 这类句式编号标题，不回归 r3）。
+        results["markdown_metadata_heading"] = {
+            "filename_md_kind": _md_heading_kind("# 1301.3781v3.pdf"),
+            "paper_title_md_kind": _md_heading_kind(
+                "# Efficient Estimation of Word Representations in Vector Space"),
+            "author_md_kind": _md_heading_kind("## Sergey Ioffe Google Inc.,"),
+            "email_md_kind": _md_heading_kind("# sioffe@google.com"),
+            "abstract_md_heading": _is_heading("# Abstract"),
+            "numbered_md_heading": _is_heading("# 1 Introduction"),
+            "numbered_subsection_md_heading": _is_heading(
+                "## 3.1 Training and Inference with Batch-Normalized Networks"),
+            "sentence_style_subsection_md_heading": _is_heading(
+                "## 3.3 Batch Normalization enables higher learning rates"),
+            "references_md_heading": _is_heading("# References"),
+        }
+        md_fixture = (
+            "# 1301.3781v3.pdf\n"
+            "URL: https://arxiv.org/pdf/1301.3781\n"
+            "# Efficient Estimation of Word Representations in Vector Space \n"
+            "Tomas Mikolov \n"
+            "Google Inc., Mountain View, CA \n"
+            "tmikolov@google.com \n"
+            "# Abstract \n"
+            "We propose two novel model architectures.\n"
+            "# 1 Introduction \n"
+            "Many current NLP systems treat words as atomic units.\n"
+            "# 2 Model Architectures \n"
+            "We focus on distributed representations of words.\n"
+            "# References \n"
+            "[1] Y. Bengio. A neural probabilistic language model.\n"
+        )
+        _md_secs, _md_unc = _sections_from_text(md_fixture)
+        _md_heads = [s["heading"] for s in _md_secs]
+        results["markdown_metadata_sections"] = {
+            "headings": _md_heads,
+            "has_front_matter": _md_heads[0] == "Front matter" if _md_heads else False,
+            "filename_not_section": "1301.3781v3.pdf" not in _md_heads,
+            "title_not_section": "Efficient Estimation of Word Representations in Vector Space" not in _md_heads,
+            "core_headings": [s["heading"] for s in _md_secs if s.get("is_core")],
+            "title_recovered": _extract_title(_md_secs, {}) ==
+                "Efficient Estimation of Word Representations in Vector Space",
         }
 
         # --- 字母间隔折叠（回归 1.3.4，lora.pdf）---

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.3 — 2026-12-03
+
+- 修复（locked 术语缺失不计入 fail，VGG 真实论文文本自测发现）：`status=locked` 术语在原文出现、改文缺失时，`verify` 此前只把 `locked_term_missing` 写进 `issues`，不生成失败 check，导致 `fail_count=0`、`status` 仍可判 `ok`。现为术语失败单独生成 `glossary` check 计入 `fail_count`（`locked_term_missing` 需人工按术语表改回后重跑 verify，`repair` 不做机械回退）。
+- 修复（作者-年份引用盲点，VGG 真实论文文本自测发现）：`_CITE_AUTHYEAR_RE` 此前只覆盖 `et al.`/`and` 两种作者-年份引用；`Zeiler & Fergus, 2013`（`&`）与 `Howard, 2014`（单作者）只把年份当裸数字保护，作者名改动（如 `&`→`and`）会漏报。现新增 `&` 多作者与单作者两个分支，整体注册为 `citation` span（内部年份不再落为裸数字）。
+- selftest 扩展：检测断言 9 → 10 例（新增 `citation_ampersand_and_single_author`）；新增 1 例术语失败端到端断言（`glossary_cases`：locked 术语缺失必须 `fail_count>0`、issue 必须显式记录、repair 不得机械回退）；`all_passed=true`。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.4.3。
+
 ## 1.4.2 — 2026-12-03
 
 - 修复（乘号紧凑数字盲点，ViT 真实论文文本自测发现）：`16x16`（字母 x 两侧都是数字）此前完全不被识别为数字 span，`16x16→14x16` 这类改动 protected_changed 与 number_fabricated 双双漏报；`16×16`（× 符号）也只被拆成两个裸 `16` 碎片。现新增 `_MULTIPLY_NUM_RE`，把 `16x16/16×16/2 × 2/16x16x3` 等紧凑乘号数字整体注册为一个 `number` span（内部数字不再单独注册）；要求两侧都有数字，故 `4× upscaling`、`10,000×` 等单侧乘号仍按裸数字注册，行为不变。

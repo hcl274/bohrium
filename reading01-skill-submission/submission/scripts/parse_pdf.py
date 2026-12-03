@@ -541,7 +541,7 @@ def _words_to_blocks(page: int, words: list, gutter: float | None = None) -> lis
     blocks = []
     for key in sorted(rows):
         items = sorted(rows[key], key=lambda w: (w[0], w[1]))
-        for seg in _split_line_at_gaps(items, gap_pt=18.0, gutter=gutter,
+        for seg in _split_line_at_gaps(items, gap_pt=15.0, gutter=gutter,
                                        gutter_gap=gutter_gap):
             for sub in _split_caption_segments(seg):
                 if not sub:
@@ -1170,6 +1170,13 @@ def _collapse_appendix(text: str) -> str:
 def _is_heading_text(text: str) -> bool:
     if not _HEADING_RE.match(text):
         return False
+    # Display-equation fragments that happen to start with a number
+    # ("1 X −k log p(w |w , ..., w )") are not section headings: a math call,
+    # sub/superscript-like tokens or an ellipsis never appear in a real title.
+    if re.search(r"(?:\b(?:log|ln|exp|sin|cos|tan|sqrt|max|min|sum|prod)\s*\("
+                 r"|\.\.\.|[\u2212\u00b1\u2211\u222b]|\b[wWpP]\s*\(\s*[a-z])",
+                 text):
+        return False
     # Numeric table rows such as "1.5 0.70" are not section headings.  A real
     # numbered heading needs a Unicode letter after its numeric prefix.
     remainder = re.sub(r"^\d+(?:\.\d+)*[\.\)]?\s+", "", text, count=1)
@@ -1744,6 +1751,33 @@ def classify_blocks(blocks: list) -> list:
 # Sections / tables / figures / formulas / references aggregation
 # ---------------------------------------------------------------------------
 
+def _heading_continuation(blocks: list, heading: dict) -> str:
+    """Return a short wrapped second line of a section heading, or ''.
+
+    Only an immediately adjacent, same-column, short line without sentence
+    punctuation qualifies.  Long first-paragraph lines and reference entries
+    are rejected, so ordinary sections keep their one-line heading intact.
+    """
+    for c in blocks:
+        if c is heading or c.get("chrome"):
+            continue
+        if c.get("page") != heading.get("page") or c.get("col") != heading.get("col"):
+            continue
+        if c["y0"] < heading["y1"] - 2 or c["y0"] > heading["y1"] + 14:
+            continue
+        if c["x0"] < heading["x0"] - 4 or c["x0"] > heading["x0"] + 60:
+            continue
+        t = c["text"].strip()
+        if not t or len(t.split()) > 6:
+            continue
+        if re.search(r"[.!?。！？]\s*$", t):
+            continue
+        if not (t[0].isupper() or t[0].isdigit()):
+            continue
+        return t
+    return ""
+
+
 def _build_sections(blocks: list) -> list:
     sections = []
     for b in blocks:
@@ -1767,6 +1801,14 @@ def _build_sections(blocks: list) -> list:
                 label = _collapse_appendix(raw)
             else:
                 label = _collapse_letterspacing(raw)
+            # Two-column papers often wrap a heading onto a short, indented
+            # second line ("2.3. Paragraph Vector without word ordering:" +
+            # "Distributed bag of words").  Absorb only an immediately adjacent,
+            # short, non-sentence continuation in the same column so the first
+            # body paragraph is never mistaken for part of the heading.
+            cont = _heading_continuation(blocks, b)
+            if cont and not _is_reference_heading(raw):
+                label = (label + " " + cont).strip()
             sections.append({"heading": label,
                              "page": b["page"], "level": level,
                              "block": b["id"]})
@@ -3281,7 +3323,15 @@ def _starts_reference_entry(text: str, x0: float | None, base_x0: float | None) 
     """
     value = text.strip()
     if _REF_MARKER_RE.match(value):
-        return True
+        # Bracketed markers ("[1]", "[Bengio et al., 2006]") open an entry at
+        # any indent.  A bare "N." marker opens only at the entry's flush-left
+        # base; an indented page-number continuation ("167. ACM, 2008.") is
+        # not the start of reference number 167.
+        if value.startswith("["):
+            return True
+        if x0 is None or base_x0 is None or x0 <= base_x0 + 6:
+            return True
+        return False
     if x0 is None or base_x0 is None or x0 > base_x0 + 6:
         return False
     if not value or not value[0].isupper():
@@ -3503,8 +3553,11 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
             continue
         if not re.search(r"[A-Za-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", t):
             continue  # numeric tick labels / footnote markers are not authors
-        if re.match(r"^\(Version\s|^\(v\d", t, re.I):
-            continue  # arXiv version stamp is not an author or an affiliation
+        if re.match(r"^\(Version\s|^\(v\d|^arXiv:", t, re.I):
+            continue  # version stamp is not an author or an affiliation
+        if (len(t.split()) <= 6 and "," not in t
+                and re.search(r"@\s*[A-Za-z0-9.\-]+\s*\.\s*[A-Za-z]{2,}", t, re.I)):
+            continue  # standalone contact e-mail line: not an author, not an affiliation
         if _AFFIL_KEYWORDS.search(t) or t.startswith("{"):
             affil_lines.append(t)
             affil_blocks.append(b.get("id", ""))
@@ -3515,8 +3568,12 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
         # only a clearly name-like line (two or more initials, e.g.
         # "G. E. Hinton") counts as a further author.  This keeps the
         # abstract/body prose of papers without an "Abstract" heading out of
-        # the author list.
-        if not affil_lines or len(re.findall(r"\b[A-Z]\.", t)) >= 2:
+        # the author list.  When the metadata band is bounded by an Abstract
+        # heading, "name / e-mail" rows interleave on the page, so every
+        # remaining non-affiliation line is a further author (the band cannot
+        # reach body prose).
+        if (cut is not None or not affil_lines
+                or len(re.findall(r"\b[A-Z]\.", t)) >= 2):
             author_lines.append(t)
             author_blocks.append(b.get("id", ""))
         # Long sentence-like lines are abstract/body text, never authors.

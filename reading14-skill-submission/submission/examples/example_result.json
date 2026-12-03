@@ -19,7 +19,7 @@
       {"id": "ev-0001", "quote": "projection-profile method", "locator": {"page": 1, "paragraph": 2}, "type": "direct"}
     ],
     "provenance": {"paper": {"title": "A Demo Paper", "authors": [], "year": null, "venue": null, "doi": null, "url": null}},
-    "publication": {"id": "np-demo", "version": "1.1.7", "license": "MIT", "generated_at": "", "schema_version": "nanopub/v1"},
+    "publication": {"id": "np-demo", "version": "1.1.8", "license": "MIT", "generated_at": "", "schema_version": "nanopub/v1"},
     "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "2 断言 / 2 证据；结构校验 fail 0。"}
   },
   "evidence": [
@@ -39,7 +39,7 @@
   "errors": [],
   "degradations": [],
   "changes": [],
-  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {"nanopub.py": "1.1.7"}},
+  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {"nanopub.py": "1.1.8"}},
   "output_contract": {},
   "missing_information": []
 }

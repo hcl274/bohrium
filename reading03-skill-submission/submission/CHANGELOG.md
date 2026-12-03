@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 1.3.9
+
+- S4 数字核验改为**多重集**守恒（_common.py，`missing_number_tokens`）：此前用 `set` 成员判断，原文同一数字出现两次（如 ELMo 引言 "Peters et al., 2017; McCann et al., 2017" 的两个 2017）而译文只保留一次时不会判缺失；现在精确匹配与量级缩放匹配都会把命中的译文候选标记为已消费，重复数字必须逐一找到未消费的候选，否则计 `numbers_missing`。新增 selftest 夹具 `numbers_multiset_duplicate`（重复数字丢失必须捕获、两个都在不误报、10,000↔10000 写法差异不误报）；原全部 selftest 保持通过。
+- 标题检测支持 sentence-case 标题（finalize.py）：ELMo 标题 "Deep contextualized word representations" 只有首词大写，`_title_run_span` 只取到 "Deep" 一个词而被漏掉，随后把 Title-Case 机构行 "Allen Institute for Artificial Intelligence" 误当标题。现在若首个非样板候选是「首词大写 + 其余全小写词」的 sentence-case 标题，优先取它，不再被后文机构行顶掉（`_sentence_case_title_ok` + `_title_meta` 首候选优先）。新增 selftest 夹具 `title_sentence_case`；attention/LoRA/BERT/ViT 等 Title-Case 标题行为不变。
+- 版本 1.3.8 → 1.3.9（frontmatter 与 `runtime.script_versions` 同步）。
+
 ## 1.3.8
 
 - 纯文本/HTML 材料发现跳过 task.md（prepare.py）：`find_material` 按字母序扫描目录时，`task.md`（任务说明）会抢在真实材料（`vit.md` 等）之前被当作正文。现在 `discover_inputs` 归类的 `task_md` 一律排除，材料发现只取科研材料文件（ViT 全文首测复现：准备阶段曾把 task.md 切成 3 段、方向误判 zh2en）。

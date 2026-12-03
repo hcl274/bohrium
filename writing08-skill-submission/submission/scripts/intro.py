@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.4.2"
+__version__ = "1.4.3"
 
 import _common as C
 from citation_style import resolve_author_year
@@ -1867,6 +1867,16 @@ def _apply_renumber(wk_dir: Path, drop: int) -> dict:
     gap_map = C.read_json(wk_dir / "gap_response_map.json", {})
     if isinstance(gap_map, dict) and gap_map:
         _renumber_source_refs(gap_map, drop)
+        # 逐字摘录的 gap/contribution 字段也可能内嵌 [N] 引用；正文重编号（含
+        # [1,2] → [1-2] 压缩）后必须同步改写，否则 gap_response_alignment 的
+        # located 核对会对不上被重编号的正文。
+        for link in (gap_map.get("links") or []):
+            if not isinstance(link, dict):
+                continue
+            for field in ("gap", "contribution"):
+                value = link.get(field)
+                if isinstance(value, str) and value:
+                    link[field], _ = _renumber_text(value, drop)
         if C.write_json(wk_dir / "gap_response_map.json", gap_map):
             rewritten.append("gap_response_map.json")
 

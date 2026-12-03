@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.6.2)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.6.3)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
 自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
@@ -690,7 +690,7 @@ _SIZE_COUNT_RE = re.compile(
 # 数字 + 单位/计数量词：数字用 NUM_RE 千分位解析，可选 k/K/M 后缀（100K 步 → 100000）。
 _UNIT_COUNT_RE = re.compile(
     r"(?<![A-Za-z0-9_])(" + NUM_RE.pattern + r"[kKmM]?)"
-    r"[ \t]*(ps|ns|fs|ms|µ?s|us|s|min|h|steps?|步|个|分子|原子|样本|条|次|轮)\b",
+    r"[ \t]*(ps|ns|fs|µ?s|us|s|min|h|steps?|步|个|分子|原子|样本|条|次|轮)\b",
     re.I)
 
 
@@ -1031,8 +1031,10 @@ def extract_doc(rel, text, F, is_pdf=False):
                 continue
             val = int(pv[0]) if float(pv[0]).is_integer() and abs(pv[0]) < 1e15 else pv[0]
             F.add(rel, ln, "data", str(kw).lower(), val, quote=raw)
-        # 划分比例（8:2 / 8:1:1 / 70:15:15），句子必须提及划分/比例语境
-        if re.search(r"划分|比例|split|ratio|train|test|val", raw, re.I):
+        # 划分比例（8:2 / 8:1:1 / 70:15:15），句子必须提及数据划分语境。
+        # 触发词不含 bare "ratio"：「aspect ratio {1:2, 1:1, 2:1}」与
+        # 「positive-to-negative ratio 1:3」不是数据划分，不抽取为 split_ratio。
+        if re.search(r"划分|比例|split|train|test|val", raw, re.I):
             for mm in _RATIO_RE.finditer(raw):
                 ratio = ":".join(g for g in mm.groups() if g)
                 F.add(rel, ln, "split", "split_ratio", ratio, quote=raw)
@@ -1276,6 +1278,12 @@ _PROSE_PARAM_NAMES = {
     "lora rank": "r", "rank r": "r", "秩 r": "r", "秩": "r", "rank": "r",
     "lora alpha": "alpha", "lora_alpha": "alpha", "缩放因子": "alpha",
     "alpha": "alpha", "α": "alpha",
+    # Focal Loss / RetinaNet 希腊字母超参：与 α 同级，避免「γ = 2」无法从笔记
+    # 散文精确溯源（此前只靠 config 兜底，正文 γ=2 会与同值 images_per_gpu=2
+    # 混映射）。
+    "gamma": "gamma", "γ": "gamma",
+    "prior": "prior", "π": "prior",
+    "sigma": "sigma", "σ": "sigma",
 }
 
 # 只允许「数值在前、名称在后」的计数型写法（如「训练 5 个 epoch」「5 epochs」）。
@@ -1480,8 +1488,7 @@ def find_conflicts(facts):
             continue
         sigs = set()
         for f in fs:
-            nums = fact_numbers(f)
-            sigs.add(tuple(nums) if nums else str(f["value"]))
+            sigs.add(_value_sig(f))
         if len(sigs) >= 2:
             n += 1
             preferred = _prefer(fs)
@@ -1494,6 +1501,22 @@ def find_conflicts(facts):
                 "reason": "同一类别、键、兼容作用域下出现多个不同取值，需作者确认实际运行值。",
             })
     return conflicts
+
+
+def _value_sig(fact):
+    """冲突检测用的取值签名：数值/数值串按数值精确比较（含 %、k/M 后缀），
+    非数值标识符归一化大小写与连字符/下划线分隔，避免 ResNet-50-FPN vs
+    resnet50_fpn、COCO vs coco 这类同一标识符的不同拼写被误报为冲突。"""
+    raw = fact.get("value")
+    if isinstance(raw, bool):
+        return ("num", (1.0 if raw else 0.0,))
+    if isinstance(raw, (int, float)):
+        return ("num", (float(raw),))
+    s = str(raw or "").strip()
+    pv = parse_num_full(s)
+    if pv is not None:
+        return ("num", (pv[0] / 100.0 if pv[1] else pv[0],))
+    return ("str", re.sub(r"[^a-z0-9]+", "", s.lower()))
 
 
 def _prefer(facts):
@@ -2419,7 +2442,9 @@ def _extract_prose_ratios(draft):
         # > 引文行是材料原文，不参与比例溯源（与数值/版本扫描一致）。
         if in_code or s.startswith(">"):
             continue
-        if not re.search(r"划分|比例|split|ratio|train|test|val", line, re.I):
+        # 只有数据划分语境的 N:N 才算划分比例；bare "ratio" 会把
+        # aspect ratio {1:2, 1:1, 2:1} 与正负样本比例误报为无来源划分比例。
+        if not re.search(r"划分|比例|split|train|test|val", line, re.I):
             continue
         for m in _RATIO_RE.finditer(line):
             parts = [g for g in m.groups() if g]
@@ -3337,7 +3362,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.6.2"},
+        "script_versions": {"methods.py": "2.6.3"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -3634,6 +3659,33 @@ def cmd_selftest(wk_dir, result):
     F15 = Facts()
     extract_doc("notes.md", "模型规模：base 65M 参数，big 213M 参数。\n", F15)
     tp_facts = [f for f in F15.to_dict() if f["key"] == "trainable_params"]
+    # v2.6.3 回归：Focal Loss 材料暴露的「aspect ratio → split_ratio 噪声」、
+    # 「ms 运行时间假冲突」、「γ/π/σ 希腊字母散文参数」与「标识符拼写冲突」。
+    F16 = Facts()
+    extract_doc("notes.md", (
+        "At each pyramid level we use anchors at three aspect ratios {1:2, 1:1, 2:1}.\n"
+        "The positive-to-negative sampling ratio is 1:3.\n"), F16)
+    fd16 = {f["key"]: f for f in F16.to_dict()}
+    F17 = Facts()
+    extract_doc("notes.md", "RetinaNet runs in 122 ms per image compared to 172 ms.\n", F17)
+    fd17 = {f["key"]: f for f in F17.to_dict()}
+    F18 = Facts()
+    extract_doc("notes.md", "The focal loss used γ = 2 and α = 0.25, with prior π = .01.\n", F18)
+    fd18 = {f["key"]: f for f in F18.to_dict()}
+    F19 = Facts()
+    F19.add("config.yaml", 1, "config", "backbone", "ResNet-50-FPN",
+            quote="backbone: ResNet-50-FPN", path="model.backbone")
+    F19.add("train.log", 1, "cli", "backbone", "resnet50_fpn",
+            quote="--backbone resnet50_fpn", path="backbone")
+    F19.add("config.yaml", 2, "config", "dataset", "COCO",
+            quote="dataset: COCO", path="data.dataset")
+    F19.add("train.log", 2, "cli", "dataset", "coco",
+            quote="--dataset coco", path="dataset")
+    F20 = Facts()
+    F20.add("config.yaml", 1, "config", "optimizer", "SGD",
+            quote="optimizer: SGD", path="optimization.optimizer")
+    F20.add("notes.md", 1, "parameter", "optimizer", "Adam",
+            quote="optimizer: Adam", path="optimizer")
     new_checks = [
         ("unit_storage_gb_mb", fd9.get("storage", {}).get("value") == "350GB→35MB"),
         ("unit_gpu_memory_tb_gb", fd9.get("gpu_memory", {}).get("value") == "1.2TB→350GB"),
@@ -3653,6 +3705,13 @@ def cmd_selftest(wk_dir, result):
         ("trainable_params_variant_scope", len(tp_facts) == 2
          and sorted({f["scope"] for f in tp_facts}) == ["base", "big"]
          and not find_conflicts(F15.to_dict())),
+        ("aspect_ratio_not_split", "split_ratio" not in fd16),
+        ("unit_ms_not_extracted", "ms" not in fd17),
+        ("prose_gamma_alpha_prior", fd18.get("gamma", {}).get("value") == "2"
+         and fd18.get("alpha", {}).get("value") == "0.25"
+         and fd18.get("prior", {}).get("value") == ".01"),
+        ("identifier_spelling_not_conflict", not find_conflicts(F19.to_dict())),
+        ("distinct_optimizer_conflict_kept", len(find_conflicts(F20.to_dict())) == 1),
     ]
     new_caught = [n for n, ok in new_checks if ok]
     new_missed = [n for n, ok in new_checks if not ok]

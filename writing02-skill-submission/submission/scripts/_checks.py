@@ -19,7 +19,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 
 # 相似度阈值（difflib.SequenceMatcher.ratio，0–1）：
 # 整句相似度 <0.30 → 该条修改是整句重写冒充最小编辑（rewrite_not_edit，fail）；
@@ -44,13 +44,15 @@ _NUMBER_RE = re.compile(
     r"(?<![A-Za-z\d])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z\d])"
 )
 _CITE_BRACKET_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
-# 作者-年份引用两种写法：(Devlin et al., 2019)（年份带括号）与
-# "(Peters et al., 2018a)" / "Radford et al., 2018)"（整个引用被括号包住，
-# 年份不带括号，允许 "et al.," 后的逗号），把年份+字母后缀整体覆盖进引用 span；
-# 不带括号且无 et al./and 的裸年份（如 "In 2018,"）不算引用，避免误保护
+# 作者-年份引用：覆盖括号年（Devlin et al., 2019 / Peters et al., 2018a）、
+# et al./and 无括号年、& 多作者（Zeiler & Fergus, 2013）与单作者（Howard, 2014），
+# 把作者+年份整体覆盖进 citation span（内部年份不再落为裸数字）；
+# 不带作者名的裸年份（如 "In 2018,"）不算引用，避免误保护
 _CITE_AUTHYEAR_RE = re.compile(
     r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)?\s*,?\s*\(\s*\d{4}[a-z]?\s*\)"
+    r"|\b[A-Z][A-Za-z-]+(?:\s*&\s*[A-Z][A-Za-z-]+)+\s*,\s*\d{4}[a-z]?"
     r"|\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)\s*,\s*\d{4}[a-z]?"
+    r"|\b[A-Z][A-Za-z-]+\s*,\s*\d{4}[a-z]?"
 )
 _FORMULA_RE = re.compile(r"\$[^$]+\$|\\\([^)]*\\\)|\\\[[^\]]*\\\]")
 _FIGREF_RE = re.compile(r"\b(?:Figure|Fig\.?|Table|Equation|Eq\.?|Section|Algorithm|Scheme)\s+\d+[a-z]?(?:\s*[-–,]\s*\d+[a-z]?)*", re.IGNORECASE)
@@ -828,6 +830,11 @@ def cmd_verify(wk_dir: Path, skill_root: Path, result: dict) -> dict:
     # glossary/terminology
     g_issues, g_warnings, term_table = _glossary_checks(segments, pol_map, glossary)
     issues.extend(g_issues)
+    if g_issues:
+        # locked_term_missing 等术语失败必须计入 fail_count（此前只进 issues，
+        # 不生成失败 check，导致 status=locked 术语缺失时 status 仍可能判 ok）。
+        # 单独一条 check 只用于失败计数；术语修复需人工按术语表改回，repair 不做机械回退。
+        checks.append({"id": "glossary", "pass": False, "problems": g_issues})
 
     # change records
     c_checks, c_issues, c_warnings = _check_changes(changes, edit_types, segments, pol_map)
@@ -1213,6 +1220,13 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
          "Patch size is 16x16 and 2×2 and 3 × 3.",
          {"have": [("16x16", "number"), ("2×2", "number"), ("3 × 3", "number")],
           "forbid": [("16", "number"), ("2", "number"), ("3", "number")]}),
+        # v1.4.3 断言：& 与单作者年份引用整体注册为 citation，年份不再落为裸数字
+        ("citation_ampersand_and_single_author",
+         "Zeiler & Fergus, 2013; Howard, 2014; Krizhevsky et al., 2012.",
+         {"have": [("Zeiler & Fergus, 2013", "citation"),
+                   ("Howard, 2014", "citation"),
+                   ("Krizhevsky et al., 2012", "citation")],
+          "forbid": [("2013", "number"), ("2014", "number"), ("2012", "number")]}),
     ]
     det_ok, det_failed = [], []
     for name, text, spec in detection_cases:
@@ -1374,6 +1388,45 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
         (nochange_failed if nochange_failed else nochange_ok).append("no_change_rows")
     except Exception as exc:  # noqa: BLE001
         nochange_failed.append(f"no_change_rows:{type(exc).__name__}:{exc}")
+    # v1.4.3 新增断言：status=locked 术语在改文中缺失必须计入 fail_count（不得只进 issues），
+    # 且 repair 不得机械回退术语失败（需人工按术语表改回后重跑 verify）。
+    gloss_ok, gloss_failed = [], []
+    try:
+        d = wk_dir / "selftest_glossary" / "locked_missing"
+        d.mkdir(parents=True, exist_ok=True)
+        C.write_json(d / "case.json", {
+            "case_id": "gloss-selftest",
+            "glossary": [{"source": "Transformer", "target": "Transformer", "status": "locked"}],
+        })
+        segs = _split_segments("The Transformer architecture is widely used.")
+        C.write_json(d / "segments.json", {"source": "selftest fixture", "segments": segs})
+        C.write_json(d / "polished.json", {"segments": [
+            {"id": segs[0]["id"], "polished": "The self-attention architecture is widely used."}]})
+        C.write_json(d / "changes.json", {"changes": [{
+            "position": f"{segs[0]['id']}-s01",
+            "original": "The Transformer architecture is widely used.",
+            "revised": "The self-attention architecture is widely used.",
+            "type": "word_choice", "reason": "replace locked term"}]})
+        _orig_input = C.input_dir
+        C.input_dir = lambda: d
+        try:
+            with _ctx.redirect_stdout(_io.StringIO()):
+                ver = cmd_verify(d, skill_root, result)
+                rep = cmd_repair(d, skill_root, result)
+        finally:
+            C.input_dir = _orig_input
+        if ver.get("fail_count", 0) < 1:
+            gloss_failed.append("locked_term_missing_not_failed")
+        if not any("locked_term_missing" in str(it) for it in ver.get("issues", [])):
+            gloss_failed.append("locked_term_missing_not_reported")
+        if rep.get("reverted_sentences") or rep.get("reverted_segments"):
+            gloss_failed.append("locked_term_mechanically_reverted")
+        (gloss_failed if gloss_failed else gloss_ok).append("locked_term_missing_counted")
+    except Exception as exc:  # noqa: BLE001
+        gloss_failed.append(f"locked_term_missing:{type(exc).__name__}:{exc}")
+    finally:
+        for k, v in saved.items():
+            result[k] = v
     out = {
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "control_cases": len(control_cases), "control_ok": control_ok, "control_failed": control_failed,
@@ -1382,8 +1435,10 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
         "repair_cases": 1, "repair_ok": repair_ok, "repair_failed": repair_failed,
         "change_cases": 2, "change_ok": change_ok, "change_failed": change_failed,
         "nochange_cases": 1, "nochange_ok": nochange_ok, "nochange_failed": nochange_failed,
+        "glossary_cases": 1, "glossary_ok": gloss_ok, "glossary_failed": gloss_failed,
         "all_passed": bool(not missed and not control_failed and not det_failed and not genre_failed
-                           and not repair_failed and not change_failed and not nochange_failed),
+                           and not repair_failed and not change_failed and not nochange_failed
+                           and not gloss_failed),
     }
     # 自检结果落盘 result.json（merge 进 verification，不覆盖其余字段），
     # 同时写进 work/verification.json，使后续 verify/repair/finalize 都能保留。

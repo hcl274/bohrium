@@ -1692,6 +1692,36 @@ def cmd_selftest() -> dict:
             "ok": (gloss_r.get("ratio") == 1.0
                    and gloss_r.get("checked_terms", [{}])[0].get("src_hits") == 1),
         }
+
+        # --- v1.3.9 回归：S4 数字按多重集守恒（重复数字丢失不得因 set 成员判断漏报） ---
+        dup_missing = C.missing_number_tokens(
+            "Peters et al., 2017 and McCann et al., 2017",
+            "Peters 等, 2017 与 McCann 等")
+        dup_kept = C.missing_number_tokens(
+            "Peters et al., 2017 and McCann et al., 2017",
+            "Peters 等, 2017 与 McCann 等, 2017")
+        comma_kept = C.missing_number_tokens("10,000 parameters", "10000 parameters")
+        results["numbers_multiset_duplicate"] = {
+            "caught_duplicate_drop": dup_missing,
+            "kept_when_both_present": dup_kept,
+            "comma_10000_kept": comma_kept,
+            "ok": (dup_missing == ["2017"] and dup_kept == [] and comma_kept == []),
+        }
+
+        # --- v1.3.9 回归：sentence-case 标题（仅首词大写）不被后文 Title-Case 机构行顶掉 ---
+        elmo_segs = [
+            {"id": "S0001-001", "page": 1, "col": 0, "type": "text",
+             "text": "Deep contextualized word representations"},
+            {"id": "S0001-002", "page": 1, "col": 0, "type": "text",
+             "text": "Matthew E. Peters †, Mark Neumann †"},
+            {"id": "S0001-007", "page": 1, "col": 0, "type": "text",
+             "text": "Allen Institute for Artificial Intelligence"},
+        ]
+        elmo_meta = F._title_meta(elmo_segs)
+        results["title_sentence_case"] = {
+            "title": elmo_meta["title"],
+            "ok": elmo_meta["title"] == "Deep contextualized word representations",
+        }
     finally:
         for k, v in env_backup.items():
             if v is None:

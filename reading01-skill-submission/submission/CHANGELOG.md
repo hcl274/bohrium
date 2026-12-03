@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.9 (2026-12-03)
+
+新论文自测修复（glove.pdf，Paragraph Vector，arXiv:1405.4053v2，9 页双栏 ICML 版式）：
+
+- **第二作者丢失**：`_extract_title_meta` 的“首个 affiliation 带之后只接受 ≥2 姓名缩写行”规则，在 “姓名/邮箱” 逐行交错版式下把 Tomas Mikolov 误丢（authors 只剩 Quoc Le）。现当元数据区被 Abstract 标题围合时，该区内所有非 affiliation/非邮箱行都计为作者；单独邮箱行（含 `@`、≤6 词、无逗号）不再进入 affiliations。authors=2、affiliations=Google Inc 单条。
+- **双栏同基线融合**：`_words_to_blocks` 的列间切分 gap_pt 18→15，使约 17.5–18pt 的栏沟（左栏右缘≈289、右栏左缘≈307）不再粘成整行跨栏块；第 2–9 页跨栏块清零，右栏正文/标题（如 “3. Experiments”）不再混入左栏，双栏阅读顺序恢复。
+- **参考文献计数与条目**：`_starts_reference_entry` 的裸 `N. ` 编号标记改只在条目 flush-left 基线处开新条；缩进的页码续行 “167. ACM, 2008.” 不再被当成第 167 号参考文献。配合栏融合修复，references 31→38（全部条目，不再出现 Morin+Turian、Socher2011b+Zou 粘连）。
+- **公式碎片不再成伪标题**：`_is_heading_text` 拒绝以数字开头的数学碎片（含 `log(` 等数学调用、省略号或 −/±/∑/∫ 符号）；“1 X −k log p(w |w , …, w )” 不再生成伪章节。
+- **多行章节标题续接**：`_build_sections` 吸收标题正下方同栏、缩进、短且非句尾的续行；“2.3 … word ordering:” + “Distributed bag of words”、“3.1 … Stanford Sentiment” + “Treebank Dataset”、“3.2 … with” + “IMDB dataset” 均补全；References 标题不参与续接。
+
+验证：glove.pdf 全量重跑 title/2 作者/摘要/13 章节（含续接）/式(1)/38 参考文献/页眉/双栏阅读顺序逐项对照 glove.txt；`--pages 1-3` 冒烟通过（page_scope=[1,2,3]、total_pages=9）。表格 3 张识别出 Table 1/Table 3（数值逐项一致），Table 2 因左栏散文与右栏表行同基线融合仍漏检（遗留）；未编号展示式（目标函数、softmax）仍不提取为 formula（遗留，但不再误判为标题）。selftest 合成 PDF `two_column_reading_order` 仍为 false（既有限制，见 1.10.7），其余检查无回归。
+
 ## 1.10.8 (2026-12-03)
 
 新论文自测修复（dropout.pdf，arXiv:1207.0580v1，18 页单栏 Science 版式）：

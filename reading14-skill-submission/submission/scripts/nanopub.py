@@ -19,7 +19,7 @@
 
 用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
 
-版本：1.1.7
+版本：1.1.8
 """
 
 from __future__ import annotations
@@ -919,6 +919,7 @@ def _segments_from_text(text: str) -> list:
     segments = []
     cur_section = "Front matter"
     para_counter = 1
+    seg_counter = 1  # unique per emitted segment (a paragraph may split into multiple chunks)
     first = True
     for p in paras:
         p = p.strip()
@@ -940,8 +941,13 @@ def _segments_from_text(text: str) -> list:
             cur_section = title
             continue
         for chunk in _chunk_para(p):
-            segments.append({"id": f"seg-{para_counter:04d}", "page": 1, "para": para_counter,
+            # v1.1.8: id is a per-segment counter, NOT para_counter, so an
+            # over-long paragraph that is chunked into several segments no longer
+            # reuses the same "seg-NNNN" id. The locator stays the paragraph
+            # number (stable), while the segment id stays unique.
+            segments.append({"id": f"seg-{seg_counter:04d}", "page": 1, "para": para_counter,
                              "section": cur_section, "text": chunk})
+            seg_counter += 1
         para_counter += 1
     return segments
 
@@ -996,10 +1002,10 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.7",
+                                                "version": "1.1.8",
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.7",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.8",
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -1584,6 +1590,18 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
          ]},
         {"y": 130.8, "h": 11.96, "text": "Jacob Devlin Ming-Wei Chang Kenton Lee Kristina Toutanova"},
     ], 841.89) == "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"
+    # 1.1.8 regression: a text paragraph longer than the chunk cap is emitted as
+    # several segments; every segment id must stay unique (paragraph locators stay
+    # stable so evidence still points at the right paragraph).
+    long_text = "## Methods\n\n" + ("The quick brown fox jumps over the lazy dog. " * 200) + "\n\n"
+    chunk_segs = _segments_from_text(long_text)
+    chunk_ids = [s["id"] for s in chunk_segs]
+    chunk_seg_ok = (
+        len(chunk_segs) >= 2
+        and len(chunk_ids) == len(set(chunk_ids))
+        and sorted({s["para"] for s in chunk_segs}) == [1]
+        and all(s["section"] == "Methods" for s in chunk_segs)
+    )
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "demo_20_assertions": {"ok": demo_ok, **demo_detail},
@@ -1599,6 +1617,8 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         "letter_spaced_title": {"ok": lora_fitz_ok and lora_bbox_ok and plain_two_line_ok,
                                  "lora_fitz_path": lora_fitz_ok, "lora_bbox_path": lora_bbox_ok,
                                  "plain_two_line_guard": plain_two_line_ok},
+        "text_chunk_segment_ids": {"ok": chunk_seg_ok, "segments": len(chunk_segs),
+                                    "unique_ids": len(set(chunk_ids))},
     }, ensure_ascii=False))
 
 
@@ -1687,12 +1707,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.7", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.8", "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.7",
+                                               "extraction": {"tool": "nanopub.py", "version": "1.1.8",
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1852,7 +1872,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.7"}
+    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.8"}
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):

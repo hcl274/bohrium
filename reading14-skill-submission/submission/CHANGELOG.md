@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.8（2026-12-03）
+
+修复（Seq2Seq arXiv:1409.3215 全文 md 新论文第 4 轮自测发现）：
+
+- **文本切段不再复用 segment id**：`_segments_from_text` 对超过 1600 字符的长段落会切成多段，此前每段都用 `para_counter` 生成 `seg-NNNN`，同一段落的所有分块共享同一个 id（Seq2Seq 摘要段出现 `seg-0013`×2 等 7 组重复 id），违反「id 唯一」硬约束。现在新增独立的 `seg_counter`，每发出一个段就递增，段落号 `para` 保持不变（locator 稳定），segment id 恢复唯一。
+- selftest 新增回归组 `text_chunk_segment_ids`：超长段落切段后断言 id 全唯一、`para` 稳定、section 跟踪不丢。
+- 版本 1.1.7 → 1.1.8（SKILL.md frontmatter、脚本 docstring/工具版本、README、example_result.json）。
+
+验证：Seq2Seq 全文 md 端到端（extract 98 段 → 8 断言/8 证据 → check fail 0 → finalize status=ok、覆盖率 6/6）；断言四态实测（pass / fail=bad_quote+wrong_page+unmapped_predicate / dedup 分组 / quote_too_long 警告）均按预期上报；selftest 7/7 + 20 条样例回归 + v1.1.3/1.1.4/1.1.5/1.1.6/1.1.7 回归组 + 新增 1.1.8 组全部通过；demo 合成/真实 PDF 两路径 exit 0。
+
 ## 1.1.7（2026-12-03）
 
 修复（U-Net 全文 md 新论文首测发现，本轮首测）：

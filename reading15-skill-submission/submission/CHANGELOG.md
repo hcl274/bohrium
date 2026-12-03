@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.4 — 2026-12-03
+
+- 第 4 轮新论文自测（MobileNets × EfficientNet，两篇预抽取 TXT 经 `corpus` 子命令建语料：57+67 段、13+15 表段）。无 LLM part_*.json，`finalize` 走确定性 AUTO_EXTRACT 兜底：44 节点 / 1 边 / 1 对齐 / 3 查询，结构校验 fail 0、覆盖率 6/6、status=partial（AUTO 封顶）。selftest 17/17 负例 + 正例全通过，demo 通过。
+- 复测确认 v1.2.3 数值正则修复在 MobileNet/EfficientNet 上生效：百分比数值（94.86%/74.59%/71.7%/84.3%/91.7%/98.8% 等）均被正确抽取为 `value` 节点，`values_by_paper` 自动查询不再空转。
+- **已知基线限制（不判 bug，AUTO_EXTRACT 为规则兜底）**：数值密集的 CNN 论文中 `value`/`researcher` 节点先占满每篇 22 个节点预算，且 `reports_value` 需「同段 method 出现在 value 之前 + 报告 cue」才建边，导致 AUTO 基线仅 1 条边；模型路径不受影响。status 已诚实封顶 partial，不虚报。
+- 版本 1.2.3 → 1.2.4（graph.py / build_corpus.py / SKILL.md frontmatter）。
+
 ## v1.2.3 — 2026-12-03
 
 - **修复 AUTO_EXTRACT 数值实体（value）正则对百分比的漏报**：`_AUTO_VALUE_RE` 尾部用 `\b` 收口，而 `%` 是非单词字符，`\b` 在 `%` 之后永远无边界，导致 ML 论文中最常见的数值结果（如 "2.86%"/"4.9%"/"15%"/"80.5%"）全部无法命中，`value` 节点、`reports_value` 边与 `values_by_paper` 自动查询随之空转。现改为 `(?![A-Za-z0-9])` 收口（对 F1/BLEU/EM/ppl/points 等单词单位行为不变），百分比数值可正常抽取。AdamW×BatchNorm 第三轮自测 AUTO_EXTRACT 兜底路径复测通过（fail 0，status=partial 按设计封顶）。

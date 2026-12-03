@@ -1,6 +1,17 @@
 # CHANGELOG
 
-## 2.6.2（当前）
+## 2.6.3（当前）
+
+针对 Focal Loss / RetinaNet 论文（Lin et al., ICCV 2017, arXiv:1708.02002）全新自测（skill-tests3/writing09/input-r4：config.yaml〔α=0.25/γ=2/lr=0.01/90k 迭代/COCO 等〕+ notes.md〔第 4/5 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build 两轮→finalize）发现并保守修复：
+
+- **aspect ratio 被误抽为 split_ratio**：划分比例触发词含 bare `ratio`，锚点「aspect ratios {1:2, 1:1, 2:1}」与「positive-to-negative ratio 1:3」被当成 train/val/test 划分，制造 split_ratio 噪声与 C3 冲突。extract 与 R01 两侧触发词去掉 bare `ratio`（保留 划分/比例/split/train/test/val），数据划分语境照常识别。
+- **同一标识符大小写/分隔符误报冲突**：config `ResNet-50-FPN`/`COCO` 与日志 CLI `resnet50_fpn`/`coco` 被 C1/C2 误报为冲突。`find_conflicts` 新增 `_value_sig`：数值/数值串按数值精确比较，非数值标识符归一化（小写、去连字符/下划线）后再比较，SGD vs Adam 仍照常冲突。
+- **运行时间 ms 假冲突**：`122 ms per image compared to 172 ms` 两个不同对象时延被 `_UNIT_COUNT_RE` 抽成同键 `ms` 事实并报 C4。`_UNIT_COUNT_RE` 去掉 `ms`（运行时延是结果而非方法参数，ps/ns/fs 等仿真时间步保留）。
+- **γ/π/σ 希腊字母散文参数**：`_PROSE_PARAM_NAMES` 只认 α 不认 γ/π/σ，Focal Loss 的 `γ = 2`、`π = .01`、`σ = 0.01` 无法从笔记精确溯源。补 `gamma/γ`、`prior/π`、`sigma/σ` 规范键。
+
+验证（focal-loss-methods-r4-001）：59 事实/0 冲突/0 缺口；W01/humanize 引文行豁免、N01 标识符豁免（RetinaNet/ResNet-50-FPN/trainval35k/COCO/γ/α/arXiv:1708.02002v2/DOI 10.48550/arXiv.1708.02002/2018-02-07）均通过；quote 逐字全部命中；coverage.files_read=config.yaml/notes.md/train.log；selftest 全过（新增 aspect_ratio_not_split/unit_ms_not_extracted/prose_gamma_alpha_prior/identifier_spelling_not_conflict/distinct_optimizer_conflict_kept 5 例）。
+
+## 2.6.2
 
 针对 AdamW 论文（Loshchilov & Hutter, ICLR 2019, arXiv:1711.05101）全新自测（skill-tests3/writing09/input-r3：config.yaml + notes.md〔第 4/5 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build 两轮→finalize）发现并保守修复：
 

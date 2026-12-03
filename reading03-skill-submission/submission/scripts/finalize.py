@@ -35,10 +35,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.8",
-    "prepare": "1.3.8",
-    "verify": "1.3.8",
-    "finalize": "1.3.8",
+    "_common": "1.3.9",
+    "prepare": "1.3.9",
+    "verify": "1.3.9",
+    "finalize": "1.3.9",
 }
 
 
@@ -393,6 +393,27 @@ def _extract_authors_from_tail(tail_tokens: list) -> str:
     return ", ".join(authors)
 
 
+def _sentence_case_title_ok(text: str) -> bool:
+    """句首大写（sentence case）标题的保守识别：首词大写、其余词全小写。
+
+    ELMo 标题 "Deep contextualized word representations" 只有首词大写，不是
+    Title-Case 词串，会被 `_title_run_span` 漏掉（run 只有 "Deep" 一个词），
+    随后把 Title-Case 的机构行 "Allen Institute for Artificial Intelligence"
+    误当标题。此函数只识别「首词大写 + 其余全是小写词（允许连字符/撇号，
+    不含数字、大写字母、作者标记）」的候选行，作为 sentence-case 标题。
+    """
+    t = (text or "").strip()
+    words = t.split()
+    if len(words) < 4:
+        return False
+    if not re.match(r"^[A-Z][a-z]+$", words[0]):
+        return False
+    for w in words[1:]:
+        if not re.match(r"^[a-z][a-z'’\-]*$", w):
+            return False
+    return True
+
+
 def _title_meta(segments: list) -> dict:
     """Extract title/authors metadata from the leading segments.
 
@@ -408,11 +429,27 @@ def _title_meta(segments: list) -> dict:
     def _looks_like_boilerplate_or_section(t: str) -> bool:
         return bool(_BOILERPLATE_RE.match(t) or _SECTION_NUM_RE.match(t) or _SECTION_WORD_RE.match(t))
 
+    # v1.3.9：句首大写的 sentence-case 标题（ELMo）优先于后文 Title-Case 行
+    # （机构名等）。先取首个非样板候选行，判定其是否为 sentence-case 标题；
+    # 若是，且后续循环在某个后文候选上找到 Title-Case run，就改取首个候选。
+    first_eligible = None
+    for s in candidates:
+        collapsed = C.collapse_letterspacing(s["text"].strip())
+        if _looks_like_boilerplate_or_section(collapsed):
+            continue
+        first_eligible = collapsed
+        break
+    first_sentence_case = bool(first_eligible and _sentence_case_title_ok(first_eligible))
+
     for s in candidates:
         t = s["text"].strip()
         collapsed = C.collapse_letterspacing(t)
         if _looks_like_boilerplate_or_section(collapsed):
             continue
+        if first_sentence_case and collapsed != first_eligible:
+            return {"title": first_eligible, "authors": "", "abstract": "",
+                    "note": ("标题为句首大写（sentence case），非 Title-Case 词串；"
+                             "已优先取首个候选行作为标题，作者名单未能可靠提取（置空，请人工核对）。")}
         run, rtoks, start, end = _title_run_span(collapsed)
         if run and 4 <= len(rtoks) <= 120:
             # v1.3.7：run 内混入月份/日期类水印残片（标题行与 arXiv 行合并、

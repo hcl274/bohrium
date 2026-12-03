@@ -39,7 +39,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)

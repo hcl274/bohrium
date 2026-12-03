@@ -53,7 +53,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.5.2"
+_VERSION = "1.5.3"
 
 # ---------------------------------------------------------------------------
 # Bibliography parsing
@@ -319,13 +319,13 @@ def _parse_marker_nums(inner: str) -> list:
 #
 # 「[7]」未必是引用：方程号/图表号/节号同样使用方括号数字（如 "equation [7]"、
 # "见图 3 [7]"、"Table 2 [5]"）。把这些标记当引用会污染重编号与 check（越界/幻影编号）。
-# 规则：标记前 28 字符窗口以「eq/equation/fig/figure/table/sec/section/chapter/
-# algorithm/appendix/式/图/表/节/章/例/方程/公式」+ 可选编号结尾时判为非引用；
+# 规则：标记前 28 字符窗口以「eq/equation/fig/figure/table/sec/sect/section/
+# chapter/algorithm/appendix/式/图/表/节/章/例/方程/公式」+ 可选编号结尾时判为非引用；
 # 全部被排除的标记记录在 citations.json 的 non_citation_offsets（含原文位置），供人工复核。
 
 _NON_CITATION_PRE_RE = re.compile(
     r"(?:(?:\b(?:eq|eqn|equation|fig|figs?|figure|figures?|table|tables?|tab|sec|"
-    r"section|sections?|chapter|algorithm|appendix)\b"
+    r"sect|section|sections?|chapter|algorithm|appendix)\b"
     r"|(?<![\u4e00-\u9fff])(?:式|图|表|节|章|例)|(?:方程|公式))"
     r"\s*\.?\s*\d*[，,;:：]?\s*)$",
     re.IGNORECASE,
@@ -2743,14 +2743,13 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
     cases.append(("renumber_first_seen_from_current_text", None, None,
                   "renumber_first_seen_from_current_text"))
     (caught if fs_ok else missed).append("renumber_first_seen_from_current_text")
-    # 非引用数字排除（1.5.0）：方程号 [7] 不当作引用；真实引用照常提取
-    nc_text = "We follow equation [7] and also cite [1]."
+    # 非引用数字排除（1.5.0）：方程号 [7] / 节号 "Sect. [2]" 不当作引用；真实引用照常提取
+    nc_text = "We follow equation [7] and also cite [1]. In Sect. [2]."
     nc_cites = extract_citations_ordered(nc_text, skip_non_citations=True)
     nc_skips = extract_non_citation_markers(nc_text)
     nc_ok = (
         [c["numbers"] for c in nc_cites] == [[1]]
-        and len(nc_skips) == 1 and nc_skips[0]["marker"] == "[7]"
-        and extract_citations_ordered(nc_text) and len(extract_citations_ordered(nc_text)) == 2
+        and [s["marker"] for s in nc_skips] == ["[7]", "[2]"]
         and not _is_non_citation_marker(nc_text, nc_cites[0]["pos"])
     )
     cases.append(("non_citation_equation_marker_skipped", None, None, "non_citation_equation_marker_skipped"))

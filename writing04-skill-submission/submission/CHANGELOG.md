@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.5.3 — 2026-12-03
+
+修复（VGG 真实论文第四轮全流程自测发现，`skill-tests3/writing04/input-r4`，case `w04-vgg-refs-004`，34 条文献 + 93 处引用 + Sect./Table/Appendix 非引用数字）：
+
+- **非引用数字排除漏判「Sect.」缩写（关键修复）**：`_NON_CITATION_PRE_RE` 的英文窗口只收录 `sec`/`section`，未收录 LaTeX `\sref` 惯用的 `Sect.` 缩写（`\bsec\b` 在 `Sect.` 后遇 `t` 无词边界），导致正文「Sect. [2]」「Sect. [4]」等节号被当作文献引用提取并参与重编号/check，污染编号（真实回归：VGG 稿中 9 个整数节号 `[2]/[3]/[4]/[5]` 被误当引用，`renumber` 会改写节号）。1.5.3 起在非引用前缀词表中加入 `sect`，与 `eq/figure/table/sec/section/appendix` 等同判为非引用数字；自测 `non_citation_equation_marker_skipped` 断言同步覆盖 `Sect. [2]`（仍 26 例）。
+- **版本号 1.5.2→1.5.3**。
+
 ## 1.5.2 — 2026-12-03
 
 修复（ViT 真实论文第三轮全流程自测发现，`skill-tests3/writing04/input-r3`，case `w04-vit-refs-001`）：

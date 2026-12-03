@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.9 (2026-12-03)
+
+修复（Word2Vec arXiv:1301.3781v3 Markdown 全文第 4 轮自测发现）：
+
+- **无空行 Markdown 元数据/论文标题行被切成空章节**：v1.3.8 的 ATX 补空行修复无条件信任 markdown `#` 标题，导致转换器给 `# <文件名>.pdf`、`# 论文标题`、`# 作者/邮箱` 也加 `#` 的元数据行被切成章节；当论文标题 ≤80 字符时（Word2Vec "Efficient Estimation of Word Representations in Vector Space" 56 字符），标题行被切成章节并吞掉作者块，`document.title` 回退到 `1301.3781v3.pdf`。现在把编号/关键词/附录标题判据抽成 `_is_plain_heading`，`_sections_from_text` 在**首个真实章节标题之前**把剥掉 `#` 后不满足判据的 markdown 行（文件名/标题/作者/邮箱）留在 Front matter；首个真实章节标题之后的 markdown 行仍按显式标题信号信任（`3.3 Batch Normalization enables higher learning rates` 这类句式编号标题不回归）。Word2Vec 恢复 Front matter + Abstract/1 Introduction/2 Model Architectures/3 New Log-linear Models/4 Results/5 Examples/6 Conclusion/References 共 9 节，标题恢复为 "Efficient Estimation of Word Representations in Vector Space"；BatchNorm r3 复核由 20 节（含 6 个元数据空章节）收敛为 16 节、3.3 子节保持。
+- 其他：`result.json.runtime.script_versions.notes` 同步 1.3.9；selftest 新增 `markdown_metadata_heading`/`markdown_metadata_sections` 两组回归（29 组全部通过）。
+
 ## 1.3.8 (2026-12-03)
 
 修复（BatchNorm arXiv:1502.03167v3 Markdown 全文端到端首测发现）：

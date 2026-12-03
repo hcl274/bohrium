@@ -569,6 +569,39 @@ def scaled_in(value: str, zh_ctx: list, kind: str, src_suffix: str | None = None
     return False
 
 
+def scaled_in_index(value: str, zh_ctx: list, kind: str, src_suffix: str | None = None,
+                    used: set | None = None) -> int:
+    """scaled_in 的消费版本：返回命中候选的索引（供多重集比对消费），未命中返回 -1。
+
+    语义与 scaled_in 完全一致，仅多一个 `used`（已消费候选索引集合），
+    避免同一译文候选被两个原文数字重复匹配（多重集守恒）。
+    """
+    try:
+        v = Decimal(value)
+    except Exception:  # noqa: BLE001
+        return -1
+    used = used or set()
+    for k in (1, 2, 3, -1, -2, -3):
+        try:
+            scaled = str(v.scaleb(k))
+        except Exception:  # noqa: BLE001
+            continue
+        for i, (w, after) in enumerate(zh_ctx):
+            if i in used:
+                continue
+            if not num_equal(scaled, norm_num_text(w)):
+                continue
+            if kind == "unit":
+                letter = (after or "").lstrip()[:1]
+                if letter in SUFFIX_MAG and src_suffix in SUFFIX_MAG:
+                    if SUFFIX_MAG[letter] - SUFFIX_MAG[src_suffix] == -k:
+                        return i
+            elif kind == "word":
+                if has_scale_word_after(after):
+                    return i
+    return -1
+
+
 def unit_tokens(text: str) -> list:
     return [m.group(0) for m in UNIT_RE.finditer(text or "")]
 
@@ -656,23 +689,42 @@ def missing_number_tokens(src: str, zh: str, unit_equiv_values=None) -> list:
     175 billion↔1750 亿、110M↔0.11B、36M↔0.036B 合法），同后缀改数
     （36M→360M）与裸数字缩放（36→360）照常捕获；单位等价换算的数值差
     由 S5b 记录、不重复计入数字缺失。
+
+    v1.3.9：数字按**多重集**消费比对（不是只看集合成员）。此前用 set 成员
+    判断，原文出现两次的同一数字（"Peters et al., 2017; McCann et al., 2017"
+    的两个 2017）在译文中只保留一次也不会被判缺失；现在精确匹配与量级缩放
+    匹配都会把命中的译文候选标记为已消费，重复的原文数字必须逐一找到未消费
+    的译文候选，否则计 numbers_missing。
     """
     unit_equiv_values = set(unit_equiv_values or ())
-    zh_num_set = num_token_set(zh)
     zh_num_ctx = num_tokens_with_ctx(zh)
+    used = set()
     missing = []
     for tok, end in _num_tokens_with_pos(src):
         tn = norm_num_text(tok)
         if tn in unit_equiv_values:
             continue
-        if any(num_equal(tn, w) for w in zh_num_set):
+        # 1) 精确多重集匹配：每个原文数字只消费一个未使用的译文数字
+        matched = False
+        for i, (w, _after) in enumerate(zh_num_ctx):
+            if i in used:
+                continue
+            if num_equal(tn, norm_num_text(w)):
+                used.add(i)
+                matched = True
+                break
+        if matched:
             continue
+        # 2) 量级缩放匹配（同样只消费一个未使用的译文候选）
         mag_after = bool(has_scale_word_after(src[end:]))
         mag_attached = end < len(src) and src[end] in "BKMG"
         if mag_after or mag_attached:
             kind = "unit" if mag_attached else "word"
             src_suffix = src[end] if mag_attached else None
-            if scaled_in(tn, zh_num_ctx, kind, src_suffix=src_suffix):
+            idx = scaled_in_index(tn, zh_num_ctx, kind, src_suffix=src_suffix,
+                                  used=used)
+            if idx >= 0:
+                used.add(idx)
                 continue
         missing.append(tok)
     return missing

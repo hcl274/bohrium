@@ -1,7 +1,7 @@
 ---
 name: paper-to-bilingual-translation
 description: 将科研文献（PDF/TXT/DOCX/HTML 或 case.json 内嵌正文）翻译成段落级、可核验的中英双语对照（英译中或中译英自动识别方向），含术语表锁定（案例自带术语表最高优先级合并）、长文分段续译与机械核验（数字/单位等价换算/引用/公式编号/组间数值调换/URL-DOI 保护令牌/否定极性/译法依据）。当任务涉及文献翻译、论文翻译、术语一致性、双语对照、译文核验、段号对齐时使用。触发词：翻译、translate、文献翻译、双语对照、术语表、glossary、paper translation。
-version: 1.3.8
+version: 1.3.9
 license: MIT
 ---
 

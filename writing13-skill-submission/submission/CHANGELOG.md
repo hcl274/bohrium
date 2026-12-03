@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.3 — 2026-12-03
+
+修复（VGG / arXiv 1409.1556 ICLR2015 真实工程第四轮自测发现）：
+
+- prep 解包预检的 GBK/GB18030 编码探测把「UTF-8 解码失败 + GBK 可解」的单字节西文重音误报为 GBK 文本：iclr2015.bst 中 `J. Fürnkranz` 的 Latin-1 `ü`（0xFC）后跟 `r` 会被 GBK 误读成一个 CJK 字符（`黵`），于是该 .bst 被记为 `encoding=gbk`（cjk_chars=1、transcode=false），既造成 prep 预检误报，又会在后续 build 失败时被误升级为 `encoding_gbk` 根因。现在至少解码出 2 个 CJK 字符才记录编码问题（`transcode` 仍需 CJK≥2 且含 TeX 标记）；selftest 预检夹具新增 Latin-1 单重音字节不误报回归。
+- 验证：VGG 源码默认链 latexmk→pdflatex 驱动一次收敛（14 页 PDF、0 未解析引用/文献、随包 .bbl 由标准 `\bibliography` 机制自动接入、无源码改动）；case.json 指定 pdflatex 直引擎链同源三连构建 `byte_identical=true`；伪造 latexmk 驱动级失败验证回退链标 superseded→pdflatex 成功；`check --require` 对 required 台账项升级为错误级、完成该台账后 fail_count=0；selftest（lint/fix --safe 规则/预检/缺字/引擎链/手动修复保留）+ 坏工程集 5/5 无回归。
+
 ## 1.8.2 — 2026-12-03
 
 修复（ViT / arXiv 2010.11929 ICLR2021 多文件真实工程第三轮自测发现）：

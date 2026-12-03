@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.3（2026-12-03）
+
+修复（skill-tests3/writing08 第四轮全新自测，Word2Vec / Paragraph Vector / ELMo 真实全文素材诊断的 1 个 renumber 误伤）：
+
+- **renumber 同步改写 gap_response_map 的逐字摘录**：`_apply_renumber` 在传播 `source_number`/`source_numbers`（`basis_ids` 保持不变）之外，同步对 `gap_response_map.json` 每条 link 的 `gap`/`contribution` 字符串字段调用 `_renumber_text`。此前正文 `[1,2]` 被重编号压缩为 `[1-2]` 后，link 里逐字复制的 `gap` 文本仍是 `[1,2]`，`finalize` 的 `gap_response_alignment` 会误判 `located=false`（`gap_response_unlocated` / `gap_statement_not_unique`）。现在逐字摘录与正文重编号保持一致。
+- 版本字符串：`intro.py`/`_common.py` `__version__ = "1.4.3"`；SKILL.md `version`、README 标题同步。
+
 ## 1.4.2（2026-12-03）
 
 修复（skill-tests3/writing08 第三轮全新自测，ViT / U-Net / Dropout 真实全文素材诊断的 1 个误拒）：

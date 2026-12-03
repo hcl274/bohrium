@@ -1,7 +1,7 @@
 ---
 name: papers-to-knowledge-graph
 description: 从两篇科研论文（JATS 段落 JSON 输入）抽取实体与关系、绑定证据（source_id + paragraph_id + 逐字 quote）、支持真实查询，输出可复核的知识图谱（nodes/edges/alignments/queries），含跨篇实体对齐与冲突保留、情境层隔离（study/dataset/value 永不跨篇合并）、三档证据强度（direct/reported/hedged）、证据自动取证（surface→整句 quote）与确定性 AUTO_EXTRACT 兜底；自带 corpus 子命令把用户自己的两份 PDF/TXT 构建成 JATS 段落语料。当任务涉及知识图谱构建、实体关系抽取、别名归一、来源绑定、图谱查询、增量更新时使用。触发词：知识图谱、实体关系、图谱、knowledge graph、graph、entity、relation。
-version: 1.2.3
+version: 1.2.4
 license: MIT
 ---
 
