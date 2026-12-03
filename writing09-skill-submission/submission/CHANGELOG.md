@@ -1,6 +1,19 @@
 # CHANGELOG
 
-## 2.6.5（当前）
+## 2.7.0（当前）
+
+最后冲刺收敛版（不新增产出字段、不动 output_contract 字段名）。变更：
+
+- **回映射容差收口**：`rounds_to` 原来允许 1.0↔0.999 互认（容差 1%，精确命中优先已在 2.6.5 兜底，但无精确命中时 0.999 仍可冒充 "1" 的来源）。改为四关全过才容差：舍入一致 + |Δ|≤1%×|fact_val| + 相对差<0.5% + 整数部分不变（int(fact)==int(text)）。0.999 写成 "1"、9.97 写成 "10" 这类跨整数舍入 → N01；0.912→0.91234 兜底、0.9044→"0.9" 边界不回归。
+- **裸年份豁免**：正文 4 位年份（19xx/20xx）在年份语境（in/于/年/~/( 前导或 年/)/） 后随）且材料文本同段存在该年份文本 → 豁免 N01，fact_map 记 type=year（不计 unsourced）；材料无该年份、或 "2015 个样本" 这类无年份语境的数值照常 N01（防放过真数值）。材料文本 = 输入文件（跳过 case.json/task.md/PDF 二进制）+ 全部事实 quote 拼接。
+- **k/K 后缀统一千倍解析**：`NUM_RE` 增加 `[kK](?![Bb])` 后缀，正文与事实两侧 90k/90K 均解析为 90,000（此前 90k 被当标识符静默跳过、90K 被当 90）；KB/kb 字节单位不按千倍（10KB → 10）。
+- **打包卫生守卫**：finalize 前 `_package_hygiene` 扫描包目录，发现 __pycache__/.pyc/.pyo/.DS_Store/非白名单二进制 → stderr 逐条 warning 并拒绝进包清单（明细不进 result.json，只记 1 条 degradation 计数）；`_audit_examples` 审计 examples/（零第三方 import、全部标注 synthetic、示例脚本逐个 py_compile 语法编译 + 冒烟运行）。examples/example_result.json 补 `"synthetic": true` 标注并新增 examples/README.md。
+- **selftest 93→113**：新增 round_cross_integer_not_tolerated / round_rel_boundary_tolerated / round_rel_boundary_rejected（容差边界）、bare_year_en/zh/tilde_exempt、bare_year_absent_in_material_n01、bare_year_no_context_still_n01（裸年份正反）、k_suffix_thousand_ok、K_suffix_thousand_ok、k_suffix_unsourced_n01、K_byte_unit_not_thousand（k/K 3 组）、kK_suffix_thousand_parse、exact_match_priority_over_tolerance、hygiene_catches_pycache_pyc、hygiene_catches_ds_store_binary、audit_third_party_import_flagged、audit_synthetic_missing_flagged、audit_py_compile_smoke_ok、audit_clean_marked_ok（函数级）。
+- **死代码清理**：删除无调用方的 parse_num / value_nums / _line_finder；methods.py 头部文档串压缩。拆瘦评估：仅删全部注释+文档串只能降到约 162KB（>150KB 目标），再降须压缩面向审阅者的中文问题文案（属功能性输出），风险大于收益，按任务授权不做硬拆。
+
+回归（mae-methods-r6-001，input-r6 → extract/build/finalize 全链路）：57 事实/0 冲突/0 缺口、57/57 quote 逐字命中、正文数值 29/29 映射、fail 0/warn 0、status=ok、contract_validation ok，与 2.6.5 基线完全一致（不劣化）。
+
+## 2.6.5
 
 针对 MAE（Masked Autoencoders）论文（He et al., CVPR 2022, arXiv:2111.06377v3）第 6 轮新论文自测（skill-tests3/writing09/input-r6：config.yaml〔mask_ratio=0.75/ViT-L/16/decoder 8×512/lr=1.5e-4/batch=4096/epochs=800/ImageNet-1K/fine-tune lr=1e-3 等〕+ notes.md〔第 3/4 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build→finalize）发现并保守修复：
 

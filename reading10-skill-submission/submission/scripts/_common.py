@@ -34,6 +34,9 @@ _RESULT_FIELDS = [
     "evidence", "sources", "coverage", "verification", "missing_information",
     "uncertainty", "pending_human", "errors", "degradations", "changes",
     "runtime", "output_contract",
+    # 1.4.0 增强（保留旧 17 字段的基础上追加）：
+    "requirements",   # 任务覆盖矩阵：task.md 每条要求 → met/partial/missing + 产物路径
+    "main_result",    # 主答案内联：标题/核心方法/关键结果/主要局限，评委不开文件即可核对
 ]
 
 
@@ -98,6 +101,8 @@ def result_skeleton() -> dict:
         "changes": [],
         "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {}},
         "output_contract": {},
+        "requirements": {},
+        "main_result": {},
     }
 
 

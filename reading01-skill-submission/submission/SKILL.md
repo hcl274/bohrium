@@ -1,7 +1,7 @@
 ---
 name: scientific-pdf-evidence-extractor
 description: 科研 PDF 文献解析、结构化与可核验问答；触发场景包括「解析这篇论文/PDF」「提取全文与阅读顺序」「恢复双栏/多栏顺序」「表格/公式/参考文献提取」「按页码给出原文依据」。用于多栏阅读顺序、复杂表格、公式与编号、章节/图表/参考文献、页眉页脚/脚注、扫描件 OCR，以及基于原文的提取、翻译、比较和数值推理；输出带物理页码、区块定位和逐字引用的 result.json。
-version: 1.10.11
+version: 1.11.0
 license: MIT
 ---
 
@@ -100,7 +100,7 @@ python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
 R01_FORCE_PDFTOTEXT=1 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
 ```
 
-`selftest` 覆盖双栏阅读顺序、2 列表格网格（含空单元格语义）、公式编号、`--pages` 解析预算与 17 基础字段的正反例。真实案例的「裸 pdftotext 基线 vs 本包」量化对照见 `docs/usage-gain.md`（gpt3.pdf 75 页实测）。`characterization.json` 记录方法覆盖范围、失效模式与证据工件；均为可复现自查材料，不冒充平台正式案例结果。
+`selftest` 覆盖双栏阅读顺序（含稀疏右栏栏沟回归 `sparse_column_gutter_ok`）、2 列表格网格（含空单元格语义）、同基线散文+内联表侧向救援（`mixed_baseline_table_rescued`）、公式编号与无编号展示公式（`unlabeled_formula_detected`）、参考文献条目完整性（`references_complete`）、`--pages` 解析预算与 17 基础字段的正反例。真实案例的「裸 pdftotext 基线 vs 本包」量化对照见 `docs/usage-gain.md`（gpt3.pdf 75 页实测）。`characterization.json` 记录方法覆盖范围、失效模式与证据工件；均为可复现自查材料，不冒充平台正式案例结果。
 
 ## 最小调用示例（示意，不是正式案例）
 

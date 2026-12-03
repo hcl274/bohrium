@@ -18,6 +18,12 @@
 
 missing_information 列出所有必填字段缺口及原因，空字段不静默丢弃。
 
+v1.4.0 新增门禁（均为 required，缺项 → status 不得判 ok）：
+  * 占位符守恒：译文使用 ⟪Pn⟫ 时按 mask_map 回填；缺占位符（数字/引用等保护
+    片段被吞）或出现未声明占位符 → 硬失败缺口；
+  * 段级 source_hash：译文条目携带的 sha256 与源段指纹不一致 → 硬失败缺口；
+  * 显式跳过（status=skipped）：豁免重译循环，仍如实计入覆盖率缺口。
+
 无论前置步骤是否成功，本脚本都无条件导出合法 result.json（"finalize 不依赖前序成功"）。
 
 用法：python3 finalize.py [run]
@@ -35,10 +41,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.3.11",
-    "prepare": "1.3.11",
-    "verify": "1.3.11",
-    "finalize": "1.3.11",
+    "_common": "1.4.0",
+    "prepare": "1.4.0",
+    "verify": "1.4.0",
+    "finalize": "1.4.0",
 }
 
 
@@ -532,6 +538,10 @@ def build_translation_md(segments: list, tid_map: dict, direction: str = "en2zh"
                 continue
             t = tid_map.get(s["id"], {})
             zh = C.translation_text(t) or "〔待补:未译〕"
+            # v1.4.0：译文使用 ⟪Pn⟫ 占位符时按 mask_map 回填原文片段再落盘；
+            # 缺失的占位符保持原样（另在 missing_information 记 required 缺口）。
+            if s.get("mask_map") and C.PH_RE.search(zh):
+                zh, _missing, _unknown = C.unmask_translation(zh, s.get("mask_map"))
             note = (t.get("note") or "").strip()
             basis = (t.get("basis") or "").strip()
             lines.append(f"### {s['id']}（{s['type']}）")
@@ -615,6 +625,9 @@ def build_evidence(segments: list, tid_map: dict, glossary: list, max_evidence: 
         zh = C.translation_text(t)
         if not zh or zh.startswith("〔待补") or zh.startswith("〔未译"):
             continue
+        # v1.4.0：占位符路径先回填再核验（缺占位符时回填可得的部分，缺项另行记缺口）。
+        if s.get("mask_map") and C.PH_RE.search(zh):
+            zh, _missing, _unknown = C.unmask_translation(zh, s.get("mask_map"))
         quote = s["text"][:200]
         qm = C.quote_match(quote, corpus)
         quote_found = qm["matched"]
@@ -864,11 +877,45 @@ def main(argv=None):
             "severity": "required",
         })
     for s in segments:
-        zh = C.translation_text(tid_map.get(s["id"]))
+        t = tid_map.get(s["id"])
+        zh = C.translation_text(t)
+        entry_status = (t.get("status") or "").strip() if isinstance(t, dict) else ""
         if not zh or re.search(r"〔待补:|〔未译:", zh):
+            if entry_status == "skipped":
+                missing_info.append({
+                    "field": f"translations.{s['id']}",
+                    "reason": "该段显式跳过（status=skipped）：豁免硬失败/重译循环，仍如实计入覆盖率缺口",
+                    "severity": "required",
+                })
+            else:
+                missing_info.append({
+                    "field": f"translations.{s['id']}",
+                    "reason": "该段无有效译文（未译/占位未完成）",
+                    "severity": "required",
+                })
+            continue
+        # v1.4.0：占位符数量守恒（缺占位符 = 硬失败 → required 缺口，status 不得判 ok）
+        if s.get("mask_map") and C.PH_RE.search(zh):
+            _, missing_ph, unknown_ph = C.unmask_translation(zh, s.get("mask_map"))
+            if missing_ph:
+                missing_info.append({
+                    "field": f"translations.{s['id']}.masked_token",
+                    "reason": f"译文丢失占位符 {missing_ph[:5]}（对应原文片段 {[m.get('original', '') for m in s.get('mask_map', []) if m.get('placeholder') in missing_ph][:5]}），数字/引用等保护片段不得在翻译中被吞掉",
+                    "severity": "required",
+                })
+            if unknown_ph:
+                missing_info.append({
+                    "field": f"translations.{s['id']}.masked_token",
+                    "reason": f"译文出现 mask_map 未声明的占位符 {unknown_ph[:5]}（疑似幻觉占位符）",
+                    "severity": "required",
+                })
+        # v1.4.0：段级 source_hash 账本（翻译对象与源段指纹不一致 → required 缺口）
+        seg_hash = s.get("source_hash") or ""
+        entry_hash = (t.get("source_hash") or "").strip() if isinstance(t, dict) else ""
+        if seg_hash and entry_hash and entry_hash != seg_hash:
             missing_info.append({
-                "field": f"translations.{s['id']}",
-                "reason": "该段无有效译文（未译/占位未完成）",
+                "field": f"translations.{s['id']}.source_hash",
+                "reason": "译文条目携带的 source_hash 与当前源段指纹不一致（可能译了别的段/旧版本源文），请以当前源段重译",
                 "severity": "required",
             })
     if fail_count:
@@ -955,6 +1002,8 @@ def main(argv=None):
         "fail_count": fail_count,
         "warn_count": warn_count,
         "basis_missing": basis_missing,
+        "skipped_segments": verification.get("skipped_segments", []),
+        "source_hash_missing": verification.get("source_hash_missing", []),
         "glossary_consistency": verification.get("glossary_consistency", {}),
     }
     result["missing_information"] = missing_info

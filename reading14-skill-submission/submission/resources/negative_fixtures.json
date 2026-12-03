@@ -1,5 +1,5 @@
 {
-  "_note": "负例夹具：check 应能捕获这些结构错误。selftest 子命令逐条验证。",
+  "_note": "负例夹具：check 应能捕获这些结构与语义错误。selftest 子命令逐条验证（结构负例 + v1.2.0 原子性/语义保真负例 + 正向守卫）。",
   "fixtures": [
     {"name": "duplicate_id", "assertion": {"id": "np-0001", "subject": "M", "predicate": "proposes", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}, "expect": "duplicate id"},
     {"name": "missing_required_field", "assertion": {"id": "np-0002", "subject": "M", "predicate": "proposes", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}, "expect": "missing field object"},
@@ -7,6 +7,18 @@
     {"name": "bad_quote", "evidence": {"id": "ev-0001", "quote": "this sentence is not in the paper", "locator": {"page": 1}}, "expect": "quote not verbatim"},
     {"name": "missing_locator", "assertion": {"id": "np-0004", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-0001"]}, "expect": "missing locator"},
     {"name": "wrong_page", "evidence": {"id": "ev-0002", "quote": "some text", "locator": {"page": 9999}}, "expect": "locator page out of range"},
-    {"name": "unresolved_evidence", "assertion": {"id": "np-0005", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-9999"], "locator": {"page": 1}}, "expect": "evidence_id unresolved"}
+    {"name": "unresolved_evidence", "assertion": {"id": "np-0005", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-9999"], "locator": {"page": 1}}, "expect": "evidence_id unresolved"},
+    {"name": "compound_predicate", "assertion": {"id": "np-0101", "subject": "the model", "predicate": "achieves", "object": "outperforms the baseline and improves accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "warn: compound_predicate（并列谓语提示拆分）"},
+    {"name": "contrast_bundled", "assertion": {"id": "np-0102", "subject": "method A", "predicate": "improves", "object": "accuracy while method B degrades", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "warn: contrast_bundled（对比捆绑提示拆分）"},
+    {"name": "claim_too_long", "assertion": {"id": "np-0103", "subject": "the model", "predicate": "reports", "object": "the method the method …（>45 词）", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: claim_too_long"},
+    {"name": "many_numbers", "assertion": {"id": "np-0104", "subject": "the model", "predicate": "achieves", "object": "gains of 3.1, 4.2, 5.3 and 6.4 percent", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: many_numbers（≥4 个独立数字）"},
+    {"name": "number_not_in_any_quote", "assertion": {"id": "np-0105", "subject": "the model", "predicate": "achieves", "object": "accuracy of 88.8 percent", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: number_not_in_any_quote"},
+    {"name": "duplicate_claim", "assertion": {"id": "np-0106", "subject": "the lattice network", "predicate": "improves", "object": "protein binding affinity prediction accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: duplicate_claim（Jaccard≥0.85 断言对）"},
+    {"name": "negation_lost", "assertion": {"id": "np-0108", "subject": "the model", "predicate": "improves", "object": "accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: negation_lost（quote 有否定而断言丢失）"},
+    {"name": "modality_lost", "assertion": {"id": "np-0109", "subject": "results", "predicate": "improves", "object": "accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: modality_lost（quote 有 may/suggests/could 而断言丢失）"},
+    {"name": "conditional_lost", "assertion": {"id": "np-0110", "subject": "the model", "predicate": "improves", "object": "accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: conditional_lost（quote 有 if/when/under 而断言丢失）"},
+    {"name": "comparison_lost", "assertion": {"id": "np-0111", "subject": "the model", "predicate": "reports", "object": "good performance", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: comparison_lost（quote 有 than/versus 而断言丢失）"},
+    {"name": "causal_from_correlational", "assertion": {"id": "np-0112", "subject": "the method", "predicate": "causes", "object": "better accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "fail: causal_from_correlational（quote 只有 associated/correlated）"},
+    {"name": "consider_weak_relation", "assertion": {"id": "np-0113", "subject": "the queue", "predicate": "causes", "object": "a larger dictionary", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}, "expect": "warn: consider_weak_relation（建议 associated_with）"}
   ]
 }

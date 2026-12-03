@@ -18,13 +18,17 @@
 直接锁定合并（quote 自动从原文语料逐字回填）。
 
 同时产出：meta.src_lang/meta.direction（语言与翻译方向检测）、每段 protected
-（URL/DOI/邮箱等必须逐字保留的保护令牌，供 agent 翻译时保持、verify.py 强制核验）。
+（URL/DOI/邮箱等必须逐字保留的保护令牌，供 agent 翻译时保持、verify.py 强制核验）、
+每段 source_hash（NFKC 归一+去空白的 sha256 段级账本）、masked_text/mask_map
+（⟪Pn⟫ 译前占位符遮蔽：数字/单位/公式编号/引用标记/作者-年引用/专名/URL/邮箱
+先遮蔽再翻译，finalize 回填并核对数量守恒——源头防改数）。
 
 用法：
   python3 prepare.py inventory    # 列出输入与可读状态
   python3 prepare.py prepare      # 解析 + 切段 + 术语候选
   python3 prepare.py run          # inventory + prepare + 写 partial result
-  python3 prepare.py selftest     # 端到端正例 + 空输入负例回归
+  python3 prepare.py selftest     # 端到端正例 + 缺译/组间调换/遮蔽往返/占位符丢失/
+                                  # 哈希错段/长度比语气/DOCX/空输入等负例回归
 """
 
 from __future__ import annotations
@@ -929,6 +933,262 @@ def protect_tokens(text: str) -> list:
     return out
 
 
+# ---------------------------------------------------------------------------
+# 译前占位符遮蔽（v1.4.0）：数字/单位/公式编号/引用标记/作者-年引用/专名/URL/邮箱
+# 先替换为 ⟪Pn⟫ 再翻译、finalize 从译文回填并核对数量守恒（源头防改数）。
+# ---------------------------------------------------------------------------
+
+_MASK_BRACKET_CITE_RE = re.compile(r"\[\s*\d[^\[\]]{0,40}\]")
+_MASK_FORMULA_NUM_RE = re.compile(r"\(\s*\d+(?:\.\d+)?[a-z]?\s*\)")
+# 作者-年括号引用：(Dai & Le, 2015)、(Brown et al., 2020)、(Thomee et al., 2016)
+# 及多引用 (Dai & Le, 2015; Peters et al., 2018; …)：括号内以大写人名开头、
+# 含 19xx/20xx 年份且带 et al./&/; 等文献引用信号；不匹配纯年份 "(1999)"、
+# 不以大写字母开头的数学式 "(x + 1)"。
+_MASK_PARCITE_RE = re.compile(
+    r"\([A-Z][A-Za-z'’\-\.]+(?:(?:\s+(?:&|and)\s+[A-Z][A-Za-z'’\-\.]+)+"
+    r"|\s+[A-Z][A-Za-z'’\-\.]+)*?(?:\s+et\s+al\.)?,\s*(?:19|20)\d{2}[a-z]?"
+    r"(?:\s*;\s*[A-Z][A-Za-z'’\-\.]+(?:(?:\s+(?:&|and)\s+[A-Z][A-Za-z'’\-\.]+)+"
+    r"|\s+[A-Z][A-Za-z'’\-\.]+)*?(?:\s+et\s+al\.)?,?\s*(?:19|20)\d{2}[a-z]?)*\s*\)"
+)
+# 数字本体（千分位/小数/科学计数）
+_MASK_NUM_RE = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+                          r"|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+# 数字后紧跟的量级词（400 million → 整体遮蔽，译文保留原文写法）
+_MASK_SCALE_WORDS = {"million", "billion", "trillion", "thousand", "hundred",
+                     "万", "亿", "兆", "千", "百", "十", "万级", "亿级"}
+# 数字后紧跟的紧凑单位后缀（110M、175B、25 C、5 mM、12.4%、20 years→仅数字）
+_MASK_UNIT_WORDS = {
+    "%", "‰", "°C", "°F", "℃", "K", "B", "M", "G", "T",
+    "mM", "mg", "kg", "µg", "μg", "µm", "μm", "nm", "mm", "cm", "km",
+    "Hz", "kHz", "MHz", "GHz", "ms", "s", "min", "h", "dB", "pt", "px",
+    "W", "V", "N", "C", "F", "L", "A", "x", "×",
+}
+# 专名 token：含数字的字母串（GPT-3、ResNet-50、YFCC100M、arXiv:2103.00020v1）、
+# 驼峰/中位大写（ImageNet、YouTube、OpenAI、BoW、ConVIRT）、全大写缩写
+# （OCR/NLP/CLIP/SOTA/CNN，≥2 字母）。首字母大写的普通词（From/Learning）
+# 不命中；句首词豁免（除非含数字）。
+_MASK_PROPER_TOKEN_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ0-9'’\-./:]*")
+_MASK_NAME_ETAL_RE = re.compile(
+    r"\b[A-Z][A-Za-z'’\-\.]+\s+(?:&\s+[A-Z][A-Za-z'’\-\.]+|[A-Z][A-Za-z'’\-\.]+)?\s*"
+    r"et\s+al\."
+)
+
+
+def _mask_is_proper(token: str) -> bool:
+    """token 是否像专名（模型名/缩写/驼峰名），只做机械形状判定。"""
+    t = token.strip(".,;:()[]\"'“”„«»")
+    if len(t) < 2:
+        return False
+    if re.search(r"\d", t) and re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ]", t):
+        return True  # 含数字的字母串：GPT-3 / ResNet-50 / YFCC100M / arXiv:2103.00020v1
+    if re.search(r"[a-zà-öø-ÿ][A-ZÀ-Ö]", t):
+        return True  # 中位大写：ImageNet / YouTube / OpenAI / BoW / ConVIRT
+    if t.isupper() and t.isalpha() and len(t) >= 2:
+        return True  # 全大写缩写：OCR / NLP / CLIP / SOTA / CNN
+    return False
+
+
+def _mask_expand_number_token(text: str, s: int, e: int):
+    """数字若与字母粘连（GPT-3/ResNet-50/arXiv:2103.00020v1/16x16），把整个
+    字母数字 token 作为单个遮蔽区（返回新 (s,e)）；纯数字（前后是空白/标点）
+    返回 None 不扩展。只扩展含至少一个字母的 token，避免把数字串误并。"""
+    while s > 0 and text[s - 1] in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./:-":
+        s -= 1
+    while e < len(text) and text[e] in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./:-":
+        e += 1
+    if re.search(r"[A-Za-z]", text[s:e]):
+        return s, e
+    return None
+
+
+def mask_text(text: str, seg_type: str = "text") -> tuple:
+    """译前遮蔽：把易被模型改写的片段替换为 ⟪Pn⟫ 占位符。
+
+    返回 (masked_text, mask_map)，mask_map = [{"placeholder","original","kind"}]。
+    顺序（先者优先，重叠跳过）：URL/DOI/邮箱 → 作者-年括号引用 → 括号公式编号 →
+    [N] 引用标记 → 数字(+量级词/单位后缀) → 专名（text/caption/heading）。
+    formula/ref 段不做遮蔽（保留原文约定），返回原文本与空映射。
+    """
+    text = text or ""
+    if seg_type in ("formula", "ref"):
+        return text, []
+    spans = []  # (start, end, kind, original)
+    covered = set()
+
+    def _try(pat, kind, text):
+        for m in pat.finditer(text):
+            s, e = m.span()
+            if e <= s:
+                continue
+            if covered.intersection(range(s, e)):
+                continue
+            token = text[s:e]
+            if kind == "protected":
+                stripped = re.sub(r"[.,;:!?\"'（）)\]]+$", "", token)
+                if not stripped:
+                    continue
+                e = s + len(stripped)  # 尾部标点不属于令牌本体：不入遮蔽区、保持原样
+                token = stripped
+            spans.append((s, e, kind, token))
+            covered.update(range(s, e))
+
+    _try(_URL_RE, "protected", text)
+    _try(_DOI_RE, "protected", text)
+    _try(_EMAIL_RE, "protected", text)
+    _try(_MASK_PARCITE_RE, "cite", text)
+    _try(_MASK_FORMULA_NUM_RE, "formula_num", text)
+    _try(_MASK_BRACKET_CITE_RE, "cite", text)
+    # 数字 + 可选量级词/单位后缀（含 400 million、25 C、110M、12.4%）。
+    # 数字与字母粘连的 token（GPT-3/ResNet-50/16x16/arXiv:2103.00020v1）
+    # 先整体扩展成一个遮蔽区，避免把 "GPT-3" 拆成 "GPT-⟪P⟫"。
+    for m in _MASK_NUM_RE.finditer(text):
+        s, e = m.span()
+        if e <= s or covered.intersection(range(s, e)):
+            continue
+        ext_span = _mask_expand_number_token(text, s, e)
+        if ext_span is not None:
+            s, e = ext_span
+            if covered.intersection(range(s, e)):
+                continue
+            spans.append((s, e, "number", text[s:e]))
+            covered.update(range(s, e))
+            continue
+        tail = text[e:]
+        ext = 0
+        sm = re.match(r"\s+(million|billion|trillion|thousand|hundred)", tail, re.I)
+        if sm and sm.group(1).lower() in _MASK_SCALE_WORDS:
+            ext = sm.end()
+        else:
+            sm = re.match(r"\s*(万|亿|兆|千|百|十)(?![A-Za-z0-9])", tail)
+            if sm:
+                ext = sm.end()
+        if not ext:
+            sm = re.match(r"\s*([A-Za-zμ°%][A-Za-zμ°%./-]{0,3})(?![A-Za-z])", tail)
+            if sm and sm.group(1) in _MASK_UNIT_WORDS:
+                ext = sm.end()
+        e2 = e + ext
+        spans.append((s, e2, "number", text[s:e2]))
+        covered.update(range(s, e2))
+    # 专名：只遮蔽机械可判的形状（含数字字母串/驼峰中位大写/全大写缩写/名字+et al.）。
+    # 句首词同样遮蔽——能匹配到这里的句首词（ImageNet/CLIP/GPT-3 等）几乎必是
+    # 专名；普通句首词（We/Could/Learning）不满足形状规则，本来就不会命中。
+    if seg_type in ("text", "caption", "heading"):
+        for m in _MASK_NAME_ETAL_RE.finditer(text):
+            s, e = m.span()
+            if covered.intersection(range(s, e)):
+                continue
+            spans.append((s, e, "proper", text[s:e]))
+            covered.update(range(s, e))
+        for m in _MASK_PROPER_TOKEN_RE.finditer(text):
+            s, e = m.span()
+            if covered.intersection(range(s, e)):
+                continue
+            tok = m.group(0)
+            stripped = tok.rstrip(".,;:!?")
+            if not _mask_is_proper(stripped):
+                continue
+            e = s + len(stripped)  # 尾部句读不属于专名本体，留在占位符外保持原样
+            spans.append((s, e, "proper", stripped))
+            covered.update(range(s, e))
+
+    spans.sort(key=lambda x: x[0])
+    masked_parts, cursor, mapping = [], 0, []
+    for i, (s, e, kind, original) in enumerate(spans, start=1):
+        masked_parts.append(text[cursor:s])
+        ph = f"⟪P{i}⟫"
+        masked_parts.append(ph)
+        mapping.append({"placeholder": ph, "original": original, "kind": kind})
+        cursor = e
+    masked_parts.append(text[cursor:])
+    return "".join(masked_parts), mapping
+
+
+# ---------------------------------------------------------------------------
+# DOCX 材料支持（v1.4.0，仅标准库 zipfile + re）
+# ---------------------------------------------------------------------------
+
+def extract_docx_paragraphs(path: Path) -> list:
+    """从 .docx 的 word/document.xml 提取段落文本（w:p 切段）。
+
+    返回 [(style, text), …]；style 取 w:pPr/w:pStyle 的 w:val（无样式为空串）。
+    支持纯文本段落：w:t 文本按顺序拼接，w:tab→制表符、w:br→换行，XML 实体
+    反转义。已知限制：表格内文字、文本框、图片/公式对象、批注不提取；
+    嵌套复杂布局（如文本框含多段）只保留 w:t 文本，结构信息丢弃。
+    """
+    import zipfile
+    try:
+        with zipfile.ZipFile(str(path)) as zf:
+            names = set(zf.namelist())
+            target = "word/document.xml"
+            if target not in names:
+                # 某些生成器用不同大小写/路径：只认标准位置，找不到即失败
+                target = next((n for n in names
+                               if n.lower().replace("\\", "/") == "word/document.xml"),
+                              None)
+                if not target:
+                    return []
+            xml = zf.read(target).decode("utf-8", "replace")
+    except Exception:
+        return []
+    paras = re.findall(r"<w:p\b[^>]*>.*?</w:p>", xml, re.S)
+    if not paras:
+        paras = [xml]
+    out = []
+    for p in paras:
+        m = re.search(r'<w:pStyle\b[^>]*w:val="([^"]+)"', p)
+        style = m.group(1) if m else ""
+        body = p
+        runs = re.findall(r"<w:t\b[^>]*>(.*?)</w:t>", body, re.S)
+        text = "".join(runs)
+        text = re.sub(r"<w:tab\b[^>]*/>", "\t", text)
+        text = re.sub(r"<w:br\b[^>]*/>", "\n", text)
+        text = text.replace("&lt;", "<").replace("&gt;", ">").replace(
+            "&quot;", '"').replace("&apos;", "'").replace("&amp;", "&")
+        out.append((style, text.strip()))
+    return out
+
+
+def _segments_from_docx(paras: list, src_path: Path) -> list:
+    """DOCX 段落 → segments（每个 w:p 一段，样式 Heading*/Title 判 heading）。
+
+    复用纯文本路径的语义分类链（标题/图注/公式/参考文献/正文），另以显式
+    段落样式覆盖 heading 判定（Heading1-9、Title、标题 类样式名）。
+    """
+    segments = []
+    in_refs = False
+    for seq, (style, p) in enumerate(paras, start=1):
+        if not p:
+            continue
+        seg_type = "text"
+        norm = C.collapse_letterspacing(p)
+        style_heading = bool(re.search(r"heading|title|标题", style, re.I))
+        if _CAPTION_RE.match(norm):
+            seg_type = "caption"
+        elif style_heading or (_is_heading_line(norm, p) and len(p) <= 80):
+            seg_type = "heading"
+            if _REF_HEADER_RE.match(norm):
+                in_refs = True
+            elif _WORD_HEADING_RE.match(norm):
+                in_refs = False
+        elif _REF_HEADER_RE.match(norm):
+            seg_type = "heading"
+            in_refs = True
+        elif in_refs and _has_letterspacing(p) and norm and len(norm) >= 4 and norm.isupper():
+            in_refs = False
+        elif _REF_MARKER_RE.match(p):
+            seg_type = "ref" if (in_refs or _REF_ENTRY_HINT_RE.search(p)) else "text"
+        elif in_refs and (_REF_ENTRY_HINT_RE.search(p) or _REF_AUTHOR_START_RE.match(p)):
+            seg_type = "ref"
+        elif p.count("=") >= 1 and len(p) < 160 and _FORMULA_HINT_RE.search(p) \
+                and not _formula_prose(p):
+            seg_type = "formula"
+        segments.append({"id": f"S0001-{seq:03d}", "page": 1, "col": 0,
+                         "type": seg_type, "text": p, "src_chars": len(p),
+                         "protected": protect_tokens(p),
+                         "_docx_style": style})
+    return segments
+
+
 def extract_case_glossary(case):
     """案例自带术语表（最高优先级）。递归查找 glossary/术语表/terms 键：
     列表条目取 source|src|term|en 与 target|tgt|translation|zh 字段；
@@ -1000,11 +1260,11 @@ def write_extracted_text(segments: list, out_path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 def find_material(in_dir: Path):
-    """Return (kind, path, text). kind in pdf|text|embedded|none."""
+    """Return (kind, path, text). kind in pdf|docx|text|embedded|none."""
     disc = C.discover_inputs(in_dir)
     if disc["pdfs"]:
         return "pdf", in_dir / disc["pdfs"][0], ""
-    # task.md / *.task.md 是任务说明，不是科研材料；纯文本/HTML 材料发现必须跳过，
+    # task.md / *.task.md 是任务说明，不是科研材料；纯文本/HTML/DOCX 材料发现必须跳过，
     # 否则同一目录下 task.md 会按字母序抢在真实材料（vit.md 等）前面被误当作正文。
     task_md_rel = set(disc.get("task_md", []))
     # look for plain-text / markdown / docx / html material
@@ -1013,6 +1273,9 @@ def find_material(in_dir: Path):
             continue
         p = in_dir / rel
         low = p.name.lower()
+        if low.endswith(".docx"):
+            # DOCX：prepare() 里用 zipfile 读 word/document.xml 按 w:p 切段
+            return "docx", p, ""
         if low.endswith((".txt", ".md", ".markdown")):
             return "text", p, C.read_text(p)
         if low.endswith(".html") or low.endswith(".htm"):
@@ -1121,6 +1384,18 @@ def prepare(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
         # 防止被居中规则误归 col 0 的右栏短行并入左栏段落；单栏文档不受影响。
         x_guard = any(b.get("_two_col") for b in blocks)
         segments = build_segments(blocks, x_guard=x_guard)
+    elif kind == "docx":
+        docx_paras = extract_docx_paragraphs(path)
+        if docx_paras:
+            segments = _segments_from_docx(docx_paras, path)
+        else:
+            C.record_degradation(
+                result,
+                "docx 解析失败：word/document.xml 缺失或无法读取（仅支持纯文本段落，"
+                "表格/文本框/图片对象不提取）",
+                "prepare.docx",
+            )
+        meta["text_layer"] = True
     elif kind in ("text", "embedded"):
         segments = _segments_from_text(text)
         meta["text_layer"] = True
@@ -1131,6 +1406,19 @@ def prepare(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
         C.write_result(result)
         return {"segments": [], "glossary": [], "meta": meta,
                 "segment_count": 0, "glossary_candidate_count": 0}
+
+    # v1.4.0：段级 source_hash 账本 + 译前占位符遮蔽。
+    # 每个源段计算 sha256（NFKC 归一+去空白）；text/heading/caption 段产出
+    # masked_text（⟪Pn⟫ 占位符遮蔽后的可翻译文本）与 mask_map（回填映射），
+    # 原文 text 保持不变（译后核验基线不变）。formula/ref 段不遮蔽（保留原文）。
+    masked_count = 0
+    for s in segments:
+        s["source_hash"] = C.compute_source_hash(s["text"])
+        masked, mapping = mask_text(s["text"], s.get("type", "text"))
+        s["masked_text"] = masked
+        s["mask_map"] = mapping
+        if mapping:
+            masked_count += 1
 
     corpus = "\n".join(s["text"] for s in segments)
     lang = detect_language(corpus)
@@ -1173,6 +1461,7 @@ def prepare(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
         "glossary": glossary,
         "segment_count": len(segments),
         "glossary_candidate_count": len(glossary),
+        "masked_segment_count": masked_count,
         "prepared_at": C._now(),
     }
     wk_dir.mkdir(parents=True, exist_ok=True)
@@ -1780,6 +2069,266 @@ def cmd_selftest() -> dict:
         results["title_sentence_case"] = {
             "title": elmo_meta["title"],
             "ok": elmo_meta["title"] == "Deep contextualized word representations",
+        }
+
+        # --- v1.4.0：译前占位符遮蔽单元测试（数字/单位/引用/专名遮蔽 + 还原守恒） ---
+        mask_src = ("We train GPT-3 (Brown et al., 2020) with 400 million image-text pairs. "
+                    "ImageNet accuracy reaches 88.4% [12, 3-5]. The ResNet-50 model achieves "
+                    "0.97 accuracy. See https://example.org/x and equation (3). "
+                    "From Learning to ImageNet.")
+        masked, mmap = mask_text(mask_src, "text")
+        restored, missing, unknown = C.unmask_translation(masked, mmap)
+        mask_originals = [m["original"] for m in mmap]
+        mask_kinds = [m["kind"] for m in mmap]
+        results["mask_unit_roundtrip"] = {
+            "masked": masked,
+            "restored_equal": restored == mask_src,
+            "missing": missing,
+            "unknown": unknown,
+            "masks_400_million": any("400 million" in o for o in mask_originals),
+            "masks_88_4pct": any("88.4%" in o for o in mask_originals),
+            "masks_bracket_cite": any(o.startswith("[12") for o in mask_originals),
+            "masks_formula_num": any(o == "(3)" for o in mask_originals),
+            "masks_author_year": any("Brown et al., 2020" in o for o in mask_originals),
+            "masks_url": any(o.startswith("https://") for o in mask_originals),
+            "masks_proper_gpt3": any(o == "GPT-3" for o in mask_originals),
+            "masks_proper_imagenet": any(o == "ImageNet" for o in mask_originals),
+            "no_placeholder_leak": "⟪P" not in mask_src,
+            "ok": (restored == mask_src and not missing and not unknown
+                   and any("400 million" in o for o in mask_originals)
+                   and any("88.4%" in o for o in mask_originals)
+                   and any(o.startswith("[12") for o in mask_originals)
+                   and any(o == "(3)" for o in mask_originals)
+                   and any("Brown et al., 2020" in o for o in mask_originals)
+                   and any(o.startswith("https://") for o in mask_originals)
+                   and any(o == "GPT-3" for o in mask_originals)
+                   and any(o == "ImageNet" for o in mask_originals)),
+        }
+
+        # --- v1.4.0：遮蔽路径全链路（prepare→translate(masked)→verify→finalize）---
+        # 正例：译文 = 占位符全部原样保留 → 回填后与原文一致、status=ok；
+        # 负例：吞掉一个占位符 → verify failure + finalize required 缺口 + partial。
+        in_dir8 = base / "in_mask"; wk8 = base / "work_mask"; out8 = base / "out_mask"
+        in_dir8.mkdir(parents=True)
+        (in_dir8 / "case.json").write_text(
+            json.dumps({"case_id": "selftest-mask", "output_contract": {"translation_path": "translation.md"}}),
+            encoding="utf-8")
+        (in_dir8 / "paper.txt").write_text(
+            "1 Introduction\n\nThe model achieves 0.97 accuracy on ImageNet with 400 million pairs.\n\n"
+            "Methods\n\nWe use 5 mM NaCl and see equation (3). See [12] and https://example.org/x.\n",
+            encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir8)
+        _os.environ[C._ENV_WORK] = str(wk8)
+        _os.environ[C._ENV_OUTPUT] = str(out8)
+        main(["run"])
+        seg8 = C.read_json(wk8 / "segments.json", {}).get("segments", [])
+        mask_tr = []
+        mask_map_by_id = {}
+        for s in seg8:
+            if s["type"] in ("formula", "ref"):
+                mask_tr.append({"id": s["id"], "zh": s["text"], "status": "done",
+                                "note": "保留原文", "basis": "",
+                                "source_hash": s["source_hash"]})
+                continue
+            zh_masked = s["masked_text"]
+            mask_map_by_id[s["id"]] = s["mask_map"]
+            mask_tr.append({"id": s["id"], "zh": zh_masked, "status": "done",
+                            "note": "", "basis": "遮蔽路径：占位符原样保留",
+                            "source_hash": s["source_hash"]})
+        C.write_json(wk8 / "translations.json", {"translations": mask_tr})
+        V.main([])
+        ver8 = C.read_json(wk8 / "verification.json", {})
+        F.main([])
+        mask_res = C.read_json(out8 / "result.json", {})
+        md8 = (out8 / "translation.md").read_text(encoding="utf-8")
+        results["mask_pipeline_roundtrip"] = {
+            "verify_fail": ver8.get("fail_count"),
+            "status": mask_res.get("status"),
+            "translation_md_restored_097": "0.97" in md8,
+            "translation_md_no_placeholder": "⟪P" not in md8,
+            "required_gaps": [m.get("field") for m in mask_res.get("missing_information", [])
+                              if m.get("severity") == "required"],
+            "ok": (ver8.get("fail_count") == 0 and mask_res.get("status") == "ok"
+                   and "0.97" in md8 and "⟪P" not in md8),
+        }
+        # 负例：吞掉数字占位符（第一个含 "0.97" 的段）→ 硬失败
+        bad_tr = []
+        for s in seg8:
+            entry = next(t for t in mask_tr if t["id"] == s["id"])
+            if s.get("mask_map") and any(m["original"] == "0.97" for m in s["mask_map"]):
+                zh = s["masked_text"]
+                for m in s["mask_map"]:
+                    if m["original"] == "0.97":
+                        zh = zh.replace(m["placeholder"], "")
+                        break
+                entry = dict(entry, zh=zh)
+            bad_tr.append(entry)
+        C.write_json(wk8 / "translations.json", {"translations": bad_tr})
+        V.main([])
+        ver8b = C.read_json(wk8 / "verification.json", {})
+        F.main([])
+        mask_res_bad = C.read_json(out8 / "result.json", {})
+        mask_bad_failures = [f for c in ver8b.get("checks", []) for f in c.get("failures", [])]
+        mask_bad_gaps = [m for m in mask_res_bad.get("missing_information", [])
+                         if m.get("severity") == "required"
+                         and "masked_token" in m.get("field", "")]
+        results["mask_pipeline_missing_placeholder"] = {
+            "caught_masked_token_missing": any(f.startswith("masked_token_missing")
+                                               for f in mask_bad_failures),
+            "required_gap_recorded": len(mask_bad_gaps) > 0,
+            "status_not_ok": mask_res_bad.get("status") != "ok",
+            "ok": (any(f.startswith("masked_token_missing") for f in mask_bad_failures)
+                   and len(mask_bad_gaps) > 0 and mask_res_bad.get("status") != "ok"),
+        }
+
+        # --- v1.4.0：段级 source_hash 账本（prepare 落指纹；篡改/错段 → failure+缺口）---
+        hash_src = "This is the original segment with 42 datasets."
+        h = C.compute_source_hash(hash_src)
+        h_nfkc = C.compute_source_hash("This is the original segment with ４２ datasets.")
+        # 用临时环境跑 verify/finalize 测 source_hash 与显式跳过行为
+        in_dir9 = base / "in_hash"; wk9 = base / "work_hash"; out9 = base / "out_hash"
+        in_dir9.mkdir(parents=True)
+        (in_dir9 / "case.json").write_text(json.dumps({"case_id": "selftest-hash"}), encoding="utf-8")
+        (in_dir9 / "paper.txt").write_text(
+            "T\n\nThis is the original segment with 42 datasets.\n", encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_dir9)
+        _os.environ[C._ENV_WORK] = str(wk9)
+        _os.environ[C._ENV_OUTPUT] = str(out9)
+        main(["run"])
+        seg9 = C.read_json(wk9 / "segments.json", {}).get("segments", [])
+        target9 = next(s for s in seg9 if "42 datasets" in s["text"])
+        all9 = []
+        for s in seg9:
+            if s["id"] == target9["id"]:
+                all9.append({"id": s["id"], "zh": "这是包含 42 个数据集的原始段落。",
+                             "status": "done", "basis": "自检", "source_hash": "0" * 64})
+            else:
+                all9.append({"id": s["id"], "zh": s["text"], "status": "done",
+                             "basis": "自检", "source_hash": s["source_hash"]})
+        C.write_json(wk9 / "translations.json", {"translations": all9})
+        V.main([])
+        ver9 = C.read_json(wk9 / "verification.json", {})
+        F.main([])
+        hash_res = C.read_json(out9 / "result.json", {})
+        hash_flags = [f for c in ver9.get("checks", []) for f in c.get("failures", [])
+                      if f == "source_hash_mismatch"]
+        hash_gaps = [m for m in hash_res.get("missing_information", [])
+                     if m.get("severity") == "required" and "source_hash" in m.get("field", "")]
+        # 显式跳过：不压 fail_count、finalize 仍记 required 缺口
+        all9b = [{"id": s["id"], "zh": s["text"], "status": "done",
+                  "basis": "自检", "source_hash": s["source_hash"]} for s in seg9]
+        all9b = [t if t["id"] != target9["id"]
+                 else {"id": target9["id"], "status": "skipped", "note": "超出翻译范围"}
+                 for t in all9b]
+        C.write_json(wk9 / "translations.json", {"translations": all9b})
+        V.main([])
+        ver9b = C.read_json(wk9 / "verification.json", {})
+        F.main([])
+        hash_res_b = C.read_json(out9 / "result.json", {})
+        skip_fail = [c for c in ver9b.get("checks", []) if c["id"] == target9["id"]]
+        results["source_hash_ledger"] = {
+            "hash_stable_nfkc": h == h_nfkc,
+            "hash_changes_on_edit": h != C.compute_source_hash("This is the original segment with 43 datasets."),
+            "mismatch_failure": len(hash_flags) > 0,
+            "finalize_required_gap": len(hash_gaps) > 0,
+            "skip_not_failed": bool(skip_fail) and skip_fail[0].get("pass") is True,
+            "skip_still_required_gap": any(
+                m.get("severity") == "required" and "跳过" in m.get("reason", "")
+                for m in hash_res_b.get("missing_information", [])),
+            "skip_no_fail_count": ver9b.get("fail_count") == 0,
+            "ok": (h == h_nfkc and len(hash_flags) > 0 and len(hash_gaps) > 0
+                   and bool(skip_fail) and skip_fail[0].get("pass") is True
+                   and ver9b.get("fail_count") == 0
+                   and any(m.get("severity") == "required" and "跳过" in m.get("reason", "")
+                           for m in hash_res_b.get("missing_information", []))),
+        }
+
+        # --- v1.4.0：长度比与 hedge/否定双语计数（方向感知阈值，只 warn 不误报）---
+        v14 = __import__("verify")
+        long_src_en = ("The proposed method demonstrates significant improvements across a wide range of "
+                       "benchmark datasets and evaluation settings. Our approach leverages large-scale "
+                       "pretraining to learn transferable representations. Extensive experiments confirm "
+                       "consistent gains over strong baselines.")  # ~300 chars
+        lr_low = v14.check_segment(long_src_en, "方法提升。", "text", has_basis=True)
+        lr_high = v14.check_segment(long_src_en, "该" * 700, "text", has_basis=True)
+        lr_ok = v14.check_segment(long_src_en, "所提方法在广泛基准数据集与评估设置上均取得了显著提升。"
+                                              "我们的方法利用大规模预训练学习可迁移表示。大量实验证实了"
+                                              "相较于强基线的一致增益。", "text", has_basis=True)
+        zh_src_long = ("该方法在广泛的基准数据集上取得了显著的提升。我们的方法利用大规模预训练来学习可迁移的表示。"
+                       "大量实验证实了该方法相较于强基线的一致增益。")
+        lr_zh2en_ok = v14.check_segment(zh_src_long, "The method improves on many benchmarks and settings; "
+                                                     "our approach learns transferable representations; experiments "
+                                                     "confirm consistent gains.", "text", has_basis=True)
+        lr_zh2en_high = v14.check_segment(zh_src_long, "The method is " * 120, "text", has_basis=True)
+        hedge_src = ("The results may be influenced by many factors; the model might overfit and could "
+                     "underperform; we would suggest caution; the effect is possibly large and likely "
+                     "important; we would argue it is perhaps significant.")
+        hedge_zh_flat = "结果受因素影响。模型表现一般。我们提醒注意。效应明显。"
+        hg = v14.check_segment(hedge_src, hedge_zh_flat, "text", has_basis=True)
+        neg_src = ("We did not observe any improvement; the model does not converge and cannot reach "
+                   "the target; no baseline achieves this without extra data; none of the settings "
+                   "is stable; we never see such failures.")
+        neg_zh_flat = "我们观察到改进。模型收敛并达到目标。基线无需额外数据即可实现。设置稳定。"
+        ng = v14.check_segment(neg_src, neg_zh_flat, "text", has_basis=True)
+        results["length_hedge_checks"] = {
+            "en2zh_low_warned": any(w.startswith("length_ratio_off") for w in lr_low["warnings"]),
+            "en2zh_high_warned": any(w.startswith("length_ratio_off") for w in lr_high["warnings"]),
+            "en2zh_normal_clean": not any(w.startswith("length_ratio_off") for w in lr_ok["warnings"]),
+            "zh2en_normal_clean": not any(w.startswith("length_ratio_off") for w in lr_zh2en_ok["warnings"]),
+            "zh2en_high_warned": any(w.startswith("length_ratio_off") for w in lr_zh2en_high["warnings"]),
+            "hedge_shift_warned": any(w.startswith("hedge_shift") for w in hg["warnings"]),
+            "negation_shift_warned": any(w.startswith("negation_shift") for w in ng["warnings"]),
+            "ok": (any(w.startswith("length_ratio_off") for w in lr_low["warnings"])
+                   and any(w.startswith("length_ratio_off") for w in lr_high["warnings"])
+                   and not any(w.startswith("length_ratio_off") for w in lr_ok["warnings"])
+                   and not any(w.startswith("length_ratio_off") for w in lr_zh2en_ok["warnings"])
+                   and any(w.startswith("length_ratio_off") for w in lr_zh2en_high["warnings"])
+                   and any(w.startswith("hedge_shift") for w in hg["warnings"])
+                   and any(w.startswith("negation_shift") for w in ng["warnings"])),
+        }
+
+        # --- v1.4.0：DOCX 材料（zipfile 读 word/document.xml，w:p 切段 + 样式判 heading）---
+        import zipfile as _zf
+        in_dir10 = base / "in_docx"; wk10 = base / "work_docx"; out10 = base / "out_docx"
+        in_dir10.mkdir(parents=True)
+        (in_dir10 / "case.json").write_text(json.dumps({"case_id": "selftest-docx"}), encoding="utf-8")
+        (in_dir10 / "task.md").write_text("# Task\n\n任务说明，不是材料。\n", encoding="utf-8")
+        docx_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body>'
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
+            '<w:r><w:t>1 Introduction</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>This method achieves </w:t></w:r>'
+            '<w:r><w:t>0.97</w:t></w:r><w:r><w:t> accuracy on 3 datasets.</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
+            '<w:r><w:t>References</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>[1] Doe, J. Something. 2020.</w:t></w:r></w:p>'
+            '</w:body></w:document>'
+        )
+        docx_path = in_dir10 / "paper.docx"
+        with _zf.ZipFile(docx_path, "w", _zf.ZIP_DEFLATED) as zf:
+            zf.writestr("word/document.xml", docx_xml)
+        _os.environ[C._ENV_INPUT] = str(in_dir10)
+        _os.environ[C._ENV_WORK] = str(wk10)
+        _os.environ[C._ENV_OUTPUT] = str(out10)
+        kind10, path10, _ = find_material(in_dir10)
+        main(["run"])
+        seg10 = C.read_json(wk10 / "segments.json", {})
+        segs10 = seg10.get("segments", [])
+        docx_types = [s["type"] for s in segs10]
+        docx_texts = [s["text"] for s in segs10]
+        results["docx_material"] = {
+            "kind": kind10,
+            "picked_docx": str(path10).endswith("paper.docx"),
+            "types": docx_types,
+            "text_joined_ok": any("0.97 accuracy on 3 datasets" in t for t in docx_texts),
+            "masked_present": all(s.get("masked_text") and s.get("source_hash") for s in segs10),
+            "ok": (kind10 == "docx" and str(path10).endswith("paper.docx")
+                   and docx_types[:2] == ["heading", "text"]
+                   and any("0.97 accuracy on 3 datasets" in t for t in docx_texts)
+                   and any(t.startswith("[1] Doe") for t in docx_texts)
+                   and all(s.get("masked_text") and s.get("source_hash") for s in segs10)),
         }
     finally:
         for k, v in env_backup.items():

@@ -62,12 +62,14 @@
       "missing": [
         "S0001-003"
       ],
-      "notes": "示例，非正式案例结果"
+      "notes": "示例，非正式案例结果",
+      "skipped": []
     },
     "placeholder_semantics": {
       "not_done": "〔待补:…〕 未做",
       "script_placeholder": "〔未译:…〕 脚本占位",
-      "unsure": "〔存疑:…〕 已译但不确信"
+      "unsure": "〔存疑:…〕 已译但不确信",
+      "masked": "⟪Pn⟫ 译前遮蔽（数字/单位/引用/专名/URL），finalize 按 mask_map 回填；缺一个 = 硬失败"
     }
   },
   "evidence": [
@@ -101,7 +103,8 @@
     "missing": [
       "S0001-003"
     ],
-    "notes": "示例，非正式案例结果"
+    "notes": "示例，非正式案例结果",
+    "skipped": []
   },
   "verification": {
     "checks": [
@@ -177,6 +180,35 @@
         "checked": 3,
         "passed": 3,
         "failed": 0
+      },
+      {
+        "id": "S10",
+        "name": "masked_placeholders_preserved",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S11",
+        "name": "source_hash_ledger",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0,
+        "missing_hashes": 0
+      },
+      {
+        "id": "S12",
+        "name": "length_ratio_review",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "S13",
+        "name": "hedge_negation_shift_review",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
       }
     ],
     "fail_count": 1,
@@ -184,6 +216,8 @@
     "basis_missing": [
       "S0001-002"
     ],
+    "skipped_segments": [],
+    "source_hash_missing": [],
     "glossary_consistency": {
       "total": 1,
       "consistent": 1,

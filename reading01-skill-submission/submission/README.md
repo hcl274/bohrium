@@ -1,6 +1,6 @@
 # scientific-pdf-evidence-extractor
 
-面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.10.11）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单。本包不含官方案例、答案、得分或反馈；`characterization.json` 是本包自带的可复现自查材料，`docs/usage-gain.md` 给出真实案例的“裸 pdftotext 基线 vs 本包”量化对照。
+面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill（v1.11.0）。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单。本包不含官方案例、答案、得分或反馈；`characterization.json` 是本包自带的可复现自查材料，`docs/usage-gain.md` 给出真实案例的“裸 pdftotext 基线 vs 本包”量化对照。
 
 ## 安装与依赖
 
@@ -22,7 +22,7 @@ python3 -B "$SKILL_ROOT/scripts/finalize.py"
 - `primary_result.document_structure`：标题、作者、单位、摘要、章节、表、图、公式、参考文献、脚注、页眉页脚及页码的紧凑清单，直接对应“完整性”检查。
 - `primary_result.document`：完整块序列、阅读顺序、栏号与 bbox、表格网格、图注、公式片段、参考文献和 chrome 计数；正文不按节截断。
 - `extracted_text.md` / `extracted_chrome.md`：视觉顺序正文，以及页眉、页脚、页码和脚注侧车。
-- 表格保留 caption、等长 `rows` 与平行 `cells` 网格（空单元格语义：文本=内容、`""`=有框无文本、`null`=该行无此单元格，几何推断见 `cell_semantics`）、跨页续表页码与关系；公式保留编号、主表达式 `text/normalized_text`、全部原片段 `raw_text` 和逐片段 `components`。多块公式不再清空主表达式，也不把拼接结果冒充完整 LaTeX。
+- 表格保留 caption、等长 `rows` 与平行 `cells` 网格（空单元格语义：文本=内容、`""`=有框无文本、`null`=该行无此单元格，几何推断见 `cell_semantics`）、跨页续表页码与关系；公式保留编号（无编号展示公式 number=None 且 `unlabeled:true`）、主表达式 `text/normalized_text`、全部原片段 `raw_text` 和逐片段 `components`。多块公式不再清空主表达式，也不把拼接结果冒充完整 LaTeX。
 - `evidence`：每条答案有 `field/page/quote/locator/kind`；`finalize.py` 回查原 block、数字来源、派生算术和表格单元格，并为验证通过的 quote 补脚本回查的 `context`（所在 block 原文与 bbox）。未报告答案使用显式 `absence` 证据，不用空值冒充完成。
 - `changes`：解析异常项（乱码页、OCR 兜底、表格几何重建/span 推断、公式符号修复、重叠文本去重、原生库后备）列为 `pending_review`，由 Agent 复审后置 `confirmed`/`corrected`/`dismissed`。
 - `verification`：C1–C8 逐项报告 quote/页码、核心产物、合同与根镜像、结构诊断、答案证据、数字溯源、表格一致性、change_log 复核。
@@ -54,6 +54,8 @@ v1.10.5 新增（bert.pdf arXiv:1810.04805 16 页真实论文回归修复）：�
 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
 R01_FORCE_PDFTOTEXT=1 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
 ```
+
+v1.11.0 新增：稀疏右栏不再吸走栏沟（带内平衡分割 + 两侧 ≥4 词实列文本行守卫，单栏作者栅格/全宽表格不伪装双栏）；无编号展示公式提取（`unlabeled` 标志）；同基线散文+表格行的表注栏侧向救援（GloVe Table 2 恢复）；参考文献区内图注续行不再混入 references、表格格不冒充引文条目（faster-rcnn 参考文献 37→39）。selftest 新增 4 项对应夹具，双模式 pass。
 
 `selftest` 覆盖双栏阅读顺序、2 列表格网格（含空单元格语义）、公式编号、`--pages` 解析预算、17 基础字段正反例与来源 sha256 记录。真实案例的量化对照见 `docs/usage-gain.md`（gpt3.pdf 75 页实测：证据覆盖率、关键答案字符串命中、页眉页脚分离、表格结构、解析预算）；方法边界与失效模式见 `characterization.json`。二者均可随时复跑，数字不是平台正式案例成绩。
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0（2026-12-03）
+
+情报报告 writing08-intel-report.md 未实现项收尾（建议 5 五测链补全 + 建议 6 任务模式分流）：
+
+- **任务模式分流**：`prep` 解析 task.md（+ case.json）判四种模式 `full / related_work_only / rewrite / contribution_check`（`_classify_task_mode`：显式声明 > 结构启发式 required_sections > 关键词 > 默认 full；声明子集模式但 case 明示四段全要、或多组模式词同时命中等冲突/歧义保守退回 full），写入 `task_spec.task_mode` 与 result 顶层 `task_mode`。`check`/`finalize` 按模式启用检查子集：related_work_only 只要求相关工作段、contribution_check 只要求贡献段、rewrite 按任务声明的必写章节（无声明时保守退回四段）；**凡稿件中实际出现的段落，该段内部检查照常执行**——模式只放宽「缺段」，不掩盖已写段落的问题（`_run_checks` 新增 `task_mode` 参数，check 与 selftest 仍共用同一函数）。旧 task_spec 无 task_mode 时 `_task_mode_for` 按输入 task.md 现算一次。
+- **空白五测链**（`derived_from → inference_scope → consequence → target_response → target_evidence`）：gap_response_map 链接对象增补可选五字段（均为来源引用/文本锚点）；`_gap_chain_checks` 对「出现五字段任一」的链接核验链条完整性——起点/终点缺失 → fail（`gap_chain_start_missing` / `gap_chain_end_missing`），中间环节断裂 → warn（`gap_chain_broken`）；五字段全缺的旧链接不强制、不报。
+- **执行口径成文**：SKILL.md Validation 第 5 条（空白两票制：三处取票顺序 + 逐票词面交集口径）、第 7 条（动词强度：贡献句最高级 − 证据侧最高级 ≥2 即拦，proposes≠improves）改写为可复核的执行口径；prompts.md 动词表升级为「成稿提示」（8 类 + 写法口径），并新增五测链字段说明。
+- selftest 新增 3 组夹具：`task_mode_fixture`（4 模式判定 + 冲突/歧义退回 full）、`task_mode_check_fixture`（子集模式不强制缺段 / 已写空白段照查 / rewrite 按声明章节）、`gap_chain_fixture`（完整链不报 / 中间断裂 warn / 起点与终点缺失 fail / 旧链接不报）。
+- 回归：skill-tests3/writing08 全部 5 个 harness（r3/r4/r5/r6/v14）通过；harness_r6（CLIP/MoCo/BYOL）baseline fail=0 warn=0 不劣化。
+- 版本字符串：`intro.py`/`_common.py` `__version__ = "1.5.0"`；SKILL.md `version`、README 标题同步。
+
 ## 1.4.5（2026-12-03）
 
 修复（skill-tests3/writing08 第六轮新论文自测，CLIP / MoCo / BYOL 真实全文素材诊断的 1 个「空白两票制」假阴性）：

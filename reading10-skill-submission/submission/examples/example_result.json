@@ -4,13 +4,40 @@
   "status": "partial",
   "summary": "结构化笔记：2 节已笔记，核心章节覆盖 0.667，通过校验引文 2，论文卡片缺字段 []，知识点 3 条。",
   "artifacts": [
-    {"path": "outputs/notes.md", "kind": "output"},
-    {"path": "outputs/knowledge.jsonl", "kind": "output"},
-    {"path": "outputs/extraction_index.json", "kind": "output"},
-    {"path": "outputs/extracted_text.md", "kind": "output"}
+    {
+      "path": "outputs/notes.md",
+      "kind": "output"
+    },
+    {
+      "path": "outputs/knowledge.jsonl",
+      "kind": "output"
+    },
+    {
+      "path": "outputs/notes.tsv",
+      "kind": "output"
+    },
+    {
+      "path": "outputs/notes.jats.xml",
+      "kind": "output"
+    },
+    {
+      "path": "outputs/validation.json",
+      "kind": "output"
+    },
+    {
+      "path": "outputs/extraction_index.json",
+      "kind": "output"
+    },
+    {
+      "path": "outputs/extracted_text.md",
+      "kind": "output"
+    }
   ],
   "primary_result": {
-    "document": {"title": "A Demo Paper", "pages": 1},
+    "document": {
+      "title": "A Demo Paper",
+      "pages": 1
+    },
     "paper_card": {
       "research_question": "如何检测双栏论文的阅读顺序",
       "data": "两个基准数据集",
@@ -20,14 +47,40 @@
       "conclusion": "方法有效"
     },
     "sections": [
-      {"id": "sec-001", "heading": "Front matter", "page": 1, "is_core": false, "noted": false},
-      {"id": "sec-002", "heading": "Introduction", "page": 1, "is_core": true, "noted": true},
-      {"id": "sec-003", "heading": "Methods", "page": 1, "is_core": true, "noted": true}
+      {
+        "id": "sec-001",
+        "heading": "Front matter",
+        "page": 1,
+        "is_core": false,
+        "noted": false
+      },
+      {
+        "id": "sec-002",
+        "heading": "Introduction",
+        "page": 1,
+        "is_core": true,
+        "noted": true
+      },
+      {
+        "id": "sec-003",
+        "heading": "Methods",
+        "page": 1,
+        "is_core": true,
+        "noted": true
+      }
     ],
     "knowledge_points": 3,
-    "coverage": {"core_sections_total": 2, "core_sections_noted": 2, "core_coverage": 1.0,
-                 "noted_sections": 2, "required": 2, "done": 2, "rate": 1.0,
-                 "missing": [], "notes": "示例，非正式案例结果"}
+    "coverage": {
+      "core_sections_total": 2,
+      "core_sections_noted": 2,
+      "core_coverage": 1.0,
+      "noted_sections": 2,
+      "required": 2,
+      "done": 2,
+      "rate": 1.0,
+      "missing": [],
+      "notes": "示例，非正式案例结果"
+    }
   },
   "evidence": [
     {
@@ -40,31 +93,172 @@
     }
   ],
   "sources": [
-    {"id": "S1", "file": "/input/paper.pdf", "kind": "pdf", "pages": 1, "readable": true, "text_layer": true}
+    {
+      "id": "S1",
+      "file": "/input/paper.pdf",
+      "kind": "pdf",
+      "pages": 1,
+      "readable": true,
+      "text_layer": true,
+      "read_status": "read",
+      "garbled_pages": []
+    }
   ],
-  "coverage": {"core_sections_total": 2, "core_sections_noted": 2, "core_coverage": 1.0,
-               "noted_sections": 2, "required": 2, "done": 2, "rate": 1.0,
-               "missing": [], "notes": "示例，非正式案例结果"},
+  "coverage": {
+    "core_sections_total": 2,
+    "core_sections_noted": 2,
+    "core_coverage": 1.0,
+    "noted_sections": 2,
+    "required": 2,
+    "done": 2,
+    "rate": 1.0,
+    "missing": [],
+    "notes": "示例，非正式案例结果"
+  },
   "verification": {
-    "checks": [{"section": "sec-003", "quote_ok": true, "anchor": "P1-S3-Para1", "anchor_state": "verified_page"}],
+    "checks": [
+      {
+        "section": "sec-003",
+        "quote_ok": true,
+        "anchor": "P1-S3-Para1",
+        "anchor_state": "verified_page"
+      }
+    ],
     "check_summary": [
-      {"id": "C1", "name": "quote_verbatim_match", "checked": 2, "passed": 2, "failed": 0},
-      {"id": "C2", "name": "anchor_verified", "checked": 2, "passed": 2, "failed": 0},
-      {"id": "C3", "name": "paper_card_six_fields", "checked": 6, "passed": 6, "failed": 0}
+      {
+        "id": "C1",
+        "name": "quote_verbatim_match",
+        "checked": 2,
+        "passed": 2,
+        "failed": 0
+      },
+      {
+        "id": "C2",
+        "name": "anchor_verified",
+        "checked": 2,
+        "passed": 2,
+        "failed": 0
+      },
+      {
+        "id": "C3",
+        "name": "paper_card_six_fields",
+        "checked": 6,
+        "passed": 6,
+        "failed": 0
+      }
     ],
     "warnings": [],
-    "contract_check": {"checked": 1, "passed": true, "missing": []},
+    "contract_check": {
+      "checked": 1,
+      "passed": true,
+      "missing": []
+    },
     "fail_count": 0,
-    "warn_count": 0
+    "warn_count": 0,
+    "wrong_page_repairs": 0,
+    "unverifiable_count": 0,
+    "validation": {
+      "requirements_matrix": {
+        "total": 5,
+        "met": 5,
+        "partial": 0,
+        "missing": 0,
+        "counts_consistent": true
+      },
+      "coverage_recompute": {
+        "done": 2,
+        "required": 2,
+        "rate": 1.0,
+        "rate_consistent": true
+      },
+      "evidence_consistency": {
+        "result_entries": 1,
+        "check_matched": 1,
+        "consistent": true
+      },
+      "tsv": {
+        "rows": 15,
+        "expected": 15,
+        "consistent": true
+      },
+      "jats": {
+        "written": true
+      },
+      "double_dump_byte_identical": true
+    }
   },
   "missing_information": [
-    {"field": "coverage.noted_sections", "reason": "已笔记章节 2 少于最低要求 3", "severity": "required"}
+    {
+      "field": "coverage.noted_sections",
+      "reason": "已笔记章节 2 少于最低要求 3",
+      "severity": "required"
+    }
   ],
   "uncertainty": [],
   "pending_human": [],
   "errors": [],
   "degradations": [],
-  "changes": [{"step": "finalize", "summary": "示例，非正式案例结果"}],
-  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {"_common": "1.2.0", "notes": "1.3.2"}},
-  "output_contract": {}
+  "changes": [
+    {
+      "step": "finalize",
+      "summary": "示例，非正式案例结果"
+    }
+  ],
+  "runtime": {
+    "requests": 0,
+    "elapsed_seconds": 0,
+    "script_versions": {
+      "_common": "1.3.0",
+      "notes": "1.4.0"
+    }
+  },
+  "output_contract": {},
+  "requirements": {
+    "items": [
+      {
+        "requirement_id": "R1",
+        "text": "论文卡片六字段齐全",
+        "status": "met",
+        "answered_in": "result.json#primary_result.paper_card"
+      },
+      {
+        "requirement_id": "R2",
+        "text": "每条论断带 quote 与锚点",
+        "status": "met",
+        "answered_in": "output/notes.md（evidence[].quote @ anchor）"
+      },
+      {
+        "requirement_id": "R3",
+        "text": "数值要点与原文一致：0.97",
+        "status": "met",
+        "answered_in": "output/notes.md"
+      },
+      {
+        "requirement_id": "R4",
+        "text": "抽取 knowledge_points 带 aliases",
+        "status": "met",
+        "answered_in": "output/knowledge.jsonl"
+      },
+      {
+        "requirement_id": "R5",
+        "text": "未报告/未覆盖/无法判断三分类区分",
+        "status": "met",
+        "answered_in": "output/notes.md"
+      }
+    ],
+    "total": 5,
+    "met": 5,
+    "partial": 0,
+    "missing": 0,
+    "counts_consistent": true,
+    "source": "task.md（finalize 前解析，逐条机械判定）",
+    "notes": "示例，非正式案例结果"
+  },
+  "main_result": {
+    "title": "A Demo Paper",
+    "core_method": "投影轮廓法检测栏缝。",
+    "key_results": "准确率 0.97。",
+    "main_limitations": "〔未报告〕。",
+    "source": "result.json#primary_result.paper_card（notes 头部六字段，1-2 句裁剪）"
+  }
 }

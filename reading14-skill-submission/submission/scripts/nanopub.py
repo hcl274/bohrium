@@ -8,18 +8,27 @@
 三段式：assertions.json（断言+证据）/ provenance.json（来源元数据）/ publication.json（标识符版本）。
 
 子命令：
-  extract   解析 PDF/TXT/MD/DOCX/HTML/内嵌正文，切段（page+para+section）、抽元数据
-            → segments.json + publication.json + provenance.json
-  schema    打印 schema 与受控谓词词表（供 agent 参考）
+  extract   解析 PDF/TXT/MD/DOCX/HTML/内嵌正文，切段（page+para+section）、抽元数据，
+            并按结果动词/数字/因果标记挖掘候选断言源句（top-k）→ segments.json +
+            candidates.json + publication.json + provenance.json
+  schema    打印 schema 与受控谓词词表（含方向/弱关系元数据，供 agent 参考）
   check     校验 assertions.json（合并 part_*.json）：必填字段、id 唯一、谓词受控、quote 逐字、
-            locator 页/段有效、confidence 与 basis 自洽；产出 detail verification.json
-  selftest  跑负例夹具 + 20 条 demo 断言逐字回归，确认 check 能捕获结构错误
+            locator 页/段有效、confidence 与 basis 自洽 + 原子性质量检查（compound_predicate /
+            contrast_bundled / claim_too_long / many_numbers / number_not_in_any_quote /
+            duplicate_claim）+ 否定/情态/条件/比较丢失（V14–V17）与相关≠因果（V18）语义检查；
+            产出 detail verification.json
+  contract  把每条证据 quote 自动收缩到最小支持子句（以标点/连词为界，保住断言中出现的词）；
+            --apply 时把收缩结果写回 work/assertions.json
+  review    登记「保留警告 + 理由」（--id/--problem/--keep/--reason），finalize 时写入 result
+  selftest  跑负例夹具 + 20 条 demo 断言逐字回归，确认 check 能捕获结构与语义错误
   demo      demo_paper.md + demo_assertions.json 端到端跑一遍（合成样例，非正式案例结果）
-  finalize  无条件组装三段式 + result.json（16 字段，含契约 compliant 的 verification/evidence/coverage）
+  finalize  无条件组装三段式 + result.json（16 字段，含契约 compliant 的 verification/evidence/coverage），
+            并导出 graph.trig（命名图 + T01–T10 结构自检）、claims.jsonl、nanopub.jsonld；
+            quote 补 char_start/char_end 字节区间
 
-用法：python3 nanopub.py extract|schema|check|selftest|demo|finalize
+用法：python3 nanopub.py extract|schema|check|contract|review|selftest|demo|finalize
 
-版本：1.1.10
+版本：1.2.0
 """
 
 from __future__ import annotations
@@ -32,6 +41,8 @@ import time
 from pathlib import Path
 
 import _common as C
+
+VERSION = "1.2.0"
 
 
 def _try_import_fitz():
@@ -1004,13 +1015,21 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
 
     wk_dir.mkdir(parents=True, exist_ok=True)
     C.write_json(wk_dir / "segments.json", {"meta": meta, "segments": segments})
+    # v1.2.0：候选句挖掘 —— 按结果动词/数字/因果标记打分取 top-k，作为断言候选源。
+    try:
+        top_k = int(os.environ.get("NANOPUB_CANDIDATE_TOP_K", "10"))
+    except ValueError:
+        top_k = 10
+    candidates = mine_candidates(segments, top_k=top_k)
+    C.write_json(wk_dir / "candidates.json", {"top_k": top_k, "count": len(candidates),
+                                              "candidates": candidates})
     out_dir.mkdir(parents=True, exist_ok=True)
     # publication.json: identifiers/version only; paper metadata lives in provenance.json
     C.write_json(out_dir / "publication.json", {"id": f"np-{C.find_case_id(case) or 'case'}",
-                                                "version": "1.1.10",
+                                                "version": VERSION,
                                                 "license": "MIT", "generated_at": C._now(),
                                                 "schema_version": "nanopub/v1"})
-    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": "1.1.10",
+    prov = {"paper": pub, "extraction": {"tool": "nanopub.py", "version": VERSION,
                                          "date": C._now(), "source_file": meta["file"]}}
     C.write_json(out_dir / "provenance.json", prov)
     full_text = "\n".join(s["text"] for s in segments)
@@ -1037,14 +1056,671 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
             "authors kept empty (see provenance.paper.authors_note), nothing fabricated",
             "extract.meta",
         )
-    return {"meta": meta, "segments": segments, "full_text": full_text}
+    return {"meta": meta, "segments": segments, "full_text": full_text,
+            "candidates": len(candidates)}
 
 
 def cmd_schema(skill_root: Path) -> None:
     schema = C.read_json(skill_root / "resources" / "schema.json", {})
     predicates = C.read_json(skill_root / "resources" / "predicates.json", {})
-    print(json.dumps({"schema": schema, "predicates": list(predicates.get("predicates", {}).keys())},
+    print(json.dumps({"schema": schema, "predicates": predicates.get("predicates", {})},
                      ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# v1.2.0 原子性质检 + 语义保真（V14–V18 风格）+ 候选句挖掘 + quote 收缩 +
+# TriG/JSON-LD 导出 + 字节区间 + warning 登记
+# ---------------------------------------------------------------------------
+
+# 数字 = 独立的数字 token（小数/千分位可），不吞 R50 / top-1 / IN-1M 等
+# 字母数字混排 token（避免把模型名/协议名里的数字当断言数据）。
+_NUMBER_RE = re.compile(r"(?<![\w-])\d+(?:[.,:]\d+)*(?![\w-])")
+
+_NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|neither|nor|without|cannot|can't)\b", re.IGNORECASE)
+_MODALITY_RE = re.compile(
+    r"\b(?:may|might|could|can|suggest(?:s|ed)?|suggesting|likely|potentially|"
+    r"appear(?:s)?\s+to|indicat(?:es?|ed))\b", re.IGNORECASE)
+_CONDITIONAL_RE = re.compile(
+    r"\b(?:if|when|under|unless|given\s+that|provided)\b", re.IGNORECASE)
+_COMPARISON_RE = re.compile(
+    r"\b(?:than|versus|vs\.?|compare(?:s|d)?|compared\s+(?:to|with)|outperform(?:s|ed|ing)?|"
+    r"surpass(?:es|ed|ing)?|better|worse|superior|inferior|higher|lower|larger|smaller|beyond)\b",
+    re.IGNORECASE)
+# 对比双方捆在一条（warn 提示拆分）；不含 "compared to/with"（单边相对句是合法表达）。
+_CONTRAST_RE = re.compile(
+    r"\b(?:whereas|while|in\s+contrast|versus|vs\.?|but|however|"
+    r"on\s+the\s+other\s+hand|although|though)\b", re.IGNORECASE)
+# "and + 结果动词" 式并列谓语（warn 提示拆分）。
+_COMPOUND_RE = re.compile(
+    r"\band\s+(?:also\s+)?(?:propose(?:s|d)?|present(?:s|ed)?|achieve(?:s|d)?|report(?:s|ed)?|"
+    r"show(?:s|n)?|find(?:s)?|found|improve(?:s|d)?|reduce(?:s|d)?|outperform(?:s|ed)?|"
+    r"cause(?:s|d)?|lead(?:s)?\s+to|demonstrate(?:s|d)?|evaluate(?:s|d)?|compare(?:s|d)?|"
+    r"use(?:s|d)?|require(?:s|d)?|measure(?:s|d)?|generalize(?:s|d)?|is\s+limited)\b",
+    re.IGNORECASE)
+# quote 中的因果标记（支持 causes 类强关系；含 decouples 等无介词因果动词）。
+_CAUSAL_QUOTE_RE = re.compile(
+    r"\b(?:cause(?:s|d)?|lead(?:s)?\s+to|leading\s+to|result(?:s)?\s+in|resulting\s+in|"
+    r"due\s+to|because|induce(?:s|d)?|enable(?:s|d)?|drive(?:s|n)?|boost(?:s|ed)?|"
+    r"improve(?:s|d)?|reduce(?:s|d)?|increase(?:s|d)?|decrease(?:s|d)?|decouple(?:s|d)?)\b",
+    re.IGNORECASE)
+# quote 只有相关词、没有因果词时，断言不得写因果（V18）。
+_CORRELATIONAL_RE = re.compile(
+    r"\b(?:associat(?:e|es|ed|ion|ions)|correlat(?:e|es|ed|ion|ions)|"
+    r"related\s+to|linked\s+to)\b", re.IGNORECASE)
+# 断言侧的因果表达（谓词 causes 或这些词）。
+_CAUSAL_CLAIM_RE = re.compile(
+    r"\bcause(?:s|d)?\b|\blead(?:s)?\s+to\b|\binduce(?:s|d)?\b|\bdue\s+to\b", re.IGNORECASE)
+
+# 候选句挖掘的结果动词表（present 形态的动词，不匹配 "the present work"）。
+_RESULT_VERB_RE = re.compile(
+    r"\b(?:show(?:s|ed|n)?|demonstrat(?:e|es|ed)|achiev(?:e|es|ed)|obtain(?:s|ed)?|"
+    r"report(?:s|ed)?|find(?:s)?|found|outperform(?:s|ed)?|improv(?:e|es|ed)|"
+    r"reduc(?:e|es|ed)|propos(?:e|es|ed)|introduc(?:e|es|ed)|suggest(?:s|ed)?|"
+    r"indicat(?:es?|ed)|reach(?:es|ed)?|attain(?:s|ed)?|evaluat(?:e|es|ed)|"
+    r"measur(?:e|es|ed)|compar(?:e|es|ed)|establish(?:es|ed)?)\b", re.IGNORECASE)
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _claim_text(a: dict) -> str:
+    """断言全文（原子性/语义检查的扫描面）：subject+predicate+object+conditions。"""
+    return " ".join(str(a.get(k) or "") for k in ("subject", "predicate", "object", "conditions")).strip()
+
+
+def _jaccard(toks_a: set, toks_b: set) -> float:
+    union = len(toks_a | toks_b)
+    return len(toks_a & toks_b) / union if union else 0.0
+
+
+def _duplicate_claim_pairs(assertions: list) -> list:
+    """Jaccard≥0.85 的断言对（去除停用词后的 token 集合；并集 <5 token 的小断言跳过）。"""
+    texts = [_claim_text(a) for a in assertions if isinstance(a, dict)]
+    toks = [set(_key_tokens(t)) for t in texts]
+    pairs = []
+    for i in range(len(toks)):
+        for j in range(i + 1, len(toks)):
+            if len(toks[i] | toks[j]) < 5:
+                continue
+            sim = _jaccard(toks[i], toks[j])
+            if sim >= 0.85:
+                pairs.append((i, j, sim))
+    return pairs
+
+
+def _score_sentence(sent: str):
+    """候选句打分：结果动词 +2、因果 +2、数字每个 +1（封顶 3）、比较 +1、否定 +1。"""
+    score = 0
+    markers = []
+    if _RESULT_VERB_RE.search(sent):
+        score += 2
+        markers.append("result_verb")
+    nums = _NUMBER_RE.findall(sent)
+    if nums:
+        score += min(3, len(nums))
+        markers.append("number:" + ",".join(nums[:3]))
+    if _CAUSAL_QUOTE_RE.search(sent):
+        score += 2
+        markers.append("causal")
+    if _COMPARISON_RE.search(sent):
+        score += 1
+        markers.append("comparison")
+    if _NEGATION_RE.search(sent):
+        score += 1
+        markers.append("negation")
+    return score, markers
+
+
+def mine_candidates(segments: list, top_k: int = 10) -> list:
+    """从切段结果按结果动词/数字/因果标记给句子打分，取 top-k 作为候选断言源句。"""
+    units = []
+    order = 0
+    for s in segments:
+        if not isinstance(s, dict):
+            continue
+        text = s.get("text") or ""
+        for piece in text.split("\n"):
+            piece = piece.strip()
+            if not piece:
+                continue
+            sents = _SENTENCE_SPLIT_RE.split(piece)
+            for sent in sents:
+                sent = sent.strip()
+                if not sent:
+                    continue
+                if len(sent) > 600:
+                    cur = ""
+                    for part in re.split(r"(?<=[,;])\s+", sent):
+                        if cur and len(cur) + len(part) > 500:
+                            units.append((s, cur, order))
+                            order += 1
+                            cur = part
+                        else:
+                            cur = (cur + " " + part).strip()
+                    if cur:
+                        units.append((s, cur, order))
+                        order += 1
+                else:
+                    units.append((s, sent, order))
+                    order += 1
+    candidates = []
+    for s, sent, ord_ in units:
+        score, markers = _score_sentence(sent)
+        if score <= 0:
+            continue
+        candidates.append({
+            "sentence": sent, "score": score, "markers": markers,
+            "segment_id": s.get("id"), "page": s.get("page"), "para": s.get("para"),
+            "section": s.get("section"), "order": ord_,
+        })
+    candidates.sort(key=lambda c: (-c["score"], c["order"]))
+    kept = candidates[:max(0, int(top_k))]
+    for i, c in enumerate(kept, start=1):
+        c["id"] = f"cand-{i:04d}"
+    return kept
+
+
+# ---- quote 自动收缩（最小支持子句） ----------------------------------------
+
+_CONTRACT_BOUNDARY_RE = re.compile(
+    r"([,;:]\s+|\s+(?:and|but|which|where|when|whereas|although|though|because|since|"
+    r"suggesting|yielding|leading|showing|indicating)\s+)")
+_LEADING_CONNECTOR_RE = re.compile(
+    r"^(?:[,;:]\s+|\s*(?:and|but|which|where|when|whereas|although|though|because|since|"
+    r"suggesting|yielding|leading|showing|indicating)\s+)")
+# quote 收缩时：这类单 token 元引用主语（this work / our study…）的 token 不作必需词，
+# 断言语义锚点在其 object，避免被段落后部的同名泛词（future work 等）拉宽收缩窗口。
+_GENERIC_SUBJECT_TOKENS = {"work", "paper", "study", "authors", "author", "researchers", "we"}
+
+
+def _required_tokens(a: dict, sentence: str) -> list:
+    """断言在句中的必需词：subject/object 关键 token + 数字 + 否定/情态/条件/比较/因果标记词。
+
+    通用元引用主语（this work/paper/study…）的关键 token 不作为必需词（其语义锚点在 object）；
+    纯数字 token 交给 _NUMBER_RE 精确处理（避免 "60.6" 被拆成 "60"）。
+    """
+    s = str(a.get("subject") or "")
+    o = str(a.get("object") or "")
+    sent_l = sentence.lower()
+    sent_toks = set(re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", sent_l))
+    s_toks = _key_tokens(s)
+    o_toks = _key_tokens(o)
+    skip_subject = len(s_toks) == 1 and s_toks[0] in _GENERIC_SUBJECT_TOKENS
+    req = []
+    for t in o_toks + ([] if skip_subject else s_toks):
+        if t.isdigit():
+            continue  # 数字由 _NUMBER_RE 精确匹配
+        if t in sent_toks:
+            req.append(t)
+    for num in _NUMBER_RE.findall(f"{s} {o}"):
+        if re.search(r"(?<![\w-])" + re.escape(num) + r"(?![\w-])", sent_l):
+            req.append(num)
+    for rx in (_NEGATION_RE, _MODALITY_RE, _CONDITIONAL_RE, _COMPARISON_RE, _CAUSAL_QUOTE_RE):
+        for m in rx.findall(f"{s} {o}"):
+            for w in re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", str(m).lower()):
+                if w in sent_toks:
+                    req.append(w)
+    return list(dict.fromkeys(req))
+
+
+def _minimal_clause(sentence: str, required: list):
+    """在句中以标点/连词为界找覆盖全部必需词的最小连续子句窗；窗非句首时剥掉引导连词。
+
+    必需词分两类：普通 token（token 集合包含判据）与数字（正则判据，
+    因为 "60.6" 会被 token 化拆成 "60"+"6"）。
+    """
+    if not sentence or not required:
+        return None
+    parts = _CONTRACT_BOUNDARY_RE.split(sentence)
+    chunks, pending = [], ""
+    for k, part in enumerate(parts):
+        if k % 2 == 1:
+            pending += part
+        elif part:
+            chunks.append(pending + part)
+            pending = ""
+    if not chunks:
+        return None
+    chunk_toks = [set(re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", c.lower())) for c in chunks]
+    req_toks = {str(t).lower() for t in required if t and not re.fullmatch(r"\d+(?:[.,:]\d+)*", str(t))}
+    req_nums = [str(t).lower() for t in required if t and re.fullmatch(r"\d+(?:[.,:]\d+)*", str(t))]
+    best = None
+    for i in range(len(chunks)):
+        cov = set()
+        for j in range(i, len(chunks)):
+            cov |= chunk_toks[j]
+            if not req_toks <= cov:
+                continue
+            win = "".join(chunks[i:j + 1]).lower()
+            if not all(re.search(r"(?<![\w-])" + re.escape(num) + r"(?![\w-])", win) for num in req_nums):
+                continue
+            if best is None or (j - i) < (best[1] - best[0]):
+                best = (i, j)
+            break
+    if best is None:
+        return None
+    text = "".join(chunks[best[0]:best[1] + 1]).strip()
+    if best[0] > 0:
+        # 连续剥掉开头的标点/连词分隔（", suggesting that…" → "that…" → "…"），
+        # 再剥掉从句引导词 that。
+        changed = True
+        while changed:
+            new = _LEADING_CONNECTOR_RE.sub("", text)
+            changed = (new != text)
+            text = new
+        text = re.sub(r"^that\s+", "", text)
+    return text.strip(" \t,;")
+
+
+def _norm_char(ch: str) -> str:
+    """单字符归一化（与 _common.normalize_quote 同构：NFKC + 弯引号/破折号映射）。"""
+    import unicodedata
+    nf = unicodedata.normalize("NFKC", ch)
+    out = []
+    for c in nf:
+        if c in "\u2018\u2019":
+            c = "'"
+        elif c in "\u201c\u201d":
+            c = '"'
+        elif c in "\u2013\u2014":
+            c = "-"
+        out.append(c)
+    return "".join(out)
+
+
+def _char_map_normalize(raw: str, hyphen_mode: str):
+    """逐字符模拟 normalize_quote（hyphen_removed/hyphen_kept 两种连字符形态）。
+
+    返回 (规范化文本, index_map)：index_map[i] = 规范化第 i 个字符在 raw 中的字符下标，
+    用于把规范化文本里的匹配区间映射回 raw 的字节区间。
+    """
+    out, cmap = [], []
+    i, n = 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        nxt = raw[i + 1] if i + 1 < n else ""
+        if ch == "-" and nxt in " \t\n\r":
+            if hyphen_mode == "hyphen_kept":
+                out.append("-")
+                cmap.append(i)
+            i += 1
+            while i < n and raw[i] in " \t\n\r":
+                i += 1
+            continue
+        nf = _norm_char(ch)
+        if not nf:
+            i += 1
+            continue
+        if nf.isspace():
+            if not out or out[-1] != " ":
+                out.append(" ")
+                cmap.append(i)
+            i += 1
+            continue
+        for c in nf:
+            out.append(c)
+            cmap.append(i)
+        i += 1
+    return "".join(out), cmap
+
+
+def _quote_byte_span(quote: str, raw: str):
+    """quote 在 raw 段落文本中的 UTF-8 字节区间 (char_start, char_end)；找不到返回 (None, None)。"""
+    if not quote or not raw:
+        return None, None
+    for mode, qnorm in (("hyphen_removed", C.normalize_quote(quote)),
+                        ("hyphen_kept", C.normalize_quote_hyphen_kept(quote))):
+        nraw, cmap = _char_map_normalize(raw, mode)
+        idx = nraw.find(qnorm)
+        if idx < 0:
+            continue
+        end_i = idx + len(qnorm) - 1
+        start = cmap[idx]
+        end = (cmap[end_i] + 1) if end_i < len(cmap) else len(raw)
+        bs = len(raw[:start].encode("utf-8"))
+        be = len(raw[:end].encode("utf-8"))
+        if be > bs:
+            return bs, be
+    return None, None
+
+
+def _locate_sentence(raw: str, quote: str):
+    """在段落原始文本里定位 quote，并返回 (所在句, start, end)（规范化坐标系）；找不到返回 (None,None,None)。"""
+    for mode, qnorm in (("hyphen_removed", C.normalize_quote(quote)),
+                        ("hyphen_kept", C.normalize_quote_hyphen_kept(quote))):
+        nraw, _cmap = _char_map_normalize(raw, mode)
+        idx = nraw.find(qnorm)
+        if idx < 0:
+            continue
+        end = idx + len(qnorm)
+        sent_start = 0
+        for m in re.finditer(r"[.!?]\s+", nraw[:idx]):
+            sent_start = m.end()
+        sent_end = len(nraw)
+        # quote 以句末标点结尾（且其后是空白/文本结束）→ 所在句到此为止，不再向后吞句。
+        if qnorm and qnorm[-1] in ".!?" and (end >= len(nraw) or nraw[end] == " "):
+            sent_end = end
+        else:
+            m2 = re.search(r"[.!?]\s+", nraw[end:])
+            if m2:
+                sent_end = end + m2.end()
+        return nraw[sent_start:sent_end].strip(), idx, end
+    return None, None, None
+
+
+def cmd_contract(wk_dir: Path, skill_root: Path, result: dict, argv=None) -> None:
+    """把每条证据 quote 收缩到最小支持子句；--apply 时写回 work/assertions.json。
+
+    收缩后的 quote 仍是原文连续子串（逐字保证不变）；只输出建议时写
+    work/contracted_quotes.json，不修改任何断言草稿。
+    """
+    argv = list(argv or [])
+    apply_flag = "--apply" in argv
+    data = _load_assertions(wk_dir)
+    assertions = data.get("assertions", [])
+    evidence = data.get("evidence", [])
+    segments_data = C.read_json(wk_dir / "segments.json", {})
+    segments = segments_data.get("segments", []) if isinstance(segments_data, dict) else []
+    para_texts = {}
+    for s in segments:
+        if isinstance(s, dict):
+            para_texts.setdefault((s.get("page"), s.get("para")), []).append(s.get("text") or "")
+    full_text = "\n".join(s.get("text", "") for s in segments if isinstance(s, dict))
+    a_by_ev = {}
+    for a in assertions:
+        if not isinstance(a, dict):
+            continue
+        for eid in a.get("evidence_ids") or []:
+            a_by_ev.setdefault(eid, []).append(a.get("id"))
+
+    suggestions = []
+    merged_evidence = []
+    for e in evidence:
+        if not isinstance(e, dict):
+            merged_evidence.append(e)
+            continue
+        e = dict(e)
+        eid = e.get("id")
+        loc = e.get("locator") or {}
+        raw = "\n".join(para_texts.get((loc.get("page"), loc.get("paragraph")), []))
+        rec = {"evidence_id": eid, "original": e.get("quote", ""), "contracted": None,
+               "changed": False, "note": ""}
+        if not raw:
+            rec["note"] = "quote_not_located_in_locator_paragraph"
+            suggestions.append(rec)
+            merged_evidence.append(e)
+            continue
+        sentence, _idx, _end = _locate_sentence(raw, e.get("quote", ""))
+        if sentence is None:
+            rec["note"] = "quote_not_located"
+            suggestions.append(rec)
+            merged_evidence.append(e)
+            continue
+        required = []
+        for a in assertions:
+            if isinstance(a, dict) and eid in (a.get("evidence_ids") or []):
+                required.extend(_required_tokens(a, sentence))
+        required = list(dict.fromkeys(required))
+        contracted = _minimal_clause(sentence, required)
+        qn = C.normalize_quote(e.get("quote", ""))
+        # 收缩结果不允许比原 quote 更长（最小窗必须覆盖的必需词都在原 quote 之外时，
+        # 保守保留原 quote，不反向扩张）。
+        if contracted and len(contracted) > len(qn):
+            rec["note"] = "already_minimal_window_longer_kept_original"
+            suggestions.append(rec)
+            merged_evidence.append(e)
+            continue
+        if not contracted or contracted == qn:
+            rec["note"] = "already_minimal" if contracted else "no_minimal_clause"
+            suggestions.append(rec)
+            merged_evidence.append(e)
+            continue
+        matched, forms = C.quote_match(contracted, full_text)
+        if not matched:
+            rec["note"] = "contracted_not_verbatim_kept_original"
+            suggestions.append(rec)
+            merged_evidence.append(e)
+            continue
+        rec["contracted"] = contracted
+        rec["changed"] = True
+        rec["match_forms"] = forms
+        rec["note"] = "ok"
+        suggestions.append(rec)
+        if apply_flag:
+            e["quote"] = contracted
+        merged_evidence.append(e)
+
+    C.write_json(wk_dir / "contracted_quotes.json", {"applied": apply_flag, "suggestions": suggestions})
+    if apply_flag:
+        C.write_json(wk_dir / "assertions.json", {"assertions": assertions, "evidence": merged_evidence})
+    n_changed = sum(1 for s in suggestions if s["changed"])
+    print(json.dumps({"status": "ok", "applied": apply_flag, "evidence": len(suggestions),
+                      "contracted": n_changed}, ensure_ascii=False))
+
+
+def cmd_review(wk_dir: Path, result: dict, argv=None) -> None:
+    """登记「保留警告 + 理由」；finalize 时写入 result.warning_reviews。"""
+    argv = list(argv or [])
+    path = wk_dir / "warning_reviews.json"
+    data = C.read_json(path, {})
+    reviews = (data.get("reviews") or []) if isinstance(data, dict) else []
+    if "--list" in argv:
+        print(json.dumps({"reviews": reviews}, ensure_ascii=False))
+        return
+
+    def flag(name, default=None):
+        if name in argv:
+            i = argv.index(name)
+            if i + 1 < len(argv):
+                return argv[i + 1]
+        return default
+
+    rid = flag("--id")
+    problem = flag("--problem")
+    reason = flag("--reason")
+    keep = "--keep" in argv and "--ignore" not in argv
+    if not rid or not reason:
+        print(json.dumps({"status": "error",
+                          "error": "usage: review --id <id> [--problem P] --keep|--ignore --reason R | --list"},
+                         ensure_ascii=False))
+        return
+    reviews.append({"id": rid, "problem": problem, "keep": bool(keep),
+                    "reason": reason, "at": C._now()})
+    C.write_json(path, {"reviews": reviews})
+    print(json.dumps({"status": "ok", "reviewed": reviews[-1], "total": len(reviews)}, ensure_ascii=False))
+
+
+# ---- TriG / JSON-LD 导出 ----------------------------------------------------
+
+def _trig_literal(s) -> str:
+    s = "" if s is None else str(s)
+    return '"' + (s.replace("\\", "\\\\").replace('"', '\\"')
+                   .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")) + '"'
+
+
+def _safe_term(s) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", str(s or ""))
+
+
+def _build_trig(assertions: list, evidence: list, publication: dict, provenance: dict) -> str:
+    """生成四命名图 TriG：Head（np:Nanopublication）+ Assertion + Provenance + Pubinfo。"""
+    pub = publication or {}
+    base = f"https://example.org/nanopub/{_safe_term(pub.get('id') or 'unknown')}"
+    L = []
+    L.append("@prefix np: <http://www.nanopub.org/nschema#> .")
+    L.append("@prefix ex: <http://example.org/nanopub/terms#> .")
+    L.append(f"@prefix this: <{base}#> .")
+    L.append("")
+    L.append("this:Head {")
+    L.append("    this:Head a np:Nanopublication ;")
+    L.append("        np:hasPublicationInfo this:Pubinfo ;")
+    L.append("        np:hasProvenance this:Provenance ;")
+    if assertions:
+        uris = " ,\n            ".join(f"this:a-{i:04d}" for i in range(len(assertions)))
+        L.append(f"        np:hasAssertion {uris} .")
+    else:
+        L.append("        np:hasAssertion ex:none .")
+    L.append("}")
+    L.append("")
+    L.append("this:Assertion {")
+    ev_index = {e.get("id"): j for j, e in enumerate(evidence) if isinstance(e, dict)}
+    for i, a in enumerate(assertions):
+        L.append(f"    this:a-{i:04d} a np:Assertion ;")
+        L.append(f"        np:subject {_trig_literal(a.get('subject'))} ;")
+        L.append(f"        np:predicate ex:{_safe_term(a.get('predicate'))} ;")
+        L.append(f"        np:object {_trig_literal(a.get('object'))} ;")
+        if a.get("conditions"):
+            L.append(f"        np:conditions {_trig_literal(a.get('conditions'))} ;")
+        eids = [f"this:e-{ev_index[eid]:04d}" for eid in (a.get("evidence_ids") or []) if eid in ev_index]
+        if eids:
+            L.append(f"        np:hasEvidence {', '.join(eids)} ;")
+        L.append(f"        np:confidence {_trig_literal(a.get('confidence') or 'unknown')} .")
+    L.append("}")
+    L.append("")
+    L.append("this:Provenance {")
+    L.append("    this:Provenance a np:Provenance ;")
+    paper = (provenance or {}).get("paper") or {}
+    extraction = (provenance or {}).get("extraction") or {}
+    L.append(f"        np:sourceTitle {_trig_literal(paper.get('title'))} ;")
+    L.append(f"        np:sourceYear {_trig_literal(paper.get('year'))} ;")
+    L.append(f"        np:sourceDoi {_trig_literal(paper.get('doi'))} ;")
+    L.append(f"        np:extractionTool {_trig_literal(extraction.get('tool'))} .")
+    for j, e in enumerate(evidence):
+        if not isinstance(e, dict):
+            continue
+        L.append(f"    this:e-{j:04d} a np:Evidence ;")
+        L.append(f"        np:quote {_trig_literal(e.get('quote'))} ;")
+        loc = e.get("locator") or {}
+        L.append(f"        np:locatorPage {_trig_literal(loc.get('page'))} ;")
+        L.append(f"        np:locatorParagraph {_trig_literal(loc.get('paragraph'))} ;")
+        L.append(f"        np:quoteType {_trig_literal(e.get('type'))} ;")
+        if isinstance(e.get("char_start"), int) and isinstance(e.get("char_end"), int):
+            L.append(f"        np:quoteCharStart {_trig_literal(e.get('char_start'))} ;")
+            L.append(f"        np:quoteCharEnd {_trig_literal(e.get('char_end'))} .")
+        else:
+            L.append(f"        np:locatorVerified {_trig_literal('false')} .")
+    L.append("}")
+    L.append("")
+    L.append("this:Pubinfo {")
+    L.append("    this:Pubinfo a np:PublicationInfo ;")
+    L.append(f"        np:hasIdentifier {_trig_literal(pub.get('id'))} ;")
+    L.append(f"        np:hasVersion {_trig_literal(pub.get('version'))} ;")
+    L.append(f"        np:hasCreationTime {_trig_literal(pub.get('generated_at'))} .")
+    L.append("}")
+    L.append("")
+    return "\n".join(L)
+
+
+def _trig_selfcheck(trig: str, assertions: list, evidence: list, publication: dict) -> list:
+    """graph.trig 结构自检 T01–T10（纯机械判定）。"""
+    checks = []
+
+    def add(tid, name, ok, detail=""):
+        checks.append({"id": tid, "name": name, "pass": bool(ok), "detail": detail})
+
+    n_a, n_e = len(assertions), len(evidence)
+    add("T01", "head_graph", "this:Head {" in trig and "np:Nanopublication" in trig)
+    add("T02", "assertion_graph", "this:Assertion {" in trig, f"{n_a} assertions")
+    add("T03", "provenance_graph", "this:Provenance {" in trig, f"{n_e} evidence")
+    add("T04", "all_assertions_represented",
+        all(f"this:a-{i:04d} a np:Assertion" in trig for i in range(n_a)))
+    ev_index = {e.get("id"): j for j, e in enumerate(evidence) if isinstance(e, dict)}
+    t05_ok = True
+    for i, a in enumerate(assertions):
+        eids = [f"this:e-{ev_index[eid]:04d}" for eid in (a.get("evidence_ids") or []) if eid in ev_index]
+        if eids and f"np:hasEvidence {', '.join(eids)} ;" not in trig:
+            t05_ok = False
+    add("T05", "each_assertion_has_evidence_triple", t05_ok)
+    refs = sorted({int(m) for m in re.findall(r"this:e-(\d+)", trig)})
+    add("T06", "referenced_evidence_exists",
+        all(0 <= r < n_e for r in refs) and (n_e == 0 or len(refs) > 0))
+    add("T07", "quotes_present",
+        all(_trig_literal(e.get("quote")) in trig for e in evidence if isinstance(e, dict)))
+    add("T08", "prefixes_declared",
+        trig.count("@prefix np:") == 1 and trig.count("@prefix ex:") == 1 and trig.count("@prefix this:") == 1)
+    add("T09", "balanced_braces_quotes",
+        trig.count("{") == trig.count("}") and trig.count('"') % 2 == 0 and trig.count("<") == trig.count(">"))
+    add("T10", "no_raw_control_chars", all(ord(ch) >= 32 or ch == "\n" for ch in trig))
+    return checks
+
+
+def _build_jsonld(assertions: list, evidence: list, publication: dict, provenance: dict) -> dict:
+    """最小 JSON-LD 表示（与 TriG 同构的四图模型）。"""
+    pub = publication or {}
+    base = f"https://example.org/nanopub/{_safe_term(pub.get('id') or 'unknown')}"
+    ev_by_id = {e.get("id"): j for j, e in enumerate(evidence) if isinstance(e, dict)}
+    doc = {
+        "@context": {
+            "np": "http://www.nanopub.org/nschema#",
+            "ex": "http://example.org/nanopub/terms#",
+        },
+        "@id": f"{base}#Head",
+        "@type": "Nanopublication",
+        "hasAssertion": [
+            {
+                "@id": f"{base}#a-{i:04d}",
+                "@type": "Assertion",
+                "subject": a.get("subject"),
+                "predicate": a.get("predicate"),
+                "object": a.get("object"),
+                "conditions": a.get("conditions", ""),
+                "confidence": a.get("confidence"),
+                "confidence_basis": a.get("confidence_basis"),
+                "hasEvidence": [f"{base}#e-{ev_by_id[eid]:04d}"
+                                for eid in (a.get("evidence_ids") or []) if eid in ev_by_id],
+            }
+            for i, a in enumerate(assertions)
+        ],
+        "hasProvenance": {
+            "@id": f"{base}#Provenance",
+            "@type": "Provenance",
+            "paper": (provenance or {}).get("paper") or {},
+            "extraction": (provenance or {}).get("extraction") or {},
+            "evidence": [
+                {
+                    "@id": f"{base}#e-{j:04d}",
+                    "@type": "Evidence",
+                    "quote": e.get("quote"),
+                    "locator": e.get("locator") or {},
+                    "char_start": e.get("char_start"),
+                    "char_end": e.get("char_end"),
+                }
+                for j, e in enumerate(evidence) if isinstance(e, dict)
+            ],
+        },
+        "hasPublicationInfo": {
+            "@id": f"{base}#Pubinfo",
+            "@type": "PublicationInfo",
+            "identifier": pub.get("id"),
+            "version": pub.get("version"),
+            "created": pub.get("generated_at"),
+        },
+    }
+    return doc
+
+
+def _claims_jsonl(assertions: list, evidence: list) -> str:
+    """claims.jsonl：每行一条断言（JSON 对象），内含其全部证据（quote + 字节区间 + locator）。"""
+    ev_by_id = {e.get("id"): e for e in evidence if isinstance(e, dict)}
+    lines = []
+    for a in assertions:
+        evs = []
+        for eid in (a.get("evidence_ids") or []):
+            e = ev_by_id.get(eid)
+            if not isinstance(e, dict):
+                continue
+            evs.append({
+                "id": e.get("id"), "quote": e.get("quote"), "locator": e.get("locator") or {},
+                "char_start": e.get("char_start"), "char_end": e.get("char_end"),
+                "type": e.get("type"),
+            })
+        lines.append(json.dumps({
+            "id": a.get("id"), "subject": a.get("subject"), "predicate": a.get("predicate"),
+            "object": a.get("object"), "conditions": a.get("conditions", ""),
+            "confidence": a.get("confidence"), "confidence_basis": a.get("confidence_basis"),
+            "locator": a.get("locator") or {}, "evidence": evs,
+        }, ensure_ascii=False))
+    return "\n".join(lines) + ("\n" if lines else "")
 
 
 # ---------------------------------------------------------------------------
@@ -1123,13 +1799,22 @@ def _quote_support_missing(assertion: dict, qn: str) -> bool:
 
 
 def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: set, max_page: int,
-                      alt_text: str = ""):
-    """Return (checks, warnings, quote_match_forms).
+                      alt_text: str = "", pred_meta: dict | None = None):
+    """Return (checks, warnings, quote_match_forms, duplicate_claims).
 
     Each check: {id, kind, pass, problems}. quote_match_forms maps evidence id
     to the normalization form(s) under which its quote matched the corpus
     ("hyphen_removed" = raw PDF "-\n" form, "hyphen_kept" = caller-normalised
     "English-to-German" form); empty list = not found in the source.
+
+    v1.2.0 新增（仍在同一 checks/warnings 结构内，warn/fail 分级）：
+      - 原子性质检：compound_predicate/contrast_bundled（warn 提示拆分）、
+        claim_too_long(>45 词)/many_numbers(≥4)/number_not_in_any_quote（fail）；
+      - 语义保真：quote 有否定/情态/条件/比较标记而断言丢失 → negation_lost/
+        modality_lost/conditional_lost/comparison_lost（fail，V14–V17 风格）；
+        断言因果而 quote 只有相关词 → causal_from_correlational（fail，V18）；
+        causes 类强关系无因果标记支撑 → consider_weak_relation（warn，建议 associated_with）；
+      - duplicate_claim：Jaccard≥0.85 的断言对 → 独立 atomicity check（fail 去重）。
 
     full_text is the primary corpus (segment order); alt_text is an optional
     second faithful ordering (content/column-major plain-text extraction) that
@@ -1204,7 +1889,70 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
             problems.append(f"wrong_page={pg}")
         if not loc.get("paragraph"):
             problems.append("missing_paragraph")
-        checks.append({"id": aid, "kind": "assertion", "pass": not problems, "problems": problems})
+
+        # ---- v1.2.0 原子性 + 语义保真检查（机械可判定） ----
+        claim = _claim_text(a)
+        claim_l = claim.lower()
+        qs = [ev_quote_norm[eid] for eid in eids
+              if isinstance(eid, str) and ev_quote_ok.get(eid)]
+        quote_all = " ".join(qs).lower()
+        # 原子性 warn：并列谓词 / 对比捆绑 → 提示拆分
+        if _COMPOUND_RE.search(claim):
+            warnings.append({"id": aid, "problem": "compound_predicate",
+                             "hint": "断言含 'A and B' 式并列谓语，建议拆成多条单一主张"})
+        if _CONTRAST_RE.search(claim):
+            warnings.append({"id": aid, "problem": "contrast_bundled",
+                             "hint": "对比双方捆在一条断言中，建议拆分后分别断言"})
+        # 原子性 fail
+        if len(claim.split()) > 45:
+            problems.append("claim_too_long")
+        if len(_NUMBER_RE.findall(claim)) >= 4:
+            problems.append("many_numbers")
+        body_nums = _NUMBER_RE.findall(f"{a.get('subject','')} {a.get('object','')}")
+        if body_nums and quote_all:
+            for num in body_nums:
+                if not re.search(r"(?<![\w-])" + re.escape(num) + r"(?![\w-])", quote_all):
+                    problems.append("number_not_in_any_quote")
+                    break
+        # 语义保真（V14–V17 风格）：quote 有标记而断言丢失 → fail
+        if qs:
+            if _NEGATION_RE.search(quote_all) and not _NEGATION_RE.search(claim_l):
+                problems.append("negation_lost")
+            if _MODALITY_RE.search(quote_all) and not _MODALITY_RE.search(claim_l):
+                problems.append("modality_lost")
+            if _CONDITIONAL_RE.search(quote_all) and not _CONDITIONAL_RE.search(claim_l):
+                problems.append("conditional_lost")
+            if _COMPARISON_RE.search(quote_all) and not _COMPARISON_RE.search(claim_l):
+                problems.append("comparison_lost")
+            # V18：断言因果（谓词 causes 或因果词），quote 只有相关词 → fail；
+            # quote 因果/相关标记都没有 → warn 建议弱关系 associated_with。
+            causal_claim = pred == "causes" or bool(_CAUSAL_CLAIM_RE.search(claim))
+            if causal_claim:
+                q_causal = bool(_CAUSAL_QUOTE_RE.search(quote_all))
+                q_correl = bool(_CORRELATIONAL_RE.search(quote_all))
+                if q_correl and not q_causal:
+                    problems.append("causal_from_correlational")
+                elif not q_causal and not q_correl:
+                    warnings.append({"id": aid, "problem": "consider_weak_relation",
+                                     "hint": "causes 类强关系在 quote 中无因果标记，拿不准时改用弱关系 associated_with"})
+        # 谓词方向提示：subject/object 关键 token 重叠 ≥3 时方向可能反置
+        s_toks = set(_key_tokens(a.get("subject", "")))
+        o_toks = set(_key_tokens(a.get("object", "")))
+        if len(s_toks & o_toks) >= 3:
+            warnings.append({"id": aid, "problem": "subject_object_overlap",
+                             "hint": "subject 与 object 关键 token 重叠≥3，请核对谓词方向（谁→谁）"})
+
+        check_item = {"id": aid, "kind": "assertion", "pass": not problems, "problems": problems}
+        if isinstance(pred_meta, dict):
+            info = pred_meta.get(pred)
+            if isinstance(info, dict) and isinstance(info.get("direction"), dict):
+                check_item["direction"] = {
+                    "subject_role": info["direction"].get("subject_role"),
+                    "object_role": info["direction"].get("object_role"),
+                }
+                check_item["strength"] = info.get("strength")
+                check_item["weak_alternative"] = info.get("weak_alternative")
+        checks.append(check_item)
 
     for e in evidence:
         if not isinstance(e, dict):
@@ -1231,7 +1979,17 @@ def _validate_objects(assertions: list, evidence: list, full_text: str, vocab: s
         checks.append({"id": eid, "kind": "evidence", "pass": not problems, "problems": problems,
                        "match_forms": quote_match_forms.get(eid, [])})
 
-    return checks, warnings, quote_match_forms
+    # ---- v1.2.0 duplicate_claim（Jaccard≥0.85 → fail 去重） ----
+    dup_info = {"groups": [], "count": 0}
+    for i, j, sim in _duplicate_claim_pairs(assertions):
+        dup_info["groups"].append([assertions[i].get("id"), assertions[j].get("id")])
+        checks.append({
+            "id": f"{assertions[i].get('id')}+{assertions[j].get('id')}",
+            "kind": "atomicity", "pass": False, "problems": ["duplicate_claim"],
+            "detail": f"Jaccard={sim:.3f}",
+        })
+    dup_info["count"] = len(dup_info["groups"])
+    return checks, warnings, quote_match_forms, dup_info
 
 
 def _contract_checks(checks: list) -> list:
@@ -1322,13 +2080,15 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
     max_page = max((s["page"] for s in segments), default=1)
 
     predicates = C.read_json(skill_root / "resources" / "predicates.json", {})
-    vocab = set(predicates.get("predicates", {}).keys())
+    pred_table = predicates.get("predicates", {}) if isinstance(predicates, dict) else {}
+    vocab = set(pred_table.keys())
+    pred_meta = pred_table
 
     data = _load_assertions(wk_dir)
     assertions = data.get("assertions", [])
     evidence = data.get("evidence", [])
-    checks, warnings, quote_match_forms = _validate_objects(
-        assertions, evidence, full_text, vocab, max_page, alt_text=alt_text)
+    checks, warnings, quote_match_forms, duplicate_claims = _validate_objects(
+        assertions, evidence, full_text, vocab, max_page, alt_text=alt_text, pred_meta=pred_meta)
     fail_count = sum(1 for c in checks if not c["pass"])
     dedup = _dedup_check(assertions)
     verification = {
@@ -1340,7 +2100,9 @@ def _run_check(wk_dir: Path, skill_root: Path) -> dict:
         "warn_count": len(warnings),
         "issues": [p for c in checks for p in c.get("problems", [])][:40],
         "dedup_check": dedup,
+        "duplicate_claims": duplicate_claims,
         "quote_match_forms": quote_match_forms,
+        "check_version": VERSION,
     }
     C.write_json(wk_dir / "verification.json", verification)
     return verification
@@ -1376,31 +2138,123 @@ def cmd_check(wk_dir: Path, skill_root: Path, result: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
-    full_text = C.normalize_quote("some text in the paper")
-    vocab = set(C.read_json(skill_root / "resources" / "predicates.json", {}).get("predicates", {}).keys())
+    # 语料包含所有正向夹具所需 quote（bad_quote 夹具的 quote 刻意不在语料中）。
+    full_text = C.normalize_quote(
+        "some text in the paper. "
+        "the model does not improve accuracy. "
+        "results may improve accuracy. "
+        "under low-data settings the model improves accuracy. "
+        "the model performs better than the baseline. "
+        "the method is associated with better accuracy. "
+        "the queue enlarges the dictionary. "
+        "the queue decouples the dictionary size from the mini-batch size. "
+        "the model outperforms the baseline and improves accuracy. "
+        "method A improves accuracy while method B degrades. "
+        "gains of 3.1, 4.2, 5.3 and 6.4 percent. "
+        "the model achieves accuracy. "
+        "the lattice network improves protein binding affinity prediction accuracy. "
+        "a queue and a moving-averaged encoder are used. "
+    )
+    pred_table = C.read_json(skill_root / "resources" / "predicates.json", {})
+    pred_table = pred_table.get("predicates", {}) if isinstance(pred_table, dict) else {}
+    vocab = set(pred_table.keys())
     max_page = 1
+    ev_ok = lambda q: [{"id": "ev-9001", "quote": q, "locator": {"page": 1, "paragraph": 1}}]
     cases = [
-        ("duplicate_id", [{"id": "np-0001", "subject": "M", "predicate": "proposes", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}},
-                          {"id": "np-0001", "subject": "M", "predicate": "proposes", "object": "y", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}],
-         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 1}}], "duplicate_id"),
-        ("missing_field", [{"id": "np-0002", "subject": "M", "predicate": "proposes", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}],
-         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 1}}], "missing_object"),
-        ("unmapped_predicate", [{"id": "np-0003", "subject": "M", "predicate": "invented_verb", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}],
-         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 1}}], "unmapped_predicate"),
-        ("bad_quote", [{"id": "np-0004", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 1}}],
-         [{"id": "ev-0001", "quote": "this sentence is not in the paper", "locator": {"page": 1}}], "bad_quote"),
-        ("missing_locator", [{"id": "np-0005", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-0001"]}],
-         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 1}}], "missing_locator"),
-        ("wrong_page", [{"id": "np-0006", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-0001"], "locator": {"page": 9999}}],
-         [{"id": "ev-0001", "quote": "some text in the paper", "locator": {"page": 9999}}], "wrong_page"),
+        ("duplicate_id", [{"id": "np-0001", "subject": "M", "predicate": "proposes", "object": "x", "evidence_ids": ["ev-9001"], "locator": {"page": 1}},
+                          {"id": "np-0001", "subject": "M", "predicate": "proposes", "object": "y", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("some text in the paper"), "duplicate_id", "fail"),
+        ("missing_field", [{"id": "np-0002", "subject": "M", "predicate": "proposes", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("some text in the paper"), "missing_object", "fail"),
+        ("unmapped_predicate", [{"id": "np-0003", "subject": "M", "predicate": "invented_verb", "object": "x", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("some text in the paper"), "unmapped_predicate", "fail"),
+        ("bad_quote", [{"id": "np-0004", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("this sentence is not in the paper"), "bad_quote", "fail"),
+        ("missing_locator", [{"id": "np-0005", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-9001"]}],
+         ev_ok("some text in the paper"), "missing_locator", "fail"),
+        ("wrong_page", [{"id": "np-0006", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-9001"], "locator": {"page": 9999}}],
+         ev_ok("some text in the paper"), "wrong_page", "fail"),
         ("unresolved_evidence", [{"id": "np-0007", "subject": "M", "predicate": "uses", "object": "x", "evidence_ids": ["ev-9999"], "locator": {"page": 1}}],
-         [], "unresolved_evidence"),
+         [], "unresolved_evidence", "fail"),
+        # ---- v1.2.0 原子性/语义保真负例（fail） ----
+        ("compound_predicate", [{"id": "np-0101", "subject": "the model", "predicate": "achieves",
+                                 "object": "outperforms the baseline and improves accuracy",
+                                 "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the model outperforms the baseline and improves accuracy"), "compound_predicate", "warn"),
+        ("contrast_bundled", [{"id": "np-0102", "subject": "method A", "predicate": "improves",
+                               "object": "accuracy while method B degrades",
+                               "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("method A improves accuracy while method B degrades"), "contrast_bundled", "warn"),
+        ("claim_too_long", [{"id": "np-0103", "subject": "the model", "predicate": "reports",
+                             "object": " ".join(["the method"] * 25) + " results",
+                             "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("some text in the paper"), "claim_too_long", "fail"),
+        ("many_numbers", [{"id": "np-0104", "subject": "the model", "predicate": "achieves",
+                           "object": "gains of 3.1, 4.2, 5.3 and 6.4 percent",
+                           "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("gains of 3.1, 4.2, 5.3 and 6.4 percent"), "many_numbers", "fail"),
+        ("number_not_in_any_quote", [{"id": "np-0105", "subject": "the model", "predicate": "achieves",
+                                      "object": "accuracy of 88.8 percent",
+                                      "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the model achieves accuracy"), "number_not_in_any_quote", "fail"),
+        ("duplicate_claim", [{"id": "np-0106", "subject": "the lattice network", "predicate": "improves",
+                              "object": "protein binding affinity prediction accuracy",
+                              "evidence_ids": ["ev-9001"], "locator": {"page": 1}},
+                             {"id": "np-0107", "subject": "the lattice network", "predicate": "improves",
+                              "object": "protein binding affinity prediction accuracy substantially",
+                              "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the lattice network improves protein binding affinity prediction accuracy"), "duplicate_claim", "fail"),
+        ("negation_lost", [{"id": "np-0108", "subject": "the model", "predicate": "improves",
+                            "object": "accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the model does not improve accuracy"), "negation_lost", "fail"),
+        ("modality_lost", [{"id": "np-0109", "subject": "results", "predicate": "improves",
+                            "object": "accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("results may improve accuracy"), "modality_lost", "fail"),
+        ("conditional_lost", [{"id": "np-0110", "subject": "the model", "predicate": "improves",
+                               "object": "accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("under low-data settings the model improves accuracy"), "conditional_lost", "fail"),
+        ("comparison_lost", [{"id": "np-0111", "subject": "the model", "predicate": "reports",
+                              "object": "good performance", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the model performs better than the baseline"), "comparison_lost", "fail"),
+        ("causal_from_correlational", [{"id": "np-0112", "subject": "the method", "predicate": "causes",
+                                        "object": "better accuracy", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the method is associated with better accuracy"), "causal_from_correlational", "fail"),
+        ("consider_weak_relation", [{"id": "np-0113", "subject": "the queue", "predicate": "causes",
+                                     "object": "a larger dictionary", "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the queue enlarges the dictionary"), "consider_weak_relation", "warn"),
+        # ---- v1.2.0 正向守卫（不得误报） ----
+        ("no_compound_and_noun", [{"id": "np-0201", "subject": "the dictionary", "predicate": "consists_of",
+                                   "object": "a queue and a moving-averaged encoder",
+                                   "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("a queue and a moving-averaged encoder are used"), "compound_predicate", "absent"),
+        ("no_negation_lost", [{"id": "np-0202", "subject": "the model", "predicate": "reports",
+                               "object": "that it does not improve accuracy",
+                               "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the model does not improve accuracy"), "negation_lost", "absent"),
+        ("no_duplicate_claim", [{"id": "np-0203", "subject": "3D geometry", "predicate": "improves",
+                                 "object": "accuracy per the result", "evidence_ids": ["ev-9001"], "locator": {"page": 1}},
+                                {"id": "np-0204", "subject": "the result", "predicate": "demonstrates",
+                                 "object": "that 3D geometry improves accuracy",
+                                 "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("3D geometry improves accuracy"), "duplicate_claim", "absent"),
+        ("no_causal_false_positive", [{"id": "np-0205", "subject": "the queue", "predicate": "causes",
+                                       "object": "the dictionary size to be decoupled from the mini-batch size",
+                                       "evidence_ids": ["ev-9001"], "locator": {"page": 1}}],
+         ev_ok("the queue decouples the dictionary size from the mini-batch size"), "causal_from_correlational", "absent"),
     ]
     caught, missed = [], []
-    for name, assertions, evidence, _expect in cases:
-        checks, _w, _forms = _validate_objects(assertions, evidence, full_text, vocab, max_page)
-        failing = [c for c in checks if not c["pass"]]
-        (caught if failing else missed).append(name)
+    for name, assertions, evidence, expect, where in cases:
+        checks, warnings2, _forms, _dup = _validate_objects(
+            assertions, evidence, full_text, vocab, max_page, pred_meta=pred_table)
+        prob_fail = any(expect in p for c in checks if not c["pass"] for p in (c.get("problems") or []))
+        prob_warn = any(w.get("problem") == expect for w in warnings2)
+        if where == "fail":
+            ok = prob_fail
+        elif where == "warn":
+            ok = prob_warn and not prob_fail
+        else:
+            ok = (not prob_fail) and (not prob_warn)
+        (caught if ok else missed).append(name)
 
     # 20-assertion demo sample must be genuinely derived: every quote must match the
     # demo paper verbatim, and each locator must point at the paragraph that actually
@@ -1411,9 +2265,9 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     demo_detail = {"assertions": 0, "evidence": 0, "problems": [], "fail_count": None,
                    "locator_mismatch": [], "section_mismatch": []}
     if demo_paper and isinstance(demo, dict):
-        demo_checks, demo_warns, _demo_forms = _validate_objects(
+        demo_checks, demo_warns, _demo_forms, _demo_dup = _validate_objects(
             demo.get("assertions", []), demo.get("evidence", []),
-            demo_paper, vocab, 1)
+            demo_paper, vocab, 1, pred_meta=pred_table)
         demo_fail = sum(1 for c in demo_checks if not c["pass"])
         by_para = {}
         for s in _segments_from_text(demo_paper):
@@ -1624,13 +2478,102 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
     warn_probe_evidence = [
         {"id": "ev-9002", "quote": "some text in the paper", "locator": {"page": 1, "paragraph": 1}},
     ]
-    _wp_checks, wp_warnings, _wp_forms = _validate_objects(
-        warn_probe_assertions, warn_probe_evidence, full_text, vocab, max_page)
+    _wp_checks, wp_warnings, _wp_forms, _wp_dup = _validate_objects(
+        warn_probe_assertions, warn_probe_evidence, full_text, vocab, max_page, pred_meta=pred_table)
     warn_probe_ok = (
         all(w.get("id") != "ev-9999" for w in wp_warnings)
         and any(w.get("id") == "ev-9002" and w.get("problem") == "quote_may_not_support"
                 for w in wp_warnings)
     )
+
+    # ---- v1.2.0 regression: 候选句挖掘 / quote 收缩 / TriG 自检 / 字节区间 / review 登记 ----
+    cand_segs = [
+        {"id": "seg-0001", "page": 1, "para": 1, "section": "Results",
+         "text": "Baseline setup details are in the appendix."},
+        {"id": "seg-0002", "page": 1, "para": 2, "section": "Results",
+         "text": "Our method achieves 95.4 accuracy, outperforming the baseline by 4.2 points, which suggests strong gains."},
+        {"id": "seg-0003", "page": 1, "para": 3, "section": "Results",
+         "text": "The code will be released soon."},
+    ]
+    cands = mine_candidates(cand_segs, top_k=3)
+    mine_cand_ok = (
+        len(cands) == 1 and cands[0]["score"] >= 5
+        and "result_verb" in cands[0]["markers"]
+        and "95.4" in cands[0]["sentence"] and cands[0]["para"] == 2
+    )
+
+    raw1 = "Our method reduces error by 14 percent compared with the baseline, and it improves accuracy by 4.2 percent on ImageNet."
+    sent1, _i1, _e1 = _locate_sentence(raw1, raw1)
+    req1 = _required_tokens({"subject": "our method",
+                             "object": "error by 14 percent compared with the baseline"}, sent1 or "")
+    con1 = _minimal_clause(sent1 or "", req1)
+    contract1_ok = con1 == "Our method reduces error by 14 percent compared with the baseline"
+
+    raw2 = "We do not explore orthogonal factors such as specific pretext tasks that may further improve accuracy, and we leave them for future work."
+    sent2, _i2, _e2 = _locate_sentence(raw2, raw2)
+    req2 = _required_tokens({"subject": "the authors",
+                             "object": "it does not explore orthogonal factors such as specific pretext tasks that may further improve accuracy"},
+                            sent2 or "")
+    con2 = _minimal_clause(sent2 or "", req2)
+    contract2_ok = con2 == ("We do not explore orthogonal factors such as specific pretext tasks "
+                            "that may further improve accuracy")
+
+    raw3 = "MoCo's improvement from IN-1M to IG-1B is consistently noticeable but relatively small, suggesting that the larger-scale data may not be fully exploited."
+    sent3, _i3, _e3 = _locate_sentence(raw3, raw3)
+    req3 = _required_tokens({"subject": "this work",
+                             "object": "that the larger-scale data may not be fully exploited"}, sent3 or "")
+    con3 = _minimal_clause(sent3 or "", req3)
+    contract3_ok = con3 == "the larger-scale data may not be fully exploited."
+    contract_ok = bool(contract1_ok and contract2_ok and contract3_ok)
+
+    span_plain = _quote_byte_span("English-to-German translation", "English-to-German translation is used.")
+    span_soft = _quote_byte_span("English-German translation", "English-\nGerman translation is used.")
+    span_ok = (span_plain == (0, len("English-to-German translation".encode("utf-8")))
+               and span_soft == (0, len("English-\nGerman translation".encode("utf-8"))))
+
+    demo_trig = _build_trig(demo.get("assertions", []), demo.get("evidence", []),
+                            {"id": "np-demo", "version": VERSION, "generated_at": "2026-01-01T00:00:00Z",
+                             "schema_version": "nanopub/v1"},
+                            {"paper": {"title": "Demo", "year": None, "doi": None},
+                             "extraction": {"tool": "nanopub.py"}})
+    tg_checks = _trig_selfcheck(demo_trig, demo.get("assertions", []), demo.get("evidence", []), {})
+    trig_ok = bool(demo_trig and all(c["pass"] for c in tg_checks))
+
+    tmp_dir = wk_dir / "selftest_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    for stale in list(tmp_dir.glob("*.json")):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+    cmd_review(tmp_dir, result, ["review", "--id", "ev-9002", "--problem", "quote_may_not_support",
+                                 "--keep", "--reason", "quote 覆盖断言全部关键 token，属最小充分片段"])
+    rev = C.read_json(tmp_dir / "warning_reviews.json", {})
+    review_ok = bool(rev.get("reviews") and rev["reviews"][0].get("keep") is True
+                     and rev["reviews"][0].get("id") == "ev-9002"
+                     and rev["reviews"][0].get("reason"))
+
+    jac_hi = _duplicate_claim_pairs([
+        {"id": "np-a", "subject": "the lattice network", "predicate": "improves",
+         "object": "protein binding affinity prediction accuracy"},
+        {"id": "np-b", "subject": "the lattice network", "predicate": "improves",
+         "object": "protein binding affinity prediction accuracy substantially"},
+    ])
+    jac_lo = _duplicate_claim_pairs([
+        {"id": "np-c", "subject": "3D geometry", "predicate": "improves",
+         "object": "accuracy per the result"},
+        {"id": "np-d", "subject": "the result", "predicate": "demonstrates",
+         "object": "that 3D geometry improves accuracy"},
+    ])
+    jaccard_ok = len(jac_hi) == 1 and len(jac_lo) == 0
+
+    pm_ok = (
+        pred_table.get("outperforms", {}).get("direction", {}).get("subject_role") == "method"
+        and pred_table.get("outperforms", {}).get("direction", {}).get("object_role") == "baseline"
+        and "associated_with" in pred_table
+        and pred_table.get("causes", {}).get("weak_alternative") == "associated_with"
+    )
+
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "demo_20_assertions": {"ok": demo_ok, **demo_detail},
@@ -1651,6 +2594,15 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
         "quote_support_warning_guard": {"ok": warn_probe_ok,
                                          "unresolved_no_warning": all(w.get("id") != "ev-9999" for w in wp_warnings),
                                          "matched_still_warns": any(w.get("id") == "ev-9002" for w in wp_warnings)},
+        "candidate_sentence_mining": {"ok": mine_cand_ok, "top_score": cands[0]["score"] if cands else 0},
+        "quote_auto_contraction": {"ok": contract_ok, "basic_relative": contract1_ok,
+                                   "negation_modal_kept": contract2_ok,
+                                   "mid_sentence_connector_trim": contract3_ok},
+        "quote_byte_span": {"ok": span_ok, "plain": span_plain, "soft_hyphen": span_soft},
+        "trig_selfcheck": {"ok": trig_ok, "T01-T10": {c["id"]: c["pass"] for c in tg_checks}},
+        "warning_review_register": {"ok": review_ok},
+        "jaccard_dedup_threshold": {"ok": jaccard_ok},
+        "predicate_direction_metadata": {"ok": pm_ok},
     }, ensure_ascii=False))
 
 
@@ -1739,12 +2691,12 @@ def cmd_demo(skill_root: Path, wk_dir: Path, out_dir: Path, result: dict) -> Non
                                                      "pages": 1, "text_layer": True},
                                             "segments": segments})
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": "1.1.10", "license": "MIT",
+    C.write_json(out_dir / "publication.json", {"id": "np-demo", "version": VERSION, "license": "MIT",
                                                 "generated_at": C._now(), "schema_version": "nanopub/v1"})
     C.write_json(out_dir / "provenance.json", {"paper": {"title": "Demo: Nanopublication 样例论文（合成）",
                                                          "authors": [], "year": None, "venue": None,
                                                          "doi": None, "url": None},
-                                               "extraction": {"tool": "nanopub.py", "version": "1.1.10",
+                                               "extraction": {"tool": "nanopub.py", "version": VERSION,
                                                               "date": C._now(), "source_file": "resources/demo_paper.md"}})
     C.write_json(wk_dir / "part_demo.json", demo)
     verification = _run_check(wk_dir, skill_root)
@@ -1821,8 +2773,9 @@ def _decide_status(verification: dict, coverage: dict, missing: list) -> str:
 def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> None:
     data = _load_assertions(wk_dir)
     verification = C.read_json(wk_dir / "verification.json", {})
-    # Recompute if absent or stale (agent may skip check).
-    if not verification or verification.get("assertion_count") != len(data.get("assertions", [])):
+    # Recompute if absent or stale (agent may skip check; check_version catches v1.2.0 升级)。
+    if (not verification or verification.get("assertion_count") != len(data.get("assertions", []))
+            or verification.get("check_version") != VERSION):
         verification = _run_check(wk_dir, skill_root)
     provenance = C.read_json(out_dir / "provenance.json", {})
     publication = C.read_json(out_dir / "publication.json", {})
@@ -1831,7 +2784,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         provenance, publication,
     )
     segments_data = C.read_json(wk_dir / "segments.json", {})
-    segments_count = len(segments_data.get("segments", [])) if isinstance(segments_data, dict) else 0
+    segments = segments_data.get("segments", []) if isinstance(segments_data, dict) else []
+    segments_count = len(segments)
     missing = _missing_information(
         data.get("assertions", []), data.get("evidence", []), verification,
         provenance, publication, segments_count,
@@ -1846,33 +2800,70 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
             a.setdefault("conditions", "")
             assertions.append(a)
 
+    # v1.2.0：quote 补 char_start/char_end（UTF-8 字节区间，相对 locator 指向的段落文本）。
+    para_texts = {}
+    for s in segments:
+        if isinstance(s, dict):
+            para_texts.setdefault((s.get("page"), s.get("para")), []).append(s.get("text") or "")
+    evidence_with_span = []
+    for e in data.get("evidence", []):
+        if not isinstance(e, dict):
+            continue
+        e = dict(e)
+        loc = e.get("locator") or {}
+        raw = "\n".join(para_texts.get((loc.get("page"), loc.get("paragraph")), []))
+        cs, ce = _quote_byte_span(e.get("quote", ""), raw)
+        if cs is not None:
+            e["char_start"] = cs
+            e["char_end"] = ce
+        evidence_with_span.append(e)
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    C.write_json(out_dir / "assertions.json", {"assertions": assertions, "evidence": data.get("evidence", [])})
+    C.write_json(out_dir / "assertions.json", {"assertions": assertions, "evidence": evidence_with_span})
+
+    # v1.2.0：TriG（命名图 + T01–T10 结构自检）、claims.jsonl、JSON-LD。
+    trig = _build_trig(assertions, evidence_with_span, publication, provenance)
+    trig_selfcheck = _trig_selfcheck(trig, assertions, evidence_with_span, publication)
+    C.write_json(wk_dir / "trig_selfcheck.json", {"checks": trig_selfcheck,
+                                                  "all_pass": all(c["pass"] for c in trig_selfcheck)})
+    try:
+        (out_dir / "graph.trig").write_text(trig, encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        (out_dir / "claims.jsonl").write_text(_claims_jsonl(assertions, evidence_with_span), encoding="utf-8")
+    except Exception:
+        pass
+    C.write_json(out_dir / "nanopub.jsonld", _build_jsonld(assertions, evidence_with_span,
+                                                           publication, provenance))
 
     primary = {
         "assertions": assertions,
-        "evidence": data.get("evidence", []),
+        "evidence": evidence_with_span,
         "provenance": provenance,
         "publication": publication,
         "coverage": coverage,
     }
 
     # result.evidence: contract-compliant items {id, claim, quote, locator(string), kind, verified}
+    # + 字节区间（additive，不破坏字段名）。
     evidence_out = []
     ev_ok = {c["id"]: c["pass"] for c in verification.get("checks", []) if c.get("kind") == "evidence"}
-    for e in data.get("evidence", []):
-        if not isinstance(e, dict):
-            continue
+    for e in evidence_with_span:
         loc = e.get("locator") or {}
         locator_str = f"page {loc.get('page', '?')}, paragraph {loc.get('paragraph', '?')}"
-        evidence_out.append({
+        item = {
             "id": e.get("id"),
             "claim": f"证据 {e.get('id')}",
             "quote": (e.get("quote") or "")[:200],
             "locator": locator_str,
             "kind": "direct" if e.get("type") != "indirect" else "derived",
             "verified": bool(ev_ok.get(e.get("id"), False)),
-        })
+        }
+        if isinstance(e.get("char_start"), int):
+            item["char_start"] = e["char_start"]
+            item["char_end"] = e["char_end"]
+        evidence_out.append(item)
 
     case = _read_case(C.input_dir())
     result["case_id"] = C.find_case_id(case) if case else "unknown"
@@ -1882,13 +2873,16 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     result["missing_information"] = missing
     result["summary"] = (
         f"Nanopublication：{verification.get('assertion_count', len(assertions))} 条断言，"
-        f"{verification.get('evidence_count', len(data.get('evidence', [])))} 条证据，"
+        f"{verification.get('evidence_count', len(evidence_with_span))} 条证据，"
         f"结构校验 fail {verification.get('fail_count', 0)}，覆盖率 {coverage['done']}/{coverage['required']}，"
         f"缺必填字段 {len(missing)} 项。"
     )
     artifacts = []
     for rel, desc in (("assertions.json", "三段式断言+证据"), ("provenance.json", "来源元数据"),
-                      ("publication.json", "标识符/版本"), ("extracted_text.md", "抽取正文")):
+                      ("publication.json", "标识符/版本"), ("extracted_text.md", "抽取正文"),
+                      ("graph.trig", "Nanopublication 命名图 TriG（T01–T10 结构自检）"),
+                      ("claims.jsonl", "每条断言一行 JSON（含 quote 字节区间）"),
+                      ("nanopub.jsonld", "JSON-LD 图表示")):
         if (out_dir / rel).exists():
             artifacts.append({"path": f"outputs/{rel}", "kind": "output", "description": desc})
     result["artifacts"] = artifacts
@@ -1903,8 +2897,19 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
         # 每条证据 quote 命中的归一化形态：hyphen_removed = 原始 "-\n" 形态，
         # hyphen_kept = 调用方规范化连字符形态；空列表 = 未在原文找到。
         "quote_match_forms": verification.get("quote_match_forms", {}),
+        # v1.2.0：Jaccard 近似重复断言组（fail 去重）与 TriG 结构自检 T01–T10。
+        "duplicate_claims": verification.get("duplicate_claims", {}),
+        "trig_selfcheck": trig_selfcheck,
     }
-    result["runtime"]["script_versions"] = {"nanopub.py": "1.1.10"}
+    result["runtime"]["script_versions"] = {"nanopub.py": VERSION}
+    # v1.2.0：review 登记的「保留警告 + 理由」写入 result。
+    reviews_data = C.read_json(wk_dir / "warning_reviews.json", {})
+    reviews = reviews_data.get("reviews", []) if isinstance(reviews_data, dict) else []
+    warn_ids = {w.get("id") for w in verification.get("warnings", [])}
+    result["warning_reviews"] = {
+        "reviews": reviews,
+        "unmatched_review_ids": [r.get("id") for r in reviews if r.get("id") not in warn_ids],
+    }
     # dedup decisions become a change record (id stability is preserved by _dedup_check).
     dedup = verification.get("dedup_check") or {}
     if dedup.get("duplicate_count"):
@@ -1912,15 +2917,23 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
             "where": "dedup", "message": f"检测到 {dedup['duplicate_count']} 组重复断言（subject+predicate+object）",
             "groups": dedup.get("duplicate_groups", []),
         })
+    dup_claims = verification.get("duplicate_claims") or {}
+    if dup_claims.get("count"):
+        result.setdefault("changes", []).append({
+            "where": "dedup", "message": f"检测到 {dup_claims['count']} 组 Jaccard≥0.85 近似重复断言（建议去重）",
+            "groups": dup_claims.get("groups", []),
+        })
     if status == "partial":
         result.setdefault("uncertainty", []).append("存在结构校验失败项或覆盖率缺口，详见 verification/coverage。")
     if status == "failed":
         result.setdefault("pending_human", []).append("无有效断言，需人工确认材料与抽取执行是否正常。")
     C.write_result(result)
     print(json.dumps({"status": status, "assertions": len(assertions),
-                      "evidence": len(data.get("evidence", [])),
+                      "evidence": len(evidence_with_span),
                       "fail_count": verification.get("fail_count", 0),
-                      "coverage": coverage}, ensure_ascii=False))
+                      "coverage": coverage,
+                      "trig_selfcheck_all_pass": all(c["pass"] for c in trig_selfcheck),
+                      "warning_reviews": len(reviews)}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------
@@ -1929,7 +2942,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    valid = ("extract", "schema", "check", "selftest", "demo", "finalize")
+    valid = ("extract", "schema", "check", "contract", "review", "selftest", "demo", "finalize")
     if not args or args[0] not in valid:
         print(__doc__)
         return 0
@@ -1954,14 +2967,24 @@ def main(argv=None):
         result["summary"] = "Extracting paragraphs and publication metadata."
         C.write_result(result)
         ext = cmd_extract(in_dir, wk_dir, out_dir, result)
-        result["summary"] = f"Extracted {len(ext['segments'])} paragraphs from {ext['meta']['kind']} material."
+        result["summary"] = (
+            f"Extracted {len(ext['segments'])} paragraphs from {ext['meta']['kind']} material; "
+            f"mined {ext.get('candidates', 0)} candidate assertion-source sentences."
+        )
         result["runtime"]["elapsed_seconds"] = round(time.time() - t0, 1)
         C.write_result(result)
         print(json.dumps({"status": result["status"], "segments": len(ext["segments"]),
-                          "kind": ext["meta"]["kind"]}, ensure_ascii=False))
+                          "kind": ext["meta"]["kind"],
+                          "candidates": ext.get("candidates", 0)}, ensure_ascii=False))
         return 0
     if cmd == "check":
         cmd_check(wk_dir, skill_root, result)
+        return 0
+    if cmd == "contract":
+        cmd_contract(wk_dir, skill_root, result, args)
+        return 0
+    if cmd == "review":
+        cmd_review(wk_dir, result, args)
         return 0
     if cmd == "finalize":
         cmd_finalize(wk_dir, out_dir, skill_root, result)

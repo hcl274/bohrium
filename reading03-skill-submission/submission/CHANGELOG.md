@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 1.4.0
+
+- **译前占位符遮蔽（源头防改数，最重要）**：`prepare.mask_text` 把数字/单位后缀/量级词（`400 million`、`110M`、`25 C`、`12.4%`）/公式编号 `(N)`/引用标记 `[N]`/作者-年引用 `(Dai & Le, 2015; Peters et al., 2018; …)`/专名（含数字字母串 GPT-3、驼峰 ImageNet、全大写缩写 OCR，句尾标点不入遮蔽区）/URL/DOI/邮箱 替换为 `⟪Pn⟫`，逐段产出 `masked_text` 与 `mask_map`（`{placeholder, original, kind}`）；agent 只译占位符外文字、占位符原样保留（SKILL.md 第 4 步改为遮蔽工作流）；`finalize` 从译文按 `mask_map` 回填并核对数量守恒——**缺占位符/未声明占位符 = required 缺口（硬失败，status 不得判 ok）**。译文不使用占位符时走旧路径（S4–S9 译后核验）兜底，行为与 ≤1.3.11 完全一致。数字与字母粘连的 token（GPT-3/ResNet-50/16x16/arXiv:2103.00020v1）整体遮蔽不拆开。新增 selftest 夹具 `mask_unit_roundtrip`（遮蔽-还原逐字守恒）/`mask_pipeline_roundtrip`（遮蔽路径 e2e：回填后 status=ok、translation.md 无残留占位符）/`mask_pipeline_missing_placeholder`（吞掉一个数字占位符 → failure + required 缺口 + status≠ok）。
+- **段级 source_hash 账本**：`prepare` 每段写 `source_hash`（`_common.compute_source_hash`：NFKC 归一+去全部空白的 sha256）；译文清单必须逐段携带 `source_hash`——与源段指纹不一致（译错段/旧版源文）→ `verify` failure + `finalize` required 缺口；未携带不压 warn_count、计入 `verification.source_hash_missing` 清单；显式 `status=skipped` 的段落豁免 no_translation 硬失败与重译循环，但仍如实计覆盖率缺口（required 记入 `missing_information`）。新增 selftest 夹具 `source_hash_ledger`（NFKC 指纹稳定、错哈希捕获、skipped 豁免但留缺口）。
+- **长度比与语气核验**（`verify.py` S12/S13）：译文/原文字符比**方向感知**——en2zh 越出 0.2–1.5、zh2en 越出 0.45–3.5 → `length_ratio_off` warning（英译中正常比 0.26–0.7，若沿用 0.45 下限会全线误报，CLIP 真实译文实测校准）；hedge 双语计数（may/might/could/possibly/likely/… vs 可能/也许/或许/大概/…）差 ≥3 → `hedge_shift` warning；否定双语计数（not/no/never/without/… vs 没有/不会/无法/无需/未能/缺乏/…，多字词口径防「不同/理想情况下」单字噪声）差 ≥4 → `negation_shift` warning。新增 selftest 夹具 `length_hedge_checks`（两个方向的越界捕获 + 正常译文零误报）。
+- **DOCX 材料支持**（仅标准库）：`prepare.extract_docx_paragraphs` 用 `zipfile` 读 `word/document.xml`，`w:p` 切段、`w:t` 顺序拼接、`w:tab`/`w:br` 转换、XML 实体反转义、`w:pStyle`（Heading*/Title/标题）判 heading；接入 `find_material`（`.docx` 优先于 txt/md，`task.md` 仍排除）。仅支持纯文本段落（表格内文字/文本框/图片公式对象不提取），限制已写入 SKILL.md/README 并在失败时记 `degradations`。新增 selftest 夹具 `docx_material`（最小 docx zip → 段落切分/样式判 heading/遮蔽与哈希齐备）。
+- 文档：新增 `docs/usage-gain.md`（无 skill 基线 vs 本包：翻译篡改率/漏段率对比，CLIP 真实材料构造缺陷注入实测）；SKILL.md 更新遮蔽工作流/S10–S13/占位符语义与失败模式表；README/CHANGELOG 同步。
+- 回归：input-r6（CLIP）旧路径全链路与参考结果逐字段一致（status=partial、fail 528、warn 0、93/621 段、missing_information 529、evidence 108、summary 逐字相同）；遮蔽路径冒烟（占位符全保留 → translation.md 回填后 0 残留占位符、400 million/1.28 million/花括号邮箱/arXiv 编号逐字恢复）；r3/r4/r5 段结构逐一相同、r4/r5 全链路结果与参考一致；selftest 20 组 `ok:true` 全过。
+- 版本 1.3.11 → 1.4.0（SKILL.md frontmatter 与 `finalize._SCRIPT_VERSIONS`/`runtime.script_versions` 同步）。
+
 ## 1.3.11
 
 - S6 引用/公式编号核验归一化全角-半角括号（verify.py，`_norm_marker_text` + `_CITE_RE`）：此前只做去空白比较，中文译文常见的全角写法「（2017）」「［16,17］」与原文半角「(2017)」「[16,17]」语义等价，却被误判为 `formula_numbers_missing`/`citations_missing`；`_CITE_RE` 同时补充匹配全角方括号源文（与公式编号的全角括号源文识别对齐）。新增 selftest 夹具 `citation_formula_fullwidth_marker`（正例全角等价不误报 + 负例缺失仍捕获）。

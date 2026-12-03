@@ -1,15 +1,15 @@
 # academic-language-polish
 
-对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。当前版本 **1.4.5**。
+对学术文本做**逐句最小编辑**润色，交付改稿与逐处修改记录，守住原意、限定强度、否定范围、数据、单位、引用、公式与图表指向不变。当前版本 **1.5.0**。
 
 ## 解决什么问题
 
 基础 Agent 润色的失败模式，本 Skill 用脚本固定：
 
-1. 整段重写导致限定词消失/加强 → 限定强度 L1–L5 五级阶梯检查（`可能`↔`会`、`may`↔`will`、`proves`↔`suggests` **双向**，中英文都查，层级漂移即报错）+ 整句相似度 <0.30 判 `rewrite_not_edit`、grammar 类改动 <0.75 判 `type_mismatch`。
-2. 顺手改数字/单位/引用/图表/公式 → 保护 span 逐字校验（单位大小写不折叠，mM≠mm），被改即 fail 并由 `repair` 回退原文；改文凭空新增数字判 `number_fabricated`。
+1. 整段重写导致限定词消失/加强 → 限定强度 L1–L5 五级阶梯检查（`可能`↔`会`、`应`↔`可能`、`may`↔`will`、`proves`↔`suggests` **双向**，中英文都查，层级漂移即报错；中文单字限定词带同形字护栏，「应用/会议」等合成词不误当语气词）+ 整句相似度 <0.30 判 `rewrite_not_edit`、grammar 类改动 <0.75 判 `type_mismatch`。
+2. 顺手改数字/单位/引用/图表/公式 → 保护 span 逐字校验（单位大小写不折叠，mM≠mm），被改即 fail 并由 `repair` 回退原文；改文凭空新增数字判 `number_fabricated`。作者-年份引用（含无逗号 `Devlin et al. 2019`）整体保护；年代 token（`2010s/1980s/20s`）注册为 `number`+`decade`，`20 ms` 等真单位不受影响。
 3. 关联被说成因果、结论被偷偷加强或软化 → 因果升降格双向检查（`associated→causes`、`causes→associated` 都报错）。
-4. 否定被删或辖域被改写 → 否定范围保持 + 辖域精确对（`not all`≠`none`、`did not show significant difference`≠`showed no difference`、`cannot be excluded`≠`is excluded`）。
+4. 否定被删或辖域被改写 → 否定范围保持 + 辖域精确对（`not all`≠`none`、`did not show significant difference`≠`showed no difference`、`cannot be excluded`≠`is excluded`、中文 `不全是`≠`都没有`、`并非所有`≠`没有一个`）。
 5. 过度同义替换偏移含义 → 同义替换黑名单（`validate`≠`verify`、`estimate`≠`calculate`、`significant`≠`important`，双向）。
 6. 术语跨章节漂移 → 术语表 + `status=locked` 全篇回扫 + 缩写首次出现检查。
 7. 无修改记录或缺理由 → `changes.csv` 五要素强制，且原文/改文必须可回溯到对应文本。

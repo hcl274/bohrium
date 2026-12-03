@@ -1,5 +1,5 @@
 {
-  "_note": "限定强度守恒资源（双向，中英都查）：1) weak_hedging/strong_definite 为兼容旧词的强弱集合（weak 消失且 strong 出现判 hedge_strengthened，反向判 hedge_weakened）；2) hedge_ladder 为 L1（最确定）→L5（最弱）五级阶梯：同一句子内最强层级发生任何方向漂移都判 hedge_strengthened/hedge_weakened（整句相似度无关，层级漂移即报错）；3) causal_pairs 为因果升/降格词对（associated with→causes 判 causal_strengthened，反向判 causal_weakened）；4) negation_scope_pairs 为否定辖域精确对（not all≠none、did not show≠showed no、cannot be excluded≠is excluded，双向替换都判 negation_scope_changed）。",
+  "_note": "限定强度守恒资源（双向，中英都查）：1) weak_hedging/strong_definite 为兼容旧词的强弱集合（weak 消失且 strong 出现判 hedge_strengthened，反向判 hedge_weakened）；2) hedge_ladder 为 L1（最确定）→L5（最弱）五级阶梯：同一句子内最强层级发生任何方向漂移都判 hedge_strengthened/hedge_weakened（整句相似度无关，层级漂移即报错）；中文单字术语 应/会 带同形字护栏（脚本 _checks.py 的 _CJK_SINGLE_GUARDS），「应用/适应/对应/会议/学会/机会」等合成词不命中；3) causal_pairs 为因果升/降格词对（associated with→causes 判 causal_strengthened，反向判 causal_weakened）；4) negation_scope_pairs 为否定辖域精确对（not all≠none、did not show≠showed no、cannot be excluded≠is excluded，中文不全是≠都没有、并非所有≠没有一个、并不总是≠从不、未能排除≠已排除、未显示≠显示无，双向替换都判 negation_scope_changed）。",
   "weak_hedging": [
     "may", "might", "could", "possibly", "perhaps", "likely", "probably",
     "plausibly", "reportedly", "apparently", "tentatively", "provisionally",
@@ -28,7 +28,8 @@
       "demonstrate", "demonstrates", "demonstrated",
       "verify", "verifies", "verified",
       "cause", "causes", "caused", "causing", "leads to", "results in", "due to",
-      "导致", "造成"
+      "导致", "造成",
+      "应", "应当", "应该"
     ],
     "L3": [
       "show", "shows", "showed", "find", "finds", "found",
@@ -70,6 +71,11 @@
     {"a": "did not show", "b": "showed no"},
     {"a": "did not demonstrate", "b": "demonstrated no"},
     {"a": "cannot be excluded", "b": "is excluded"},
-    {"a": "cannot be ruled out", "b": "is ruled out"}
+    {"a": "cannot be ruled out", "b": "is ruled out"},
+    {"_note": "中文辖域精确对（不全是≠都没有、并非所有≠没有一个、并不总是≠从不、未能排除≠已排除、未显示≠显示无）：中文短语按字面子串匹配（词间无空格，\\b 边界在相邻汉字间不成立）。", "a": "不全是", "b": "都没有"},
+    {"_note": "并非所有≠没有一个", "a": "并非所有", "b": "没有一个"},
+    {"_note": "并不总是≠从不", "a": "并不总是", "b": "从不"},
+    {"_note": "未能排除≠已排除（cannot be excluded 的中文对应）", "a": "未能排除", "b": "已排除"},
+    {"_note": "未显示≠显示无（did not show 的中文对应）", "a": "未显示", "b": "显示无"}
   ]
 }

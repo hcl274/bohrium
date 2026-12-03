@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.4.0 (2026-12-03)
+
+从「及格」到「优秀」的增量：任务覆盖矩阵、主答案内联、错页自动修复建议、label_audit、
+不可核实区分、导出与计算式自查、使用增益文档（对照 wlin96565/paper2arm-reading10-structured-notes、
+bailu-redleave/literature-structured-notes-skill、chengshuo123/structured-paper-notes 三个公开解法的技术点）：
+
+- **任务覆盖矩阵 `result.requirements`**：finalize 前解析 task.md 每条要求（列表项/空行段落），
+  逐条机械判定 `{requirement_id, text, status: met/partial/missing, answered_in}`——六字段齐备数、
+  quote/锚点核验数、逐条数值命中率（数字边界匹配，节号 4.3 不再混入）、知识点数、核心覆盖率、
+  三分类完整性。status 由字段值计算，不由乐观决定；旧 17 字段原样保留（`_common._RESULT_FIELDS`
+  追加 requirements/main_result 两个增强键）。
+- **主答案内联 `result.main_result`**：`{title, core_method, key_results, main_limitations}` 各 1–2 句，
+  从 `primary_result.paper_card` 按句裁剪（CJK 句号/英文句点+空格），评委不开文件即可核对。
+- **错页自动修复建议（C2b）**：quote 在源文本**唯一**命中但锚点页码错（越界或页内错页）时，
+  check 输出 `wrong_page_found_elsewhere + suggested_page + repair:{action:"change_anchor_page",
+  anchor_from, anchor_to}`（优先段落锚点、退化 pN），anchor_state 记 `wrong_page_found_elsewhere`，
+  **不硬失败**（不计 fail_count，进 warnings）；quote 不存在/多次出现仍保持 not_found 硬判。
+- **label_audit（C7）**：知识点领域标签在正文出现频次 = 0 且 aliases 均无命中 → 预警
+  （短 ASCII 词用词边界计数，防 `Swin` 误命中 `swin*` 子串），防杜撰/翻译术语。
+- **不可核实区分**：extract 标乱码页 `garbled_pages`/`garbled_sections`（U+FFFD/控制字符比/
+  mojibake 前缀，[GARBLED - DO NOT QUOTE]）；check 把乱码页证据标 `verifiability: unverifiable`
+  且不计 fail（C1b 计数），与「未报告」分开；`sources[].read_status` 三态 read/not_reported
+  （未读的其余 PDF 如实登记）/unverifiable（无文本层）。
+- **无页码来源 page:null 不伪造**：`has_page_numbers=false`（MD/TXT/DOCX/内嵌正文）时
+  `primary_result.document.pages` 与 `sections[].page` 输出 null、notes.md 页码列写 "—"、
+  `sources[].pages` null；pN 锚点判 `no_page_map`（不伪造、不硬失败），段落锚点照常核验。
+- **导出与计算式自查**：finalize 增导 `notes.tsv`（paper_card/section_note/evidence/
+  knowledge_point 四类记录，行数=笔记条目数）与 `notes.jats.xml`（JATS 骨架：front/article-meta
+  + body/sec + back，全转义 well-formed）；`validation.json` 记录双跑 content_hash 逐字节一致
+  （finalize 重跑幂等）、序列化确定性（double_dump_byte_identical）、覆盖矩阵计数、覆盖率 rate
+  重算、result.evidence 与 check 条目对齐、TSV 行数——全部本次运行重算；result.verification 内嵌
+  稳定子集（剔除时间戳/哈希，保证重跑幂等），artifacts 补 validation.json 并按路径排序。
+- **docs/usage-gain.md**：同一真实材料（Swin 全文 MD）+ 同一核验器的 A/B 实测——无 skill 基线
+  （模拟朴素 Agent 草稿，`skill-tests3/reading10/baseline/`）：quote 3/12=25%、锚点 3/12=25%、
+  六字段 5/6、C5 笔误 87.5 vs 87.3 被 critical_review 拦截、3 条 C7 杜撰标签；本包 r6 交付：
+  quote 42/42、锚点 42/42、六字段 6/6、C5/C7 零预警、requirements 6/6 met。数字全部实测并注明基线性质。
+- 其他：`_common._COMMON_VERSION`→1.3.0；SKILL.md/README/result_schema/example_result 同步；
+  selftest 新增 16 组（requirements_matrix_unit/partial、wrong_page_repair_unit、no_page_map_unit、
+  label_audit、unverifiable_garbled、source_read_status_read/split、unpaginated_page_null、
+  main_result_inline、notes_tsv_export、jats_export、validation_selfcheck/double_run、
+  requirements_matrix_pipeline、finalize_changes_single_entry），共 54 组全部通过，原有 38 组不回归；
+  Swin r6 全链路回归不劣化（status=ok、verified_citations=42、core_coverage=1.0、fail_count=0、
+  requirements 6/6 met、finalize 双跑逐字节一致）。
+
 ## 1.3.11 (2026-12-03)
 
 修复（Swin Transformer arXiv:2103.14030v2 Markdown 全文第 6 轮自测发现）：

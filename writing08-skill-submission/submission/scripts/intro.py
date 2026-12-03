@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.4.5"
+__version__ = "1.5.0"
 
 import _common as C
 from citation_style import resolve_author_year
@@ -327,6 +327,69 @@ def _requested_sections(case, task):
     return list(dict.fromkeys(sections)) if all(item in names for item in sections) else []
 
 
+# ---------------------------------------------------------------------------
+# 任务模式分流（v1.5 新增）：prep 解析 task.md（+ case.json），判
+# full / related_work_only / rewrite / contribution_check 四种模式。
+# 判定顺序：显式声明（case.json 的 task_mode/mode 或 task.md「任务模式：」行）
+#   > 结构启发式（required_sections 只声明相关工作/贡献）
+#   > 关键词（改写/仅相关工作/核对贡献）
+#   > 默认 full。
+# 信号冲突或歧义时保守退回 full（误判只多查，漏查才危险）。
+# ---------------------------------------------------------------------------
+
+_TASK_MODES = ("full", "related_work_only", "rewrite", "contribution_check")
+_ALL_FOUR = ["background", "related_work", "gap", "contributions"]
+
+_MODE_DECLARE = re.compile(
+    r"(?im)^\s*(?:[-*]\s*)?(?:任务模式|task[\s_]*mode|mode|模式)\s*[:：]\s*([^\n]+)")
+_REWRITE_KW = re.compile(
+    r"(?:改写|重写|润色|重述|\brewrite\b|\brephrase\b|\brevise\b|\bpolish\b|\brefine\b)", re.I)
+_RELATED_ONLY_KW = re.compile(
+    r"(?:仅|只)(?:需|需要|要求|写|要).{0,6}相关工作|\brelated\s+work\s+only\b"
+    r"|\bonly\b.{0,14}\brelated\s+work\b", re.I)
+_CONTRIB_CHECK_KW = re.compile(
+    r"(?:核对|核查|检查|审校|审计).{0,8}贡献|贡献.{0,4}(?:核对|核查|检查|审计)"
+    r"|\b(?:verify|check|audit)\b.{0,14}\bcontributions?\b", re.I)
+
+
+def _classify_task_mode(task: str, case: dict, declared_sections) -> str:
+    """判任务模式；显式声明 > 结构 > 关键词 > full，冲突/歧义保守退回 full。"""
+    task = task or ""
+    explicit = ""
+    if isinstance(case, dict):
+        explicit = str(case.get("task_mode") or case.get("mode") or "").strip().lower()
+    if not explicit:
+        match = _MODE_DECLARE.search(task)
+        if match:
+            explicit = match.group(1).strip().lower()
+    if explicit:
+        norm = re.sub(r"[^a-z\u4e00-\u9fff]", "", explicit)
+        mode = None
+        if norm in ("full", "完整", "四段", "四段式", "全文"): mode = "full"
+        elif norm in ("relatedworkonly", "仅相关工作", "只写相关工作", "仅相关"): mode = "related_work_only"
+        elif norm in ("rewrite", "改写", "重写", "润色"): mode = "rewrite"
+        elif norm in ("contributioncheck", "贡献核对", "核对贡献", "贡献检查", "贡献核查"): mode = "contribution_check"
+        if mode:
+            # 冲突保守：声明子集模式但 case 明示四段全要（顺序无关）→ full
+            if (mode in ("related_work_only", "contribution_check")
+                    and set(declared_sections or []) >= set(_ALL_FOUR)):
+                return "full"
+            return mode
+        # 显式值不认识：不采用，落入关键词启发式（保守）
+    if declared_sections == ["related_work"]:
+        return "related_work_only"
+    if declared_sections == ["contributions"]:
+        return "contribution_check"
+    matched = [name for name, pattern in (
+        ("rewrite", _REWRITE_KW),
+        ("related_work_only", _RELATED_ONLY_KW),
+        ("contribution_check", _CONTRIB_CHECK_KW),
+    ) if pattern.search(task)]
+    if len(matched) == 1:
+        return matched[0]
+    return "full"  # 0 组或多组（歧义）都保守退回 full
+
+
 def _read_corpus_files(in_dir: Path) -> dict:
     """Read text by relative path, preserving file and line boundaries."""
     parts = {}
@@ -610,10 +673,14 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
         if match:
             task_spec["citation_format"] = match[1].strip()
     task_spec["required_sections"] = _requested_sections(case, task)
+    # 任务模式分流：full / related_work_only / rewrite / contribution_check
+    # （显式声明 > 结构 > 关键词 > full；冲突/歧义保守退回 full），check 按模式
+    # 启用对应检查子集；仅写进 task_spec/result，不改变既有字段结构。
+    task_spec["task_mode"] = _classify_task_mode(task, case, task_spec["required_sections"])
     C.write_json(wk_dir / "task_spec.json", task_spec)
     # 任务规格的每个字段（含 genre/audience 两个独立字段）都写进 result 顶层，
     # 便于复核者直接核对体裁与受众是否按题面执行。
-    for key in ("target_journal", "language", "citation_format", "genre", "audience"):
+    for key in ("target_journal", "language", "citation_format", "genre", "audience", "task_mode"):
         if str(task_spec.get(key) or "").strip():
             result[key] = task_spec[key]
     starter_path = wk_dir / "starter_draft.md"
@@ -939,12 +1006,45 @@ def _verb_strength(fragment: str) -> int:
 
 
 # ---------------------------------------------------------------------------
+# 空白五测链（v1.5 新增）：gap_response_map 链接对象可选五字段
+#   derived_from → inference_scope → consequence → target_response → target_evidence
+# （均为来源引用/文本锚点）。只对「出现了五字段中任一字段」的链接核验链条完整性：
+#   起点（derived_from）/终点（target_evidence）缺失 → fail；中间环节断裂 → warn。
+# 旧数据没有五字段时不强制、不报。
+# ---------------------------------------------------------------------------
+
+_GAP_CHAIN_FIELDS = ("derived_from", "inference_scope", "consequence",
+                     "target_response", "target_evidence")
+
+
+def _gap_chain_checks(gap_links) -> tuple:
+    issues, warnings = [], []
+    for i, link in enumerate(gap_links or [], start=1):
+        if not isinstance(link, dict):
+            continue
+        present = {field for field in _GAP_CHAIN_FIELDS
+                   if str(link.get(field) or "").strip()}
+        if not present:
+            continue  # 未启用五测链的旧链接：不强制、不报
+        missing = [field for field in _GAP_CHAIN_FIELDS if field not in present]
+        if "derived_from" in missing:
+            issues.append(f"gap_chain_start_missing=link{i}.derived_from")
+        if "target_evidence" in missing:
+            issues.append(f"gap_chain_end_missing=link{i}.target_evidence")
+        middle = [field for field in missing
+                  if field not in ("derived_from", "target_evidence")]
+        if middle:
+            warnings.append(f"gap_chain_broken=link{i}:{','.join(middle)}")
+    return issues, warnings
+
+
+# ---------------------------------------------------------------------------
 # check：全部机械校验集中于此，check 与 selftest 共用
 # ---------------------------------------------------------------------------
 
 def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "",
                 source_documents=None, citation_format="", required_sections=None,
-                matrix_rows=None, gap_links=None) -> dict:
+                matrix_rows=None, gap_links=None, task_mode="full") -> dict:
     text = manuscript.get("text", "")
     style = str(citation_format or "").lower()
     author_year = bool(re.search(r"author|apa|harvard|著者|年份|authoryear", style))
@@ -973,8 +1073,19 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         _, unresolved, _ = resolve_author_year(text, sources)
         issues.extend(f"author_year_unresolved={label}" for label in sorted(unresolved))
 
-    # 1) 四段齐全 + 按 背景<相关工作<空白<贡献 顺序承接
-    targets = required_sections or [name for name, _ in _SECTION_MARKERS]
+    # 1) 四段齐全 + 按 背景<相关工作<空白<贡献 顺序承接。
+    #    任务模式只放宽「缺段」要求（related_work_only 只要求相关工作段、
+    #    contribution_check 只要求贡献段、rewrite 按任务声明的必写章节且
+    #    无声明时保守退回四段）；凡稿件中实际出现的段落，该段内部检查
+    #    （分组比较/空白两票制/贡献锚点/动词强度等）照常执行——
+    #    模式误判不会掩盖已写段落的问题。
+    mode = task_mode if task_mode in _TASK_MODES else "full"
+    if mode == "related_work_only":
+        targets = ["related_work"]
+    elif mode == "contribution_check":
+        targets = ["contributions"]
+    else:  # full 与 rewrite（rewrite 无声明章节时保守退回四段）
+        targets = required_sections or [name for name, _ in _SECTION_MARKERS]
     canonical = [name for name in targets if name in spans]
     for name in targets:
         if name not in spans:
@@ -1044,6 +1155,12 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
                             underived_votes.append(n)
                     if underived_votes:
                         issues.append(f"gap_not_derived={statement[:60]}")
+
+    # 5b) 空白五测链完整性（可选）：链接带五字段任一 → 核验推导链条，
+    #     起点/终点缺失 → fail，中间断裂 → warn；无五字段的旧链接不报。
+    chain_issues, chain_warnings = _gap_chain_checks(gap_links)
+    issues.extend(chain_issues)
+    warnings.extend(chain_warnings)
 
     # 6) 贡献条目必须可对照正文锚点（题面"对得上"）
     if "contributions" in spans:
@@ -1196,6 +1313,7 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         "fail_count": len(issues), "warn_count": len(warnings),
         "sections_found": sorted(spans.keys()),
         "required_sections": targets,
+        "task_mode": mode,
         "cited_source_numbers": citations,
         "evidence_checks": evidence_checks,
     }
@@ -1204,6 +1322,20 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
 
 def _order_of(name: str) -> int:
     return [m[0] for m in _SECTION_MARKERS].index(name)
+
+
+def _task_mode_for(task_spec: dict) -> str:
+    """task_spec.task_mode（prep 写入）；旧 task_spec 没有时按输入 task.md/case.json
+    现算一次（判定失败保守退回 full），保证 v1.5 的 check 对旧工作目录同样生效。"""
+    mode = str(task_spec.get("task_mode") or "").strip()
+    if mode in _TASK_MODES:
+        return mode
+    disc = C.discover_inputs(C.input_dir())
+    case = {}
+    if disc["case_json"]:
+        case = C.read_json(Path(disc["case_json"][0]), {}) or {}
+    task = C.read_text(Path(disc["task_md"][0])) if disc["task_md"] else ""
+    return _classify_task_mode(task, case, task_spec.get("required_sections"))
 
 
 def cmd_check(wk_dir: Path, result: dict) -> dict:
@@ -1220,7 +1352,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     verification = _run_checks(sources, manuscript, claim_map, corpus_text,
                                _documents_for_sources(sources_data), task_spec.get("citation_format", ""),
                                task_spec.get("required_sections"),
-                               matrix_rows=matrix_rows, gap_links=gap_links)
+                               matrix_rows=matrix_rows, gap_links=gap_links,
+                               task_mode=_task_mode_for(task_spec))
     _add_alignment_check(verification, manuscript.get("text", ""), wk_dir, sources_data,
                          task_spec.get("citation_format", ""))
     C.write_json(wk_dir / "verification.json", verification)
@@ -1514,6 +1647,69 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
     gap_per_vote = _run_checks(gap_per_vote_srcs, {"text": gap_per_vote_text}, {"claims": []})
     gap_per_vote_ok = any("gap_not_derived" in x for x in gap_per_vote["issues"])
 
+    # 任务模式分流（v1.5）：四种模式判定 + 冲突/歧义保守退回 full。
+    mode_default = _classify_task_mode("写四段式引言与相关工作，覆盖研究空白与贡献。", {}, [])
+    mode_explicit_rewrite = _classify_task_mode("任务模式：改写\n请改写这份引言草稿。", {}, [])
+    mode_kw_related = _classify_task_mode("只需要写相关工作部分，比较 CLIP 与 BYOL 的设定。", {}, [])
+    mode_struct_related = _classify_task_mode("请补全本稿相关工作。", {}, ["related_work"])
+    mode_explicit_contrib = _classify_task_mode("任务模式：contribution_check\n请核对贡献与正文锚点。", {}, [])
+    mode_conflict = _classify_task_mode("任务模式：related_work_only\n请改写引言。", {},
+                                        ["background", "related_work", "gap", "contributions"])
+    mode_ambiguous = _classify_task_mode("请改写引言并核对贡献是否夸大。", {}, [])
+    mode_fixture_ok = (mode_default == "full" and mode_explicit_rewrite == "rewrite"
+                       and mode_kw_related == "related_work_only"
+                       and mode_struct_related == "related_work_only"
+                       and mode_explicit_contrib == "contribution_check"
+                       and mode_conflict == "full" and mode_ambiguous == "full")
+
+    # 模式在 check 中的行为：related_work_only 不强制四段（无 missing_section），
+    # 但稿件中实际出现的空白段仍照常执行两票制（保守：模式不掩盖已写段落的问题）。
+    rw_only_text = (
+        "## 相关工作\n与 [1] 的规则方法不同，[2] 采用学习式方法；"
+        "按方法路线分组比较，二者在标签依赖上取舍不同。\n"
+    )
+    rw_only_claims = {"claims": [
+        {"claim": "规则方法", "source_numbers": [1], "anchor": "相关工作第1段"},
+        {"claim": "学习式方法", "source_numbers": [2], "anchor": "相关工作第1段"},
+    ]}
+    rw_mode = _run_checks(srcs, {"text": rw_only_text}, rw_only_claims,
+                          task_mode="related_work_only")
+    rw_mode_ok = (rw_mode["task_mode"] == "related_work_only"
+                  and not any("missing_section" in x for x in rw_mode["issues"])
+                  and rw_mode["fail_count"] == 0)
+    rw_with_gap = _run_checks(srcs, {"text": rw_only_text +
+                                     "## 研究空白\n现有方法仍存在不足，本文提出改进。\n"},
+                              rw_only_claims, task_mode="related_work_only")
+    rw_with_gap_ok = any("gap_without_citation" in x for x in rw_with_gap["issues"])
+    rewrite_mode = _run_checks(srcs, {"text": good_text}, good_claims, task_mode="rewrite")
+    rewrite_mode_ok = rewrite_mode["task_mode"] == "rewrite" and rewrite_mode["fail_count"] == 0
+
+    # 空白五测链（v1.5）：链接带五字段任一 → 核验链条完整。
+    # 完整链不报；中间断裂（缺 inference_scope/target_response）→ warn；
+    # 起点/终点缺失 → fail；无五字段的旧链接 → 不报。
+    chain_links = [
+        {"gap": "g1", "scope": "s", "contribution": "c1", "target_file": "o.txt", "target_quote": "q",
+         "derived_from": "[1,2] limitation 行 m1,m2", "inference_scope": "扫描件解析",
+         "consequence": "未覆盖扫描件", "target_response": "贡献(1)", "target_evidence": "our-method.md 引句"},
+        {"gap": "g2", "scope": "s", "contribution": "c2", "target_file": "o.txt", "target_quote": "q",
+         "derived_from": "[1] limitation 行 m1", "consequence": "空白仍在",
+         "target_evidence": "our-method.md 引句"},
+        {"gap": "g3", "scope": "s", "contribution": "c3", "target_file": "o.txt", "target_quote": "q",
+         "inference_scope": "x", "consequence": "y", "target_response": "z"},
+        {"gap": "g4", "scope": "s", "contribution": "c4", "target_file": "o.txt", "target_quote": "q"},
+    ]
+    chain = _run_checks(srcs, {"text": good_text}, good_claims, gap_links=chain_links)
+    chain_complete_ok = not any("link1" in x for x in chain["issues"] + chain["warnings"])
+    chain_middle_warned = any("gap_chain_broken=link2" in w for w in chain["warnings"])
+    chain_start_flagged = any("gap_chain_start_missing=link3" in x for x in chain["issues"])
+    chain_end_flagged = any("gap_chain_end_missing=link3" in x for x in chain["issues"])
+    chain_legacy = _run_checks(srcs, {"text": good_text}, good_claims,
+                               gap_links=[{"gap": "g4", "scope": "s", "contribution": "c4",
+                                           "target_file": "o.txt", "target_quote": "q"}])
+    chain_legacy_ok = not any("gap_chain" in x for x in chain_legacy["issues"] + chain_legacy["warnings"])
+    chain_fixture_ok = (chain_complete_ok and chain_middle_warned
+                        and chain_start_flagged and chain_end_flagged and chain_legacy_ok)
+
     # quote 数字检查只对真实数字 token 生效：窗口里的 [48] 引用编号不得误拒无数字的诚实改写。
     cite_num_docs = {
         "1": [{"file": "evidence/a.txt", "access": "text",
@@ -1731,6 +1927,29 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
         "gap_overclaim_modifier_fixture": {"in_the_field_flagged": gap_mod_ok,
                                            "bare_flagged": gap_mod_bare_ok},
         "gap_per_vote_fixture": {"mixed_vote_lexical_derivation_flagged": gap_per_vote_ok},
+        "task_mode_fixture": {
+            "default_full": mode_default == "full",
+            "explicit_rewrite": mode_explicit_rewrite == "rewrite",
+            "keyword_related_work_only": mode_kw_related == "related_work_only",
+            "structural_related_work_only": mode_struct_related == "related_work_only",
+            "explicit_contribution_check": mode_explicit_contrib == "contribution_check",
+            "conflict_falls_back_to_full": mode_conflict == "full",
+            "ambiguous_keywords_fall_back_to_full": mode_ambiguous == "full",
+            "mode_fixture_pass": mode_fixture_ok,
+        },
+        "task_mode_check_fixture": {
+            "related_work_only_skips_missing_section": rw_mode_ok,
+            "present_gap_still_checked": rw_with_gap_ok,
+            "rewrite_with_declared_sections_keeps_full_checks": rewrite_mode_ok,
+        },
+        "gap_chain_fixture": {
+            "complete_chain_not_flagged": chain_complete_ok,
+            "middle_broken_warned": chain_middle_warned,
+            "start_missing_failed": chain_start_flagged,
+            "end_missing_failed": chain_end_flagged,
+            "legacy_link_without_fields_not_flagged": chain_legacy_ok,
+            "pass": chain_fixture_ok,
+        },
         "quote_citation_number_fixture": {"no_false_reject": cite_num_ok},
         "access_grading_fixture": {"explicit_kept": explicit_kept,
                                    "full_text_auto": auto_full == "full_text",
@@ -1765,6 +1984,8 @@ def cmd_selftest(wk_dir: Path, result: dict) -> None:
                               and bridge_flagged and bridge_kept
                               and gap_stop_neg_ok and gap_stop_pos_ok
                               and gap_mod_ok and gap_mod_bare_ok and gap_per_vote_ok
+                              and mode_fixture_ok and rw_mode_ok and rw_with_gap_ok and rewrite_mode_ok
+                              and chain_fixture_ok
                               and cite_num_ok and access_auto_ok
                               and author_voice_ok and third_person_ok
                               and _shift_citation_token("2", 2) == ""
@@ -2271,7 +2492,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     verification = _run_checks(sources, manuscript, claim_map, sources_data.get("corpus_text", ""),
                                _documents_for_sources(sources_data), task_spec.get("citation_format", ""),
                                task_spec.get("required_sections"),
-                               matrix_rows=matrix_rows, gap_links=gap_links)
+                               matrix_rows=matrix_rows, gap_links=gap_links,
+                               task_mode=_task_mode_for(task_spec))
     _add_alignment_check(verification, text, wk_dir, sources_data, task_spec.get("citation_format", ""))
     alignment = verification["gap_response_alignment"]
     verification["partial_draft"] = fallback
@@ -2344,7 +2566,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     # 引用格式是否驱动正文渲染：author-year/APA 类任务下仍用 [N] 数值引用 → 提示
     task_spec = primary["task_spec"] or {}
     # genre/audience 独立写入 result 顶层（prep 已写；finalize 兜底补齐，防止 prep 未执行）。
-    for key in ("target_journal", "language", "citation_format", "genre", "audience"):
+    for key in ("target_journal", "language", "citation_format", "genre", "audience", "task_mode"):
         if str(task_spec.get(key) or "").strip():
             result.setdefault(key, task_spec[key])
     cite_fmt = str(task_spec.get("citation_format", "") or "").lower()

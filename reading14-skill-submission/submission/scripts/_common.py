@@ -33,7 +33,7 @@ _RESULT_FIELDS = [
     "case_id", "status", "summary", "artifacts", "primary_result",
     "evidence", "sources", "coverage", "verification", "uncertainty",
     "pending_human", "errors", "degradations", "changes", "runtime",
-    "output_contract", "missing_information",
+    "output_contract", "missing_information", "warning_reviews",
 ]
 
 

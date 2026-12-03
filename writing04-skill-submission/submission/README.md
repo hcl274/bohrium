@@ -2,13 +2,13 @@
 
 从稿件与文献库出发，完成引用提取（数值 `[N]`、LaTeX `\cite{key}`、著者—出版年、脚注，并排除方程号等非引用数字）、确定性去重、事务式编号同步、论断级引用重定位、论断支持五档核验、DOI 三态核验、计划式编辑锚点与格式转换（GB/T 7714 / 著者-出版年制 / APA），交付可继续编辑的稿件与同步文献表（BibTeX/RIS/CSV 三种导出）。
 
-版本 1.5.5。
+版本 1.6.0。
 
 ## 解决什么问题
 
 基础 Agent 做引用管理的失败模式，本 Skill 用脚本固定：
 
-1. 引用统一插到段末 → `cite.py place` 脚本级重定位：识别「段末整段引用」与「无引用论断句」，按同句优先/关键词最近邻/位置兜底把 `[N]` 落到具体论断句，产出 `citation_placement` 映射（quote + 原文位置 + basis），不确定标 `needs_review` 不硬搬。
+1. 引用统一插到段末 → `cite.py place` 脚本级重定位：识别「段末整段引用」与「无引用论断句」，按同句优先/关键词最近邻/位置兜底把 `[N]` 落到具体论断句，产出 `citation_placement` 映射（quote + 原文位置 + basis），不确定标 `needs_review` 不硬搬。句切分按大小写敏感缩写句点表执行（1.6.0）：`…Kolesnikov et al. [14]` 不会再被拆成裸尾引用误标；needs_review 决策与位置分离——每条决策只在触发它的段末位置标一次，summary/warn 计数与 `pending_human` 决策数一致。
 2. 只改正文编号、文末列表不同步 → 数值制按首次出现顺序重排正文 `[N]` 与文末列表；LaTeX 按 `\cite{key}` 顺序同步列表；去重合并后正文编号与合并后条目位置同步（1.4.0 修复：合并前序号 ≠ 合并后位置）。**renumber 为事务式更新（1.5.0）**：base_sha256 + 预期文本核验 + 碰撞检测 + 一次性应用 + before/after 审计快照（`work/citation_audit.json`），失败退出码 1 且不写主稿——不会把稿子改坏。**已重排列表上的再次 renumber（如 insert 之后）按当前文末列表位置恒等路由（1.5.1 修复）**：不再用合并前原始索引路由，避免新插入的编号被映射到错误条目并静默调换文末列表。
 3. 去重误合并 → DOI 相同 / 题名归一相同（且作者或年份一致）为强判据自动合并并给 basis+evidence；题名相同但作者与年份均不同的同名不同文献仅候选（1.5.5）；作者+年份+题名前缀（中文题名按前 8 字符）仅候选，不误合并；**已被强判据合并的条目对不再重复列为候选/写入 `pending_human`（1.4.3）**，`dedup_report.md` 每组写明合并判据。
 4. 字段缺失靠“常见值”补齐/编造 DOI → 缺字段标 `unknown`，DOI 格式校验；`verify` 可选 CrossRef 核验（显式开启、8 秒超时、失败如实降级，不编造核验结果）。
@@ -30,7 +30,7 @@
 
 ## 方法
 
-BibTeX/RIS/JSON（含嵌套 `fields` 形态）解析 + 数值 `[N]`/LaTeX `\cite{key}`/著者—出版年（5 种互补形态，跳过图表指引）/`\footnote` 提取 + 非引用数字排除（`non_citation_offsets`，如方程号 `[7]`）+ 按首次出现事务式重排（连续编号压缩为区间 `[1-3]`，base_sha256 + 预期文本核验 + before/after 审计）+ 论断级引用重定位 + DOI/题名归一（且作者或年份一致）去重 + 题名相同但作者与年份均不同候选 + 作者年份题名前缀候选检测 + DOI 格式校验 + 论断支持五档核验（direct/partial/background/contradicts/unverified + evidence_depth，缩写对齐/数值对齐/否定词冲突检测）+ CrossRef DOI 三态核验（verified/mismatch/uncertainty）+ 计划式编辑锚点（quote 定位防漂移 + 零宽插入）+ GB/T 7714（含著者-出版年制）/APA 格式转换 + BibTeX/RIS 回导出。单脚本多子命令。
+BibTeX/RIS/JSON（含嵌套 `fields` 形态）解析 + 数值 `[N]`/LaTeX `\cite{key}`/著者—出版年（5 种互补形态，跳过图表指引）/`\footnote` 提取 + 非引用数字排除（`non_citation_offsets`，如方程号 `[7]`）+ 按首次出现事务式重排（连续编号压缩为区间 `[1-3]`，base_sha256 + 预期文本核验 + before/after 审计）+ 论断级引用重定位（缩写感知句切分：`et al./Fig./Eq./cf./e.g./i.e./vs./Sec./Sect./Ref./no.` 缩写句点不误切，needs_review 决策与位置分离，1.6.0）+ DOI/题名归一（且作者或年份一致）去重 + 题名相同但作者与年份均不同候选 + 作者年份题名前缀候选检测 + DOI 格式校验 + 论断支持五档核验（direct/partial/background/contradicts/unverified + evidence_depth，缩写对齐/数值对齐/否定词冲突检测）+ CrossRef DOI 三态核验（verified/mismatch/uncertainty）+ 计划式编辑锚点（quote 定位防漂移 + 零宽插入）+ GB/T 7714（含著者-出版年制）/APA 格式转换 + BibTeX/RIS 回导出。单脚本多子命令。
 
 ## 依赖
 

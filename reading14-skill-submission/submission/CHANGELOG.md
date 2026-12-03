@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.0（2026-12-03）
+
+增强（对照公开解法 Sumnesoon/wrunze325/mekiann 的原子性质检、V14–V18 语义保真、弱关系优先与 TriG/JSON-LD 导出）：
+
+- **原子性质量检查（check 新增，warn/fail 分级）**：`compound_predicate`（"A and B" 式并列谓语）与 `contrast_bundled`（对比双方捆在一条）→ warning 提示拆分；`claim_too_long`（断言 >45 词）、`many_numbers`（≥4 个独立数字，`R50`/`top-1`/`IN-1M` 等字母数字混排不计）、`number_not_in_any_quote`（subject/object 数字不在任何 quote 中）→ fail；`duplicate_claim`（两条断言去除停用词后 Jaccard≥0.85）→ fail 去重（分组记 `verification.duplicate_claims` + `result.changes`）。
+- **语义保真检查（V14–V18 风格）**：quote 含否定（not/no/never/without/cannot）/情态（may/might/could/can/suggests）/条件（if/when/under）/比较（than/versus/compared to/outperforms）而断言丢失 → `negation_lost`/`modality_lost`/`conditional_lost`/`comparison_lost`（fail）；断言因果（causes 或 causes/leads to/induces/due to）而 quote 只有相关词（associated/correlated）→ `causal_from_correlational`（fail）；causes 在 quote 中既无因果也无相关标记 → `consider_weak_relation`（warning，建议弱关系）。
+- **谓词方向与弱关系降级**：`predicates.json` 从纯字符串改为对象词表——每个谓词带 `direction.subject_role/object_role`（outperforms：subject=method/object=baseline；consists_of：整体→部件；is_limited_by：受限方→限制因素）、`strength` 与 `weak_alternative`；新增弱关系谓词 `associated_with`（弱关系优先）。check 在每条断言 check item 上附 direction 提示，subject/object 关键 token 重叠 ≥3 时警告 `subject_object_overlap`。
+- **候选句挖掘（extract 新增）**：按结果动词(+2)/数字(每个+1 封顶 3)/因果标记(+2)/比较(+1)/否定(+1)给句子打分，取 top-k（默认 10，`NANOPUB_CANDIDATE_TOP_K` 可调）写 `work/candidates.json` 作为断言源参考。
+- **quote 自动收缩（contract 子命令）**：以标点/连词（and/but/which/suggesting…）为界把每条证据 quote 收缩到**最小支持子句**，保住断言 subject/object 关键 token、数字与否定/情态/条件/比较/因果标记词；通用元引用主语（this work/paper/study…）不参与必需词判定；收缩结果必须是原文连续子串（逐字校验）且**不长于原 quote**（保守保留）；`--apply` 写回 `work/assertions.json` 后重跑 check 验证。
+- **TriG/JSON-LD 导出（finalize 新增）**：`graph.trig`（Head/Assertion/Provenance/Pubinfo 四命名图）+ `claims.jsonl`（每行一条断言 JSON，含全部证据 quote 与字节区间）+ `nanopub.jsonld`；TriG 附 T01–T10 结构自检（头图/断言图/来源图、断言-证据三元组、引用存在、quote 字面量、前缀声明、括号引号平衡、控制字符），自检结果写入 `result.verification.trig_selfcheck`。
+- **quote 字节区间**：finalize 为每条证据补 `char_start/char_end`（UTF-8 字节偏移，相对 locator 段落文本；逐字符 NFKC+弯引号/破折号映射+软连字符双形态模拟 quote 归一化，找不到如实不写）。
+- **warning 登记（review 子命令）**：`review --id <id> [--problem P] --keep|--ignore --reason "…"` 写 `work/warning_reviews.json`；finalize 写入 `result.warning_reviews`（含 unmatched_review_ids 提示）。
+- **selftest 扩容**：7 个结构负例 → 23 个夹具（新增 12 个原子性/语义负例 + 4 个正向守卫，防止误报）；新增回归组：候选句挖掘、quote 自动收缩（基本相对句/否定情态保留/句中连词剥除）、quote 字节区间（含软连字符 `-\n` 形态）、TriG T01–T10 自检、review 登记、Jaccard 0.85 阈值守卫（0.857 判重/0.714 不判）、谓词方向元数据。
+- **样例修正**：demo 断言 np-0013/np-0020 的 conditions 补回条件标记 `under`（quote 有 under 而断言原本丢失，会触发新 conditional_lost 检查）。
+- 版本 1.1.10 → 1.2.0（SKILL.md frontmatter、脚本 docstring/VERSION/工具版本、README、example_result.json、schema.json 新增 exports 说明与 char_start/char_end 字段、result_schema.json 新增 warning_reviews、assertion_rules.md/question_set.md 增补）。
+
+验证：selftest 23/23 夹具全捕获 + 20 条样例断言回归（fail 0/warn 0、逐字/定位/section 一致）+ v1.1.3–v1.1.10 全部回归组 + 新增 v1.2.0 七组全部 ok；demo 合成 20/20 status=ok（graph.trig T01–T10 全过）；MoCo（arXiv:1911.05722 全文 md）全链路复测：extract 229 段 + 10 候选句 → check fail 0/warn 0 → contract --apply（ev-0008 收缩为 "the larger-scale data may not be fully exploited."，其余 7 条判定 already_minimal）→ 重跑 check fail 0 → review 登记 → finalize status=ok、覆盖率 6/6、T01–T10 全过、8 条 quote 字节区间齐全、版本 1.2.0；否定丢失变异探针（np-0007 去否定）→ fail 1（negation_lost）→ status=partial，fail 分级生效。
+
 ## 1.1.10（2026-12-03）
 
 修复（Momentum Contrast / MoCo arXiv:1911.05722 全文 md 第 6 轮自测发现）：

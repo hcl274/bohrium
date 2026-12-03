@@ -1,4 +1,4 @@
-# 收益对照：无校验基线 vs 本包（真实案例，1.5.0）
+# 收益对照：无校验基线 vs 本包（真实案例，1.5.0 基线 + 1.6.0 新增数字）
 
 本文件用**同一份真实测试案例**（`skill-tests3/writing04`，case_id `w04-bert-refs-001`）量化
 「基础 Agent 无校验基线」与本包的差异：漏检多少、误改多少，数字全部来自可复现脚本
@@ -102,3 +102,76 @@ selftest rc=0   {"cases":24,"caught_count":24}
 同一案例：基线误改 5–8 个引用标记、漏检 8 处缺陷且无回滚；本包 0 误改、8 处缺陷
 全部如实检出（1 处硬失败 + 7 处人工复核清单），事务失败时不写主稿并可回滚。
 离线判据的边界也如实标注：`unverified` 不是「证明不匹配」，只进 `pending_human`。
+
+## 5. 1.6.0 新增数字（本轮实测，2026-12-03）
+
+### 5.1 缩写句点句切分修复（`skill-tests3/writing04/input-r3`，ViT 稿件 65 条文献）
+
+修复前（1.5.5）句子切分器把 `et al.` 当句末：`…following Kolesnikov et al. [25].`
+被拆成 `Kolesnikov et al.` + 裸尾 `[25].`，paragraph 级重定位把裸尾引用当作「段末
+整段引用」处理，产生 2 条不存在的 needs_review 决策，并按 old_number 传播成
+**15 处 placement 被误标 needs_review**（summary.needs_review=15 vs 决策 2 条）。
+
+修复后（1.6.0，大小写敏感缩写句点表 + 后随字符判据）：
+
+| 指标 | 1.5.5 | 1.6.0 |
+|---|---|---|
+| `citation_placement.json` needs_review 决策 | 2（均为切分假象） | **0** |
+| placement 误标 needs_review 记录 | **15** | **0** |
+| 重定位（relocated） | 0 | 0（不误搬） |
+| 正文编号（1..57 连续、8 条未引用条目保留文末） | 不变 | 不变 |
+| verify 五档（14/36/2/0/49）与 contradicts=0 | 不变 | 不变 |
+
+同一修复还覆盖 `Fig./Eq./cf./i.e./e.g./vs./Sec./Sect./Ref./no.` 等缩写句点
+（`i.e. RGB`、`e.g. AlexNet`、`vs. AlexNet` 不再被拆成碎片），`check` 的
+uncited_claim_sentences 提示同步改用缩写感知切分器。反例护栏：`et al.` 后随大写词
+（真句末，如 `et al. We next…`）仍切分，不误吞句末。
+
+### 5.2 placement 决策与位置分离（r4 遗留修复）
+
+修复前单一 needs_review 决策按 `old_number` 全局命中，同一编号被引 7 处时 1 条决策
+被传播成 7 处 placement 标记（summary/warn 计数与 `pending_human` 决策数不一致）。
+1.6.0 起决策按 `(段落, old_number)` 定位，只在触发它的段末引用位置标一次
+`needs_review`，其余同段同编号位置如实记录位置、不再重复传播；`summary.needs_review`
+与 warn 计数一律取**决策列表长度**，与 `pending_human` 一致。selftest 新增
+`placement_decision_position_separated`（同段同编号两处引用 + 1 条决策 → 恰好 1 处
+placement 标记，且标在段末触发位置）。
+
+### 5.3 SqueezeNet 全链路回归（`input-r6`，50 条真实文献 + 72 处引用 + Sect./Fig./Table 非引用数字与 9 处脚注）
+
+`prepare→dedup→renumber→place→check→verify→finalize` 全链路实测（`output-r6` 等价目录重跑）：
+
+```text
+prepare  rc=0   {"status":"partial","entries":50,"citations":72}
+dedup    rc=0   （0 组合并：50 条无重复，候选 1 组进 pending_human 不误合并）
+renumber rc=0   {"ok":true,"cited":50,"markers_renumbered":81,"reordered":50,
+                 "base_sha256":"99c3ce195f724c6c","after_sha256":"956d3ded8df00709"}
+place    rc=0   {"relocated":0,"needs_review":0,"placements":81}
+check    rc=0   {"fail_count":0,"issues":[]}
+verify   rc=0   {"claims_checked":81,"contradicts":0,"unverified":28,
+                 "support_counts":{"direct":12,"partial":35,"background":6,
+                                    "contradicts":0,"unverified":28,"skipped":0},
+                 "doi_tri_state":{"verified":0,"mismatch":0,"uncertainty":0,
+                                   "unchecked":0,"skipped":50},"network_fail":0}
+finalize rc=0   {"status":"ok","entries":50,"dedup":0,"fail_count":0}
+```
+
+- **编号 1..50 连续**：文末 50 条按首次出现重排，正文标记集合恰好 {1..50}，无缺口、
+  无越界；Sect./Fig./Table 等 34 处非引用数字（`citations.json` 的 `non_citation_offsets`）全部排除、未被改写。
+- **审计快照**：`work/citation_audit.json` status=applied，before/after 标记快照 +
+  base/after 双哈希齐备（事务护栏生效）。
+- **五档论断**：81 处引用逐一核验，contradicts=0（无硬失败），unverified=28 只进
+  `pending_human` 不判失败；修复后 placement quote 恢复整句（如
+  `Han et al. developed Network Pruning …` 不再缺头）。
+- **DOI 零伪造**：文献库无 DOI 的条目输出仍无 DOI（0 条编造），DOI 三态全部
+  `skipped`（离线未核验，如实标注，不冒充 verified）。
+- **不劣化对照**：与 1.5.5 同输入逐项比对——编号映射、审计快照、五档计数
+  （12/35/6/0/28）完全一致；仅 1 处 placement 由 kept_in_place 修正为
+  same_sentence（`Caffe framework … (e.g. 1x1 and 3x3) [28]` 整句恢复后正确判定），
+  needs_review 保持 0，无新增硬失败。
+
+### 5.4 自测规模
+
+selftest 27 例 → **30 例**：新增 `sentence_split_abbreviation_dots`（缩写句点正反例）、
+`et_al_trailing_citation_kept_whole`（`…Kolesnikov et al. [1].` 不再被当裸尾引用）、
+`placement_decision_position_separated`（决策只标一处位置）。全部通过，漏检退出码 1。

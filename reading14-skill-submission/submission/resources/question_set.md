@@ -39,3 +39,11 @@
 
 - 每项只能回答“是 / 否 / 材料不支持判断”，回答“否”必须给出对应断言 id。
 - 一个断言同时触发 A1 和 B6 时，优先按“证据不足”处理，不强行保留。
+
+## E. 原子性与语义保真（v1.2.0 新增，脚本已机械判定，人工复核其提示）
+
+16. 是否仍存在 "A and B" 并列谓语或 while/but 对比捆绑的断言（`compound_predicate`/`contrast_bundled`）？拆分建议是否已落实？
+17. quote 中的否定/情态（may/suggests/could）/条件（if/when/under）/比较（than/versus）是否全部保留在断言中（否则 `*_lost` fail）？
+18. 断言用 `causes` 时，quote 是否确有因果标记？只有 associated/correlated 时是否已降级为 `associated_with`（弱关系优先）？
+19. `contract` 收缩后的 quote 是否仍逐字、仍能独立支撑断言（subject/object 关键 token + 数字 + 否定/情态标记都在）？
+20. `finalize` 的 graph.trig 是否通过 T01–T10 自检；claims.jsonl 与 assertions.json 的 quote 字节区间（char_start/char_end）是否一致？

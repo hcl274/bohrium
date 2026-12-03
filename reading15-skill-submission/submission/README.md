@@ -21,6 +21,8 @@
 - **证据自动取证**：模型写 `surface`（原文表述锚点），`evince` 从锚段落取含 surface 的整句作 quote（边扩到两端名称），模型 quote 仅兜底——逐字造假被结构性地消除。
 - `check` 对每条节点/边做**段落级**逐字校验：quote 必须在其自称的 `source_id + paragraph_id` 段落里出现，跨篇误归因判 `bad_quote_or_misattributed`；同一段落锚对应冲突文本时该位置无法核实任何引文；边 quote 必须同时覆盖两端实体表述（缺一端判 fail）；跨篇 `same_as` 必须有 `merge_rationale` + 可核实证据，情境层实体跨篇 same_as 直接拒绝。
 - **确定性兜底**：模型没写 part_*.json 时，finalize 用段落扫描+词表+cue 正则产出 AUTO_EXTRACT 基线（status 上限 partial），任何异常退出码 0、保存 partial。
+  - **段落打分与预算（v1.3.0）**：每段打分 = 含数值数 + 方法词命中数 + 结果词命中数；`max_paragraphs`（case.json `params.max_paragraphs` 或 env `READING15_MAX_PARAGRAPHS`，默认不截断 = 恒不超请求预算）给定 k 时每篇只扫打分最高的 k 段；节点预算每篇 ≤ 22 按类型配比（method 8 > value 6 > dataset 3 > task 2 > researcher 3，余额按优先级回填），method 不再被 value/researcher 挤占。
+  - **跨段 reports_value（v1.3.0）**：只建「方法 + 报告 cue（achieve/report/obtain/score/达到/取得）+ 数值」三件套——value 所在段或相邻同节段出现 method 才建边，quote 扩到覆盖两端句区间（跨段 = 两段整句换行拼接、逐字，锚定先段，check 机械核实两段各为原文子串）；无 method 或无 cue 不建边（不造假）。
 - **增值产物**：`nodes.csv` / `edges.csv` / `graph.trig`（TriG）/ `coverage.md` / `query_results.json`，纯标准库生成。
 
 ## 依赖
@@ -85,7 +87,7 @@ python3 scripts/graph.py check     # 校验字段/词表/段落级逐字/可解�
 # 只改 issues[] 对应条目
 python3 scripts/graph.py query     # 自动查询：7 模板从图取参真实遍历（rows+evidence+limits）
 python3 scripts/graph.py finalize  # 无条件组装 graph.json + annotations + result.json + csv/trig/coverage.md（无 part 时 AUTO_EXTRACT 兜底）
-python3 scripts/graph.py selftest  # 17 个负例夹具 + 正例全通过回归（跨篇误归因/段落锚冲突/部分证据/跨篇合并缺理由/证据覆盖/情境层/关系签名/三档强度/边两端覆盖）
+python3 scripts/graph.py selftest  # 17 个负例夹具 + 正例全通过回归（跨篇误归因/段落锚冲突/部分证据/跨篇合并缺理由/证据覆盖/情境层/关系签名/三档强度/边两端覆盖 + 跨段 reports_value 正反与段落打分/预算夹具）；env READING15_REGRESSION_INPUT=<输入目录> 时额外跑 SimCLR/BYOL r6 全链路回归（节点/边数不退化、fail 0、覆盖率 6/6）
 python3 scripts/graph.py demo      # 用 resources/demo_corpus.json + demo_graph.json 端到端跑一遍（不碰 /app/output）
 ```
 
@@ -106,7 +108,13 @@ python3 scripts/graph.py demo      # 用 resources/demo_corpus.json + demo_graph
 
 ## 变更记录
 
-见 `CHANGELOG.md`。v1.2.0 摘要：
+见 `CHANGELOG.md`。v1.3.0 摘要：
+
+- AUTO_EXTRACT 跨段 reports_value：value 所在段或相邻同节段出现 method 且窗口含报告 cue（achieve/report/obtain/score/达到/取得）才建 method→value 边，quote 扩到两端句区间（跨段 = 两段整句换行拼接，逐字可核实）；无 method/无 cue 不建边（不造假）。
+- 段落打分与预算：段落打分 = 含数值数 + 方法词命中数 + 结果词命中数；max_paragraphs（case params / env）给定 k 时每篇取 top-k 段，默认不截断（不超请求预算）；节点预算每篇 ≤ 22 按类型配比（method>value>dataset>task>researcher）+ 余额回填。
+- 跨段 quote 机械校验（两段各为相邻段落原文子串、段1 句末标点收口）；selftest 新增跨段 reports_value 正反夹具与段落打分/预算夹具；env 门控 SimCLR/BYOL r6 全链路回归（44 节点/11 边，fail 0，覆盖率 6/6）。
+
+v1.2.0 摘要：
 
 - 证据自动取证（evince）：模型给 surface，脚本取整句 quote，逐字造假结构性消除。
 - 情境层隔离：study/dataset/value 跨篇 same_as 一律拒绝。

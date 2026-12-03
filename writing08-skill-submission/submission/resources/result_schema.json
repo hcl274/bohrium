@@ -12,6 +12,7 @@
     "case_id": {"type": "string"},
     "status": {"type": "string", "enum": ["ok", "partial", "failed"]},
     "summary": {"type": "string"},
+    "task_mode": {"type": "string", "enum": ["full", "related_work_only", "rewrite", "contribution_check"], "description": "任务模式（prep 按 task.md/case.json 判定；冲突/歧义保守退回 full）；check 按模式启用检查子集，已写段落照查"},
     "artifacts": {
       "type": "array",
       "items": {
@@ -26,7 +27,7 @@
         "manuscript_path": {"type": "string"},
         "sections": {"type": "object"},
         "claims": {"type": "array"},
-        "task_spec": {"type": "object"}
+        "task_spec": {"type": "object", "description": "含 task_mode（full/related_work_only/rewrite/contribution_check）与 required_sections"}
       }
     },
     "evidence": {

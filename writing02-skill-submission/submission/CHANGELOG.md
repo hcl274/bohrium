@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.0 — 2026-12-03
+
+- 修复（无逗号作者-年份引用盲点，r5/r6 遗留 ①）：`Devlin et al. 2019`（无逗号、含 et al./and 与 4 位年）此前只把年份当裸数字保护，作者名改动漏报。`_CITE_AUTHYEAR_RE` 新增多作者无逗号分支（`Author et al. 2019`、`Author and Other 2019`），整体注册为 citation span（内部年份不再落为裸数字）；`et al., 2019`/`et al. (2019)` 兼容保持；单作者无逗号（`Smith 2019`）保守不注册，避免普通专名+数字误当引用。`_JOURNAL_SIGNAL_RE` 同步该形态作为期刊论文信号。
+- 修复（年代标签，r5/r6 遗留 ②）：`20s` 被 IGNORECASE 单位表误判为 `number_unit`（秒）；现新增 `_DECADE_RE`（2 位或 16xx–20xx 年段 + 小写 s），上下文无单位（前一“词”非单位/测量动词）时注册为 `number` + `tag=decade`（`2010s/1980s/2020s/Roaring 20s`）；`took 20s`/`3 min 20s` 等测量语境与 `20 ms`/`10 s` 真单位仍按 `number_unit`。保护与新增数字溯源本就按逐字 span 生效，标签修正不改变回退行为。
+- 中文材料回归（中文 BERT 摘要+引言全链路，10 段）发现并修复三处中英不均衡：
+  - 中文否定辖域对漏报：`negation_scope_pairs` 此前只有英文，且 `_phrase_hit` 的 `\b` 边界在相邻汉字间恒不成立，中文短语永不命中。`_phrase_hit` 现对含中文短语改按字面子串匹配（中文词间无空格，子串即词）；词典新增 `不全是≠都没有`、`并非所有≠没有一个`、`并不总是≠从不`、`未能排除≠已排除`、`未显示≠显示无` 五对（双向，任意方向替换都判 `negation_scope_changed`）。
+  - 中文限定阶梯漏报：`应/应当/应该` 不在 L1–L5 阶梯，`应能→可能`、`可能→应能` 双向漏报；现加入 L2。同时新增单字中文限定词同形字护栏（`_CJK_SINGLE_GUARDS`）：`应` 在「应用/适应/对应/响应/效应/应该/应当」等合成词中不命中，`会` 在「会议/学会/大会/委员会/机会/都会」等合成词中不命中——修复「会议→论坛 且新增 可能」这类名词性用法被误判 `hedge_weakened` 的误报（确定性护栏，仅对词典登记的单字术语生效，多字术语不受影响）。
+  - 中文数字+单位 span 确认无缺口：`80.5%/86.7%/110M/340M/v1.1/[1]/[12]/L=12/H=768` 等整体注册且篡改必报；中文大写数字（一、二、十一）不在保护范围，保持既有边界不扩展（保守）。
+- 中文 BERT 全链路回归：良性最小编辑 5 处 verify 0 fail/0 warn、finalize status=ok；篡改版（`80.5%→80.6%`、`不全是→都没有`、`应能→可能`）verify 全部命中（protected_changed/number_fabricated/negation_scope_changed/hedge_weakened），repair 确定性回退 3 句、`rejected_changes` 显式记录、fail_count 归零、tampered 值全部清除；LoRA/RoBERTa/ConvNeXt 三例英文回归 0 fail（ConvNeXt 中 `2010s/1980s/2020s/20s` 现均注册为 `number`+`decade`）。
+- selftest 扩展：负路径 39 → 46（新增年代篡改×2、无逗号引用篡改、中文否定辖域×2、中文阶梯应↔可能×2），对照 9 → 14（新增中文同级限定替换、应当↔应该、同形字护栏×2、年代保留），检测断言 10 → 12（无逗号引用整体注册为 citation、年代标签 number+decade 且 `20 ms`/`10 s` 真单位不受影响；检测断言支持可选 `tag` 比对），`all_passed=true`。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.5.0。
+
 ## 1.4.5 — 2026-12-03
 
 - 第 6 轮新论文自测（ConvNeXt 摘要 + 引言前四段真实文本，`w02-convnext-abstract-intro-001`）：prepare→verify→repair→finalize 全链路跑通；未改原文 0 fail（8 段 fail_count=0）；数字保护 span（`87.8%`、`2010s/1980s/2012/2020`、`[n]`/`[23, 24, 27, 57]` 编号引用、`ResNet-50` 中的 `50`）整体注册且篡改必报；相似度阈值（整句重写必报、正常 grammar/punctuation/format/word_choice 最小编辑不误报）；否定辖域/同义黑名单对照不误报；作者-年份引用（selftest 检测断言）整体注册为 citation；no-change 行（38 句 + 4 段覆盖度证据）均通过。

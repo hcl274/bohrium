@@ -39,7 +39,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.2.6"
+VERSION = "1.3.0"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -343,6 +343,49 @@ def _quote_ok(q: str, sid, pid, para_map: dict) -> bool:
     return bool(quote and quote in para_map[key])
 
 
+def _quote_ok_spanning(q: str, sid, pid, para_map: dict, ordered_paras: list) -> bool:
+    """跨段 quote 校验（v1.3.0）：单段逐字优先；失败时允许「两段逐字拼接」quote。
+
+    跨段 reports_value 的 quote 由 value 段与相邻同节 method 段的两个整句用换行拼接，
+    归一后为 `段1句 + " " + 段2句`。机械校验：quote 归一文本在某空白处拆成两段，
+    段1 必须是锚段落（自称 sid+pid）文本的子串（且段1 以句末标点结尾或锚段以此结尾），
+    段2 必须是同一来源紧邻下一段文本的子串。两段都逐字来自真实段落 = 无造假空间。
+    """
+    if _quote_ok(q, sid, pid, para_map):
+        return True
+    nq = C.normalize_quote(q)
+    if not nq or not ordered_paras:
+        return False
+    anchor_text = para_map.get((sid, pid), "")
+    if not anchor_text:  # 未知锚或冲突锚（para_map 值为空）一律不可核实
+        return False
+    next_text = None
+    for i, (s, p, txt) in enumerate(ordered_paras):
+        if (s, p) == (sid, pid):
+            if i + 1 < len(ordered_paras):
+                s2, p2 = ordered_paras[i + 1][0], ordered_paras[i + 1][1]
+                if s2 == sid:
+                    next_text = para_map.get((s2, p2), "")
+                    if not next_text:
+                        next_text = None
+            break
+    if not next_text:
+        return False
+    # 从右向左找拆分点（空白处），优先让段1 尽量长；段2 是下一段前缀、段1 是锚段子串。
+    for k in range(len(nq) - 1, 0, -1):
+        if nq[k] != " ":
+            continue
+        part1, part2 = nq[:k], nq[k + 1:]
+        if not part1 or not part2:
+            continue
+        if part1 not in anchor_text or part2 not in next_text:
+            continue
+        # 段1 必须是完整句边界（句末标点结尾或锚段以 part1 结尾），防「掐头去尾」的碎片拼接。
+        if anchor_text.endswith(part1) or re.search(r"[.!?][\"')\]]?$", part1):
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # 证据自动取证（surface → 整句 quote）与三档强度 cue
 # ---------------------------------------------------------------------------
@@ -587,6 +630,12 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
     queries = graph.get("queries", [])
 
     para_map = _build_para_map(corpus)
+    # 跨段 quote 校验需要段落原文顺序（同来源相邻段可拼接核实，见 _quote_ok_spanning）。
+    ordered_paras = []
+    for s in corpus.get("paragraphs", []):
+        if isinstance(s, dict) and s.get("source_id") and s.get("paragraph_id"):
+            ordered_paras.append((s.get("source_id"), s.get("paragraph_id"),
+                                  C.normalize_quote(s.get("text", ""))))
     known_sources = {s.get("source_id") for s in corpus.get("paragraphs", [])}
     node_ids = {n.get("id") for n in nodes if isinstance(n, dict)}
     edge_ids = {e.get("id") for e in edges if isinstance(e, dict)}
@@ -666,7 +715,7 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
             if sid and pid and (sid, pid) not in para_map:
                 problems.append(f"unknown_paragraph={sid}:{pid}")
             q = e.get("quote")
-            if sid and pid and q and (sid, pid) in para_map and not _quote_ok(q, sid, pid, para_map):
+            if sid and pid and q and (sid, pid) in para_map and not _quote_ok_spanning(q, sid, pid, para_map, ordered_paras):
                 problems.append("bad_quote_or_misattributed")
             # 防升格：direct 的 quote 含转述/推测 cue 即拒（转述他人不得标本文直接证据）
             if st == "direct" and q:
@@ -770,7 +819,7 @@ def _validate(graph: dict, corpus: dict, vocab: dict):
             for ev in evs:
                 if isinstance(ev, dict):
                     eq, sid, pid = ev.get("quote"), ev.get("source_id"), ev.get("paragraph_id")
-                    if not (sid and pid and _quote_ok(eq, sid, pid, para_map)):
+                    if not (sid and pid and _quote_ok_spanning(eq, sid, pid, para_map, ordered_paras)):
                         problems.append("query_evidence_bad_quote_or_misattributed")
                     cov = ev.get("covers")
                     if isinstance(cov, list):
@@ -1162,12 +1211,142 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> None:
                    "separable convolutions. See Eq. (1) and i.e. the depthwise form.")
     abbrev_ok = len(_sentence_spans(abbrev_text)) == 3
 
+    # ---- v1.3.0 跨段 reports_value 正反夹具 ----
+    # 正例：value 段与相邻同节 method 段 + 报告 cue（reports）→ 建 method→value 边，
+    #       跨段 quote = 两段整句换行拼接，check 逐字核实两端句区间。
+    corpus_xp_pos = {"paragraphs": [
+        {"source_id": "10.1000/xp", "paragraph_id": "XP-P1", "text": "## Methods"},
+        {"source_id": "10.1000/xp", "paragraph_id": "XP-P2", "text": "We propose the SimCLR model."},
+        {"source_id": "10.1000/xp", "paragraph_id": "XP-P3", "text": "Table 2 reports top-1 accuracy of 76.5%."},
+    ]}
+    auto_xp_pos = _auto_extract(wk_dir, corpus_xp_pos, vocab)
+    xp_edges = [e for e in auto_xp_pos.get("edges", []) if e.get("relation") == "reports_value"]
+    xp_names = {n.get("id"): n.get("name") for n in auto_xp_pos.get("nodes", [])}
+    xp_pos_ok = bool(xp_edges) and all(
+        xp_names.get(e.get("source"), "").lower() == "simclr model"
+        and e.get("target") and xp_names.get(e.get("target"), "").endswith("76.5%")
+        and "\n" in e.get("quote", "")
+        and _find_span(e.get("quote", "").split("\n")[0], "SimCLR model")
+        for e in xp_edges)
+    checks_xp, _ = _validate(auto_xp_pos, corpus_xp_pos, vocab)
+    xp_pos_ok = xp_pos_ok and all(c["pass"] for c in checks_xp)
+    # 反例 1：无报告 cue（lists）→ 不建 reports_value（不造假）。
+    corpus_xp_neg = {"paragraphs": [
+        {"source_id": "10.1000/xn", "paragraph_id": "XN-P1", "text": "## Methods"},
+        {"source_id": "10.1000/xn", "paragraph_id": "XN-P2", "text": "We propose the SimCLR model."},
+        {"source_id": "10.1000/xn", "paragraph_id": "XN-P3", "text": "Table 2 lists top-1 accuracy of 76.5%."},
+    ]}
+    auto_xp_neg = _auto_extract(wk_dir, corpus_xp_neg, vocab)
+    xp_neg_no_cue_ok = not any(e.get("relation") == "reports_value"
+                               for e in auto_xp_neg.get("edges", []))
+    # 反例 2：method 与 value 被节标题隔开（不相邻同节）→ 不建。
+    corpus_xp_sec = {"paragraphs": [
+        {"source_id": "10.1000/xs", "paragraph_id": "XS-P1", "text": "## Methods"},
+        {"source_id": "10.1000/xs", "paragraph_id": "XS-P2", "text": "We propose the SimCLR model."},
+        {"source_id": "10.1000/xs", "paragraph_id": "XS-P3", "text": "## Results"},
+        {"source_id": "10.1000/xs", "paragraph_id": "XS-P4", "text": "Table 2 reports top-1 accuracy of 76.5%."},
+    ]}
+    auto_xp_sec = _auto_extract(wk_dir, corpus_xp_sec, vocab)
+    xp_neg_section_ok = not any(e.get("relation") == "reports_value"
+                                for e in auto_xp_sec.get("edges", []))
+    # 正例 2：同段 method + 报告 cue（旧通道回归，v1.3.0 由专属通道接替）。
+    corpus_xp_same = {"paragraphs": [
+        {"source_id": "10.1000/xm", "paragraph_id": "XM-P1",
+         "text": "The SimCLR model achieves 76.5% top-1 accuracy."},
+    ]}
+    auto_xp_same = _auto_extract(wk_dir, corpus_xp_same, vocab)
+    xp_same_ok = any(e.get("relation") == "reports_value"
+                     for e in auto_xp_same.get("edges", []))
+    xp_rule_ok = xp_pos_ok and xp_neg_no_cue_ok and xp_neg_section_ok and xp_same_ok
+
+    # ---- v1.3.0 段落打分与预算夹具 ----
+    scoring_ok = (_score_paragraph("The method reports 76.5% and 65.9% top-1 accuracy results.")
+                  > _score_paragraph("This is a sentence without numbers."))
+    # top-k 截断：max_paragraphs=2 只扫打分最高的 2 段，低分段的 method 不出现；
+    # 不设 k（None）时全量扫描，method 出现。
+    corpus_bk = {"paragraphs": [
+        {"source_id": "10.1000/bk", "paragraph_id": "BK-P1", "text": "The Alpha method reports 76.5% top-1 accuracy."},
+        {"source_id": "10.1000/bk", "paragraph_id": "BK-P2", "text": "The Beta method reports 65.9% top-1 accuracy."},
+        {"source_id": "10.1000/bk", "paragraph_id": "BK-P3", "text": "We propose the Gamma method."},
+    ]}
+    auto_bk2 = _auto_extract(wk_dir, corpus_bk, vocab, max_paragraphs=2)
+    auto_bkall = _auto_extract(wk_dir, corpus_bk, vocab, max_paragraphs=None)
+    bk_names = lambda g: {n.get("name") for n in g.get("nodes", [])}  # noqa: E731
+    bk_k2_ok = ("Gamma method" not in bk_names(auto_bk2)
+                and len(auto_bk2.get("edges", [])) == 2
+                and auto_bk2.get("paragraph_budget", {}).get("scanned_paragraphs") == 2
+                and "Gamma method" in bk_names(auto_bkall))
+    # 类型配比：30 个 value 段（打分更高，先扫）不再占满 22 个预算，method 保底入选。
+    corpus_ty = {"paragraphs": [
+        {"source_id": "10.1000/ty", "paragraph_id": f"TY-P{i:02d}",
+         "text": f"Value number {i} reports {i}.{i}%."} for i in range(30)
+    ] + [{"source_id": "10.1000/ty", "paragraph_id": "TY-P99",
+          "text": "The SimCLR model is proposed here."}]}
+    auto_ty = _auto_extract(wk_dir, corpus_ty, vocab, max_paragraphs=None)
+    ty_types = [n.get("type") for n in auto_ty.get("nodes", [])]
+    ty_ok = (ty_types.count("method") >= 1
+             and ty_types.count("value") >= 1
+             and len(ty_types) == _AUTO_MAX_NODES_PER_SOURCE
+             and len(ty_types) <= _AUTO_MAX_NODES_PER_SOURCE
+             and ty_types.count("value") > ty_types.count("researcher"))
+    scoring_budget_ok = scoring_ok and bk_k2_ok and ty_ok
+
+    # ---- v1.3.0 SimCLR/BYOL r6 全链路回归（env 门控，默认关）----
+    # READING15_REGRESSION_INPUT=<r6 输入目录> python3 graph.py selftest
+    # 临时目录跑 extract→evince→finalize（AUTO_EXTRACT 兜底）全链路，
+    # 断言 节点 ≥44、边 ≥6（r6 基线 44/6 不退化）、结构校验 fail 0、覆盖率 6/6。
+    import os
+    import tempfile
+    import contextlib
+    import io as _io
+    regression = None
+    reg_input = os.environ.get("READING15_REGRESSION_INPUT", "")
+    if reg_input and Path(reg_input).is_dir():
+        base = Path(tempfile.mkdtemp(prefix="kg-regress-", dir=str(wk_dir)))
+        (base / "work").mkdir()
+        (base / "output").mkdir()
+        saved_env = {k: os.environ.get(k) for k in ("WEEKLY_INPUT_DIR", "WEEKLY_WORK_DIR", "WEEKLY_OUTPUT_DIR")}
+        try:
+            os.environ["WEEKLY_INPUT_DIR"] = reg_input
+            os.environ["WEEKLY_WORK_DIR"] = str(base / "work")
+            os.environ["WEEKLY_OUTPUT_DIR"] = str(base / "output")
+            with contextlib.redirect_stdout(_io.StringIO()):
+                cmd_extract(Path(reg_input), base / "work", base / "output", C.result_skeleton())
+                cmd_finalize(base / "work", base / "output", skill_root, C.result_skeleton())
+            res = C.read_json(base / "output" / "result.json", {})
+            ver = res.get("verification", {})
+            cov = res.get("coverage", {})
+            g = C.read_json(base / "output" / "graph.json", {})
+            n_nodes = len(g.get("nodes", []))
+            n_edges = len(g.get("edges", []))
+            regression = {
+                "nodes": n_nodes, "edges": n_edges,
+                "fail_count": ver.get("fail_count"),
+                "coverage": f"{cov.get('done')}/{cov.get('required')}",
+                "status": res.get("status"),
+                "baseline_nodes": _AUTO_MAX_TOTAL_NODES, "baseline_edges": 6,
+                "ok": bool(n_nodes >= _AUTO_MAX_TOTAL_NODES and n_edges >= 6
+                           and ver.get("fail_count") == 0
+                           and cov.get("done") == cov.get("required")),
+            }
+        finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
     print(json.dumps({
         "cases": len(cases), "caught": caught, "missed": missed, "caught_count": len(caught),
         "positive_case_pass": positive_ok,
         "edge_quote_endpoint_rule_ok": endpoint_rule_ok,
         "abbrev_period_rule_ok": abbrev_ok,
-        "passed": len(missed) == 0 and positive_ok and endpoint_rule_ok and abbrev_ok,
+        "cross_paragraph_reports_value_ok": xp_rule_ok,
+        "paragraph_scoring_budget_ok": scoring_budget_ok,
+        "r6_regression": regression,
+        "passed": (len(missed) == 0 and positive_ok and endpoint_rule_ok and abbrev_ok
+                   and xp_rule_ok and scoring_budget_ok
+                   and (regression is None or regression.get("ok"))),
     }, ensure_ascii=False))
 
 
@@ -1241,21 +1420,106 @@ _AUTO_RES_STOPWORDS = {"we", "i", "they", "it", "the", "this", "these", "those",
 _AUTO_USE_CUES = re.compile(r"\b(uses?|used|using|applies?|applied|employ(?:s|ed)?|relies? on)\b", re.I)
 _AUTO_BETTER_CUES = re.compile(r"\b(outperforms?|outperformed|beats?|exceeds?|better than|higher than)\b", re.I)
 _AUTO_COMPARE_CUES = re.compile(r"\b(compared? (?:to|with)|comparison with)\b", re.I)
-_AUTO_REPORT_CUES = re.compile(r"\b(achieves?|obtains?|reports?|scores? of|reaches?)\b", re.I)
+# 报告 cue（reports_value 建边必需）：英文 achieve/report/obtain/score/reach + 中文 达到/取得。
+# v1.3.0：跨段 reports_value 只认「方法 + 报告 cue + 数值」三件套，无 cue 不建边（不造假）。
+_AUTO_REPORT_CUES = re.compile(r"\b(achieves?|obtains?|reports?|scores? of|reaches?)\b|达到|取得", re.I)
 _AUTO_SUPPORT_CUES = re.compile(r"\b(supports?|demonstrates?|shows?|confirms?)\b", re.I)
+
+# 段落打分（v1.3.0）：含数值数 + 方法词命中数 + 结果词命中数。
+# 方法词（method 词族）与结果词（result 词族）按词边界命中，数值按 _AUTO_VALUE_RE。
+_AUTO_METHOD_WORD_RE = re.compile(
+    r"\b(models?|methods?|architectures?|mechanisms?|attentions?|layers?|networks?|embeddings?|objectives?)\b", re.I)
+_AUTO_RESULT_WORD_RE = re.compile(
+    r"\b(results?|achieves?|achieved|obtains?|obtained|reports?|reported|scores?|scored|accurac(?:y|ies)"
+    r"|performances?|outperforms?|improves?|improved|improvements?|state-of-the-art|top-1|达到|取得)\b", re.I)
 
 _AUTO_MAX_NODES_PER_SOURCE = 22
 _AUTO_MAX_TOTAL_NODES = 44
 _AUTO_MAX_EDGES = 40
+# 节点预算按类型配比（v1.3.0）：method > value > dataset > task > researcher，
+# 取代固定 22 个「先到先得」（旧版 value/researcher 先扫到就占满预算，method 饿死）。
+# 首轮按配比封顶，未用完的余额按 _AUTO_TYPE_PRIORITY 顺序回填给仍有候选的类型。
+_AUTO_TYPE_BUDGETS = {"method": 8, "value": 6, "dataset": 3, "task": 2, "researcher": 3}
+_AUTO_TYPE_PRIORITY = ("method", "value", "dataset", "task", "researcher")
+# 跨段 reports_value 的 quote 上限（两段拼接后超出则不建该边，防止巨型 quote）。
+_AUTO_SPAN_QUOTE_MAX = 2400
 
 
-def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
+def _score_paragraph(text: str) -> int:
+    """段落打分 = 含数值数 + 方法词命中数 + 结果词命中数（intel 建议 9）。"""
+    return (len(_AUTO_VALUE_RE.findall(text))
+            + len(_AUTO_METHOD_WORD_RE.findall(text))
+            + len(_AUTO_RESULT_WORD_RE.findall(text)))
+
+
+def _resolve_max_paragraphs(case: dict = None, env: str = "READING15_MAX_PARAGRAPHS") -> int:
+    """max-paragraphs 参数解析：case.json params.max_paragraphs（max_paragraphs /
+    max-paragraphs，递归查找）> 环境变量 > 默认 None（不截断）。
+
+    默认不设截断 = 恒不超请求预算；显式设了预算 k 则取 top-k 段落（按段落打分排序）。
+    非法值（<1 / 非数字）一律回退 None，绝不因参数错误清空语料。
+    """
+    import os
+
+    def _int(v):
+        try:
+            n = int(str(v).strip())
+            return n if n >= 1 else None
+        except Exception:
+            return None
+
+    if isinstance(case, dict):
+        for key, value in case.items():
+            if re.sub(r"[^a-z0-9]", "", str(key).lower()) == "maxparagraphs":
+                got = _int(value)
+                if got:
+                    return got
+            if isinstance(value, (dict, list)):
+                got = _resolve_max_paragraphs(value, env="")
+                if got:
+                    return got
+    if env:
+        got = _int(os.environ.get(env))
+        if got:
+            return got
+    return None
+
+
+def _assign_sections(paras: list) -> list:
+    """每个段落归属的节号：'#' 开头的标题段开启新节（同节 = 相邻两标题之间）。"""
+    secs, sec = [], 0
+    for p in paras:
+        if (p.get("text") or "").lstrip().startswith("#"):
+            sec += 1
+        secs.append(sec)
+    return secs
+
+
+def _sentence_range(text: str, span) -> tuple:
+    """返回覆盖 span 的整句区间 (s, e)；找不到句子时返回 span 本身。"""
+    s0, e0 = span
+    for s, e in _sentence_spans(text):
+        if s <= s0 < e:
+            return s, e
+    return s0, e0
+
+
+def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None, max_paragraphs: int = None) -> dict:
     """无模型结果时的确定性兜底：段落扫描 + 词表 + cue 正则产出基线图。
 
     产出写入 wk_dir/part_auto.json（provenance=AUTO_EXTRACT）。所有 quote 都是
     段落原文逐字子串（surface 整句 / 两端名称区间），强度按 quote 文本的 cue 定档：
     推测 cue → hedged，转述 cue → reported（两者都带 conditions），否则 direct。
     边只建在关系签名（主/宾类型白名单）允许的节点对上，保证基线图自洽。
+
+    v1.3.0 段落打分与预算：
+      * 每段打分 = 含数值数 + 方法词命中数 + 结果词命中数；max_paragraphs 给定
+        时每篇只扫描 top-k 段落（按打分降序、原序稳定），未给定则不截断（不超预算）。
+      * 节点预算按类型配比（method 8 > value 6 > dataset 3 > task 2 > researcher 3，
+        每篇合计 ≤ 22），首轮封顶后余额按优先级回填，method 不再被 value/researcher 挤掉。
+      * reports_value 只建「方法 + 报告 cue + 数值」三件套（v1.3.0 跨段扩展）：
+        value 所在段或相邻同节段出现 method 且窗口含报告 cue 才建边，
+        quote 扩到覆盖两端句区间（跨段 = 两段整句换行拼接，逐字）；无 method 不建（不造假）。
     """
     vocab = vocab or {}
     rel_sigs = {}
@@ -1266,11 +1530,31 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
     sources = sorted({p.get("source_id") for p in paragraphs})
     src_index = {sid: i + 1 for i, sid in enumerate(sources)}
 
+    # ---- 段落打分 + top-k 截断（每篇独立取 top-k，k=max_paragraphs）----
+    scanned = []
+    for sid in sources:
+        paras = [(p, _score_paragraph(p.get("text", "")))
+                 for p in paragraphs if p.get("source_id") == sid]
+        order = sorted(range(len(paras)), key=lambda i: (-paras[i][1], i))
+        if max_paragraphs and max_paragraphs >= 1:
+            order = order[:min(max_paragraphs, len(paras))]
+        scanned.extend(paras[i][0] for i in sorted(order))
+    if max_paragraphs and max_paragraphs >= 1:
+        scanned.sort(key=lambda p: (sources.index(p.get("source_id")), paragraphs.index(p)))
+    # 节号（用于跨段 reports_value 的「相邻同节段」判定）
+    sec_of = {}
+    for sid in sources:
+        paras = [p for p in paragraphs if p.get("source_id") == sid]
+        for p, sec in zip(paras, _assign_sections(paras)):
+            sec_of[(sid, p.get("paragraph_id"))] = sec
+
     nodes, edges = [], []
     seen_nodes = set()  # (name_norm, source_id)
     nodes_by_key = {}
+    cnt_type = {}  # (sid, ntype) -> count（首轮类型配比）
+    overflow = []  # (score, name, ntype, sid, pid, text)：首轮被配比挡下的候选
 
-    def add_node(name, ntype, sid, pid, text):
+    def add_node(name, ntype, sid, pid, text, score=0, allow_overflow=True):
         if len(nodes) >= _AUTO_MAX_TOTAL_NODES:
             return None
         per_source = sum(1 for n in nodes if n["source_id"] == sid)
@@ -1279,7 +1563,12 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
         key = (C.normalize_quote(name), sid)
         if key in seen_nodes:
             return nodes_by_key.get(key)
+        if cnt_type.get((sid, ntype), 0) >= _AUTO_TYPE_BUDGETS.get(ntype, 1):
+            if allow_overflow:
+                overflow.append((score, name, ntype, sid, pid, text))
+            return None
         seen_nodes.add(key)
+        cnt_type[(sid, ntype)] = cnt_type.get((sid, ntype), 0) + 1
         quote = _sentence_covering(text, name) or name
         nid = f"an-{src_index.get(sid, 0)}{len(nodes) + 1:03d}"
         node = {"id": nid, "name": name, "type": ntype, "source_id": sid,
@@ -1288,23 +1577,42 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
         nodes_by_key[key] = node
         return node
 
-    for p in paragraphs:
+    for p in scanned:
         sid, pid, text = p.get("source_id"), p.get("paragraph_id"), p.get("text", "")
         if not sid or not text:
             continue
+        score = _score_paragraph(text)
         for m in _AUTO_VALUE_RE.finditer(text):
-            add_node(m.group(1).strip(), "value", sid, pid, text)
+            add_node(m.group(1).strip(), "value", sid, pid, text, score)
         for m in _AUTO_METHOD_RE.finditer(text):
-            add_node(f"{m.group(1)} {m.group(2)}".strip(), "method", sid, pid, text)
+            add_node(f"{m.group(1)} {m.group(2)}".strip(), "method", sid, pid, text, score)
         for m in _AUTO_DATASET_RE.finditer(text):
-            add_node(f"{m.group(1)} {m.group(2)}".strip(), "dataset", sid, pid, text)
+            add_node(f"{m.group(1)} {m.group(2)}".strip(), "dataset", sid, pid, text, score)
         for m in _AUTO_TASK_RE.finditer(text):
-            add_node(f"{m.group(1)} {m.group(2)}".strip(), "task", sid, pid, text)
+            add_node(f"{m.group(1)} {m.group(2)}".strip(), "task", sid, pid, text, score)
         for m in _AUTO_RES_RE.finditer(text):
             name = m.group(1).strip()
             if name.lower() in _AUTO_RES_STOPWORDS:
                 continue
-            add_node(name, "researcher", sid, pid, text)
+            add_node(name, "researcher", sid, pid, text, score)
+    # 余额回填：类型配比未用完的预算按优先级回填给仍有候选的类型
+    # （如某篇没有 researcher 时，其配额让给 value/dataset，总预算仍 ≤ 22/篇）。
+    if overflow:
+        overflow.sort(key=lambda x: (-x[0], sources.index(x[3]), x[1]))
+        for score, name, ntype, sid, pid, text in overflow:
+            if sum(1 for n in nodes if n["source_id"] == sid) >= _AUTO_MAX_NODES_PER_SOURCE:
+                continue
+            key = (C.normalize_quote(name), sid)
+            if key in seen_nodes:
+                continue
+            seen_nodes.add(key)
+            cnt_type[(sid, ntype)] = cnt_type.get((sid, ntype), 0) + 1
+            quote = _sentence_covering(text, name) or name
+            nid = f"an-{src_index.get(sid, 0)}{len(nodes) + 1:03d}"
+            node = {"id": nid, "name": name, "type": ntype, "source_id": sid,
+                    "paragraph_id": pid, "quote": quote}
+            nodes.append(node)
+            nodes_by_key[key] = node
 
     def strength_for(window: str) -> str:
         if _ATTRIBUTION_CUE_RE.search(window):
@@ -1314,10 +1622,132 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
         return "direct"
 
     seen_edges = set()
-    by_name = {}
-    for n in nodes:
-        by_name.setdefault(C.normalize_quote(n["name"]), []).append(n)
 
+    def make_edge(src, dst, rel, cond, sid, pid, quote, strength, metric=None):
+        if len(edges) >= _AUTO_MAX_EDGES:
+            return False
+        key = (src["id"], dst["id"], rel)
+        if key in seen_edges:
+            return False
+        sig = rel_sigs.get(rel)
+        if sig and (src["type"] not in sig.get("source_types", [])
+                    or dst["type"] not in sig.get("target_types", [])):
+            return False
+        seen_edges.add(key)
+        edge = {"id": f"ae-{len(edges) + 1:03d}", "source": src["id"], "target": dst["id"],
+                "relation": rel, "direction": f"{src['id']} -> {dst['id']}",
+                "conditions": cond, "source_id": sid, "paragraph_id": pid,
+                "quote": quote, "evidence_strength": strength}
+        if metric:
+            edge["metric"] = metric
+        edges.append(edge)
+        return True
+
+    def metric_of(value_node):
+        m_unit = re.search(r"(%|BLEU|F1|EM|ppl|points?)", value_node["name"], re.I)
+        return m_unit.group(1) if m_unit else "AUTO_EXTRACT 未标注指标"
+
+    # ---- reports_value 专属通道（v1.3.0）：方法 + 报告 cue + 数值三件套 ----
+    # 对每个 value 节点找「value 所在段（该数值名称在原文出现的任意段，逐字）或相邻
+    # 同节段」出现 method 名称的段落：窗口（value 句 ∪ method 句，或跨段两整句）含
+    # 报告 cue（achieve/report/obtain/score/达到/取得）才建边；找不到 method 或窗口
+    # 无 cue → 不建（不造假）。quote 扩到覆盖两端句区间：同段 = 覆盖两端名称的最小
+    # 整句区间；跨段 = 先段整句 + "\n" + 后段整句（逐字拼接，锚定先段，check 用
+    # _quote_ok_spanning 核实两段各为原文子串）。每个 value 节点最多建 1 条
+    # reports_value 边（取同段优先、quote 最短的证据），防同名数值被无限配对。
+    value_nodes = [n for n in nodes if n["type"] == "value"]
+    method_nodes = [n for n in nodes if n["type"] == "method"]
+    src_paras = {}
+    for sid in sources:
+        src_paras[sid] = [p for p in paragraphs if p.get("source_id") == sid]
+    flex_cache = {}
+
+    def raw_span(text, name):
+        pat = flex_cache.get(name)
+        if pat is None:
+            pat = _flex_re(name)
+            if pat is None:
+                return None
+            flex_cache[name] = pat
+        m = pat.search(text)
+        return (m.start(), m.end()) if m else None
+
+    for v in value_nodes:
+        sid = v["source_id"]
+        plist = src_paras.get(sid, [])
+        v_paras = [p for p in plist if p.get("text") and raw_span(p.get("text", ""), v["name"])]
+        if not v_paras:
+            continue
+        best = None  # (score, method, first_para, quote)
+        for vp in v_paras:
+            v_idx = plist.index(vp) if vp in plist else -1
+            if v_idx < 0:
+                continue
+            v_span = raw_span(vp.get("text", ""), v["name"])
+            if not v_span:
+                continue
+            a_sec = sec_of.get((sid, vp.get("paragraph_id")))
+            for nb in (plist[v_idx - 1] if v_idx > 0 else None,
+                       vp,
+                       plist[v_idx + 1] if v_idx + 1 < len(plist) else None):
+                if nb is None:
+                    continue
+                nb_pid = nb.get("paragraph_id")
+                if nb is not vp and sec_of.get((sid, nb_pid)) != a_sec:
+                    continue  # 相邻但跨节：不同节的句子不是同一实验情境，不硬连
+                nb_text = nb.get("text", "")
+                for m in method_nodes:
+                    if m["source_id"] != sid:
+                        continue
+                    m_span = raw_span(nb_text, m["name"])
+                    if not m_span:
+                        continue
+                    if nb is vp:
+                        lo, hi = min(v_span[0], m_span[0]), max(v_span[1], m_span[1])
+                        window = nb_text[lo:hi]
+                        if not _AUTO_REPORT_CUES.search(window):
+                            continue
+                        quote = _span_covering_names(nb_text, m["name"], v["name"]) or window
+                        first_para = vp
+                        same = 0
+                    else:
+                        if plist.index(nb) < v_idx:
+                            first_para, second_para, f_node, s_node = nb, vp, m, v
+                        else:
+                            first_para, second_para, f_node, s_node = vp, nb, v, m
+                        f_text, s_text = first_para.get("text", ""), second_para.get("text", "")
+                        f_span = raw_span(f_text, f_node["name"])
+                        s_span = raw_span(s_text, s_node["name"])
+                        if not f_span or not s_span:
+                            continue
+                        fs, fe = _sentence_range(f_text, f_span)
+                        ss, se = _sentence_range(s_text, s_span)
+                        part1, part2 = f_text[fs:fe], s_text[ss:se]
+                        if not part1.strip() or not part2.strip():
+                            continue
+                        window = part1 + " " + part2
+                        if not _AUTO_REPORT_CUES.search(window):
+                            continue
+                        if len(part1) + len(part2) + 1 > _AUTO_SPAN_QUOTE_MAX:
+                            continue
+                        quote = part1 + "\n" + part2
+                        same = 1
+                    # 同段优先；其次 value 出现段 = 节点锚段优先；再 quote 短、锚靠前。
+                    cand_score = (same, 0 if vp.get("paragraph_id") == v["paragraph_id"] else 1,
+                                  len(quote), m_span[0])
+                    if best is None or cand_score < best[0]:
+                        best = (cand_score, m, first_para, quote)
+        if best:
+            _, m, first_para, quote = best
+            strength = strength_for(quote)
+            cond = ""
+            if strength != "direct":
+                cond = ("AUTO_EXTRACT 检测到转述 cue" if strength == "reported"
+                        else "AUTO_EXTRACT 检测到推测 cue")
+            make_edge(m, v, "reports_value", cond, sid, first_para.get("paragraph_id"),
+                      quote, strength, metric=metric_of(v))
+
+    # ---- 同段配对通道：uses/outperforms/compares/supports ----
     for p in paragraphs:
         sid, pid, text = p.get("source_id"), p.get("paragraph_id"), p.get("text", "")
         if not text:
@@ -1329,30 +1759,24 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
             span = _find_span(text, n["name"])
             if span:
                 occ.append((span[0], span[1], n))
-        occ.sort()
+        occ.sort(key=lambda t: (t[0], t[1], str(t[2].get("id", ""))))
         for i in range(len(occ)):
             for j in range(i + 1, len(occ)):
                 a, b = occ[i][2], occ[j][2]
                 if a is b:
                     continue
                 between = text[occ[i][1]:occ[j][0]]
-                rel, cond, metric = None, "", ""
+                rel, cond = None, ""
                 if _AUTO_BETTER_CUES.search(between):
                     rel, cond = "outperforms", "AUTO_EXTRACT 规则匹配 outperforms cue"
                 elif _AUTO_COMPARE_CUES.search(between):
                     rel, cond = "compares", "AUTO_EXTRACT 规则匹配 compare cue"
-                elif b["type"] == "value" and _AUTO_REPORT_CUES.search(between):
-                    rel, cond, metric = "reports_value", "", "AUTO_EXTRACT 未标注指标"
-                    m_unit = re.search(r"(%|BLEU|F1|EM|ppl|points?)", b["name"], re.I)
-                    if m_unit:
-                        metric = m_unit.group(1)
                 elif _AUTO_USE_CUES.search(between):
                     rel = "uses"
                 elif _AUTO_SUPPORT_CUES.search(between):
                     rel = "supports"
                 if not rel:
                     continue
-                # 关系签名白名单：基线图自身也要自洽（不符签名不建边）。
                 sig = rel_sigs.get(rel)
                 if sig:
                     if a["type"] not in sig.get("source_types", []) or b["type"] not in sig.get("target_types", []):
@@ -1372,8 +1796,6 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
                         "relation": rel, "direction": f"{a['id']} -> {b['id']}",
                         "conditions": cond, "source_id": sid, "paragraph_id": pid,
                         "quote": quote, "evidence_strength": strength}
-                if metric:
-                    edge["metric"] = metric
                 edges.append(edge)
 
     # 对齐：同名跨篇一律保守判 distinct；source_scoped 永不合并（记理由）。
@@ -1472,7 +1894,14 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None) -> dict:
                         "limits": limits})
 
     return {"provenance": "AUTO_EXTRACT", "nodes": nodes, "edges": edges,
-            "alignments": alignments, "queries": queries}
+            "alignments": alignments, "queries": queries,
+            "paragraph_budget": {
+                "max_paragraphs": max_paragraphs,
+                "scanned_paragraphs": len(scanned),
+                "total_paragraphs": len(paragraphs),
+                "node_type_budgets": dict(_AUTO_TYPE_BUDGETS),
+                "node_total_budget": _AUTO_MAX_TOTAL_NODES,
+            }}
 
 
 # ---------------------------------------------------------------------------
@@ -1894,13 +2323,24 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) ->
     graph = _load_graph(wk_dir)
     if not graph.get("nodes") and (wk_dir / "segments.json").exists():
         corpus = C.read_json(wk_dir / "segments.json", {})
-        auto = _auto_extract(wk_dir, corpus, C.read_json(skill_root / "resources" / "vocab.json", {}))
+        case = C.read_json(C.input_dir() / "case.json", {})
+        if not case:
+            disc = C.discover_inputs(C.input_dir())
+            for rel in disc["case_json"]:
+                case = C.read_json(C.input_dir() / rel, {})
+                break
+        max_paras = _resolve_max_paragraphs(case)
+        auto = _auto_extract(wk_dir, corpus, C.read_json(skill_root / "resources" / "vocab.json", {}),
+                             max_paragraphs=max_paras)
         if auto.get("nodes"):
             C.write_json(wk_dir / "part_auto.json", auto)
             C.record_degradation(
                 result,
                 f"未找到 part_*.json 模型抽取结果，已用段落扫描+词表+cue 正则产出 "
-                f"AUTO_EXTRACT 基线（{len(auto['nodes'])} 节点 / {len(auto['edges'])} 边）",
+                f"AUTO_EXTRACT 基线（{len(auto['nodes'])} 节点 / {len(auto['edges'])} 边，"
+                f"段落预算 {auto.get('paragraph_budget', {}).get('scanned_paragraphs')}/"
+                f"{auto.get('paragraph_budget', {}).get('total_paragraphs')}，"
+                f"max_paragraphs={max_paras}，节点类型配比 {_AUTO_TYPE_BUDGETS}）",
                 "finalize")
             graph = _load_graph(wk_dir)
     # Always re-run the structural check on the final assembled graph; never

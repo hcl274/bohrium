@@ -34,7 +34,8 @@
              在锚点定位处零宽插入 [N]，锚点无法定位则退出码 1 且不改稿
   selftest  负例：编号缺条目/编号断裂/重复条目/重排顺序/去重合并/已合并对不再列为候选/DOI 格式/论断级重定位/
              著者-出版年提取/脚注提取/区间压缩/嵌套字段 JSON 解析/事务式重编号与碰撞检测/非引用数字排除/
-             五档论断支持/DOI 三态/锚点防漂移
+             五档论断支持/DOI 三态/锚点防漂移/缩写句点句切分（et al. 正反例）/
+             placement 决策与位置分离
   finalize  无条件组装 manuscript.md + bibliography.csv + bibliography.bib + ledger.csv
              + dedup_report.md + citation_placement.json + result.json（含 output_contract 回填）
 
@@ -53,7 +54,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.5.5"
+_VERSION = "1.6.0"
 
 # ---------------------------------------------------------------------------
 # Bibliography parsing
@@ -1220,12 +1221,58 @@ def _split_paragraphs(text: str) -> list:
     return out
 
 
+# 1.6.0：缩写句点表（大小写敏感）。SAFE 类（cf./e.g./i.e./vs./etc./Eq./Ref.）后随
+# 大写词也常见（"e.g. AlexNet"、"vs. AlexNet"、"i.e. RGB"），恒不判句末；
+# AMBI 类（et al./Fig./Sec./Sect./no.）后随大写才可能是真句末（"et al. We next..."），
+# 后随 [/(/数字/小写词时是缩写句点，避免把 "Kolesnikov et al. [14]" 拆成裸尾引用。
+_ABBREV_SAFE_DOTS = ("cf.", "e.g.", "i.e.", "vs.", "etc.", "Eq.", "Eqs.",
+                     "Ref.", "Refs.")
+_ABBREV_AMBI_DOTS = ("et al.", "Fig.", "Sec.", "Sect.", "no.", "No.", "Nos.")
+
+
+def _abbrev_dot_kind(text: str, seg_start: int, dot_i: int, next_i: int, n: int):
+    """Return 'safe'/'ambi' when the '.' at dot_i ends a known abbreviation token,
+    else None. next_i 指向句点后的第一个非空白字符（可为 n 表示段落末尾）。"""
+    tail = text[seg_start:dot_i + 1]
+    for abbrev in _ABBREV_AMBI_DOTS:
+        if tail.endswith(abbrev):
+            return "ambi"
+    for abbrev in _ABBREV_SAFE_DOTS:
+        if tail.endswith(abbrev):
+            return "safe"
+    return None
+
+
+def _is_abbrev_dot(text: str, seg_start: int, dot_i: int, next_i: int, n: int) -> bool:
+    """True when the '.' at dot_i must NOT split: it is an abbreviation period.
+
+    大小写敏感规则表 + 后随字符判据，避免误吞真句末：
+    - SAFE 缩写（cf./e.g./i.e./vs./etc./Eq./Ref.）后随空白 + 词/数字/[/( → 不切；
+    - AMBI 缩写（et al./Fig./Sec./Sect./no.）后随 [/(/数字/小写词 → 不切；
+      后随大写词或段落末尾 → 是真句末，切分（"et al. We..."、"results in Fig."）。"""
+    kind = _abbrev_dot_kind(text, seg_start, dot_i, next_i, n)
+    if kind is None:
+        return False
+    if kind == "safe":
+        return True
+    if next_i >= n:
+        return False  # 段末缩写句点按真句末处理，避免吞掉整段
+    nxt = text[next_i]
+    if nxt in "[(":
+        return True
+    if nxt.isdigit():
+        return True
+    return bool(nxt.islower())
+
+
 def _split_paragraph_sentences(text: str, para_start: int) -> list:
     """Split one paragraph into sentence spans with absolute offsets.
 
     English sentences split after .!? followed by whitespace; CJK sentences split
     after 。！？ regardless of whitespace. A bare trailing "[1,2,3]" becomes its
-    own sentence.
+    own sentence. Abbreviation periods ("et al.", "Fig.", "Eq.", "cf.", "e.g.",
+    "i.e.", "vs.", "Sec.", "Sect.", "Ref.", "no." — case-sensitive, 1.6.0) are
+    NOT sentence ends, so "Kolesnikov et al. [14]" stays one sentence.
     """
     out = []
     i = 0
@@ -1250,6 +1297,10 @@ def _split_paragraph_sentences(text: str, para_start: int) -> list:
             if j < n and text[j].isspace():
                 while j < n and text[j].isspace():
                     j += 1
+                if ch == "." and _is_abbrev_dot(text, seg_start, i, j, n):
+                    # 缩写句点不是句末：跳过空白继续扫描（1.6.0）
+                    i = j
+                    continue
                 content_end = i + 1
                 seg = text[seg_start:content_end]
                 if seg.strip():
@@ -1350,7 +1401,7 @@ def place_manuscript(text: str, entries: list, format_hint: str = "numeric") -> 
     placements, relocations, needs_review = [], [], []
     edits = []
     if text and format_hint == "numeric":
-        for para in _split_paragraphs(text):
+        for pidx, para in enumerate(_split_paragraphs(text)):
             pstart, pend = para["start"], para["end"]
             markers = [m for m in _NUM_CITE_RE.finditer(text, pstart, pend)
                        if not _is_non_citation_marker(text, m.start())]
@@ -1379,6 +1430,7 @@ def place_manuscript(text: str, entries: list, format_hint: str = "numeric") -> 
                         "old_number": num, "action": "kept_in_place",
                         "basis": "no_claim_target",
                         "reason": f"段末引用 [{num}] 同段无未引用论断句可挂靠，保持原位",
+                        "paragraph": pidx,
                         "needs_review": True,
                     })
                 continue
@@ -1387,6 +1439,7 @@ def place_manuscript(text: str, entries: list, format_hint: str = "numeric") -> 
                     "old_number": cites[0], "action": "kept_in_place",
                     "basis": "multi_claim_ambiguous",
                     "reason": f"单一引用 [{cites[0]}] 可能支撑 {len(targets)} 个论断句（多句一引），不硬搬",
+                    "paragraph": pidx,
                     "needs_review": True,
                 })
                 continue
@@ -1427,6 +1480,7 @@ def place_manuscript(text: str, entries: list, format_hint: str = "numeric") -> 
                         "old_number": cites[ci], "action": "kept_in_place",
                         "basis": "no_claim_target",
                         "reason": "引用数多于未引用论断句数，剩余引用保持段末原位",
+                        "paragraph": pidx,
                         "needs_review": True,
                     })
             for ti in range(len(targets)):
@@ -1436,6 +1490,7 @@ def place_manuscript(text: str, entries: list, format_hint: str = "numeric") -> 
                         "basis": "no_citation_available",
                         "reason": "论断句缺少可用引用，保持未引用",
                         "sentence_quote": targets[ti]["text"][:160],
+                        "paragraph": pidx,
                         "needs_review": True,
                     })
             consumed = {num for num, _t, _b, _r in assigned}
@@ -1469,47 +1524,83 @@ def place_manuscript(text: str, entries: list, format_hint: str = "numeric") -> 
     new_text, new_entries, old_to_new, first_seen = _renumber_by_first_appearance(
         relocated_text, entries)
     reloc_by_old = {r["old_number"]: r for r in relocations}
-    kept_by_old = {r["old_number"]: r for r in needs_review if r.get("old_number") is not None}
+    # 1.6.0：决策与位置分离——needs_review 决策按 (段落, old_number) 定位，只把
+    # needs_review 标到触发该决策的那一处段末引用，不再按 old_number 传播到同一编号
+    # 的全部 placement 记录（r4 遗留：1 条决策被传播成 7 处 placement 标记）。
+    decisions_by_key = {
+        (d.get("paragraph"), d.get("old_number")): d
+        for d in needs_review
+        if d.get("old_number") is not None and d.get("paragraph") is not None
+    }
     new_to_old = {v: k for k, v in old_to_new.items()}
     for m in extract_citations_ordered(new_text, skip_non_citations=True):
         sent = _sentence_containing(new_text, m["pos"])
         quote = sent["text"][:240]
+        pidx = new_text.count("\n", 0, m["pos"])
         for num in m["numbers"]:
             old = new_to_old.get(num, num)
             e = new_entries[num - 1] if 1 <= num <= len(new_entries) else {}
             rec = reloc_by_old.get(old)
+            dec = decisions_by_key.get((pidx, old))
             if rec:
                 action, basis, needs_r = "relocated", rec["basis"], bool(rec.get("needs_review"))
                 reason = rec["reason"]
+            elif dec is not None:
+                action, basis = dec.get("action", "kept_in_place"), dec.get("basis", "")
+                needs_r, reason = False, dec.get("reason", "")
+                # 记录该编号在本段最后出现的位置：决策只在触发处标一次（位置分离）
+                dec["_placed_at"] = max(dec.get("_placed_at", -1), m["pos"])
+            elif _CLAIM_SENT_RE.search(sent["text"]):
+                action, basis, needs_r = "same_sentence", "same_sentence", False
+                reason = "引用已在论断句内（同句优先级，不移动）"
             else:
-                kr = kept_by_old.get(old)
-                if kr:
-                    action, basis, needs_r = kr["action"], kr["basis"], True
-                    reason = kr["reason"]
-                elif _CLAIM_SENT_RE.search(sent["text"]):
-                    action, basis, needs_r = "same_sentence", "same_sentence", False
-                    reason = "引用已在论断句内（同句优先级，不移动）"
-                else:
-                    action, basis, needs_r = "kept_in_place", "same_sentence", False
-                    reason = "引用不在段末整段引用形态，保持原位"
+                action, basis, needs_r = "kept_in_place", "same_sentence", False
+                reason = "引用不在段末整段引用形态，保持原位"
             placements.append({
                 "citation_number": num, "old_number": old, "marker": f"[{num}]",
                 "ref_key": e.get("key", ""), "ref_title": e.get("title", ""),
                 "action": action, "basis": basis, "position": m["pos"],
+                "paragraph": pidx,
                 "quote": quote, "needs_review": needs_r, "reason": reason,
             })
+    # 决策与位置分离（1.6.0）：每个决策只把 needs_review 标到触发它的那一处
+    # placement（该段该编号最后出现的标记）；其余同编号 placement 保持原位如实记录，
+    # 不重复传播标记。summary 计数以决策列表为准（见 _placement_summary）。
+    for key, dec in decisions_by_key.items():
+        pos = dec.get("_placed_at")
+        if pos is None:
+            continue
+        match = next((p for p in placements
+                      if p.get("position") == pos
+                      and p.get("old_number") == key[1]), None)
+        if match is not None:
+            match["needs_review"] = True
+            for p in placements:
+                if (p is not match and not p.get("needs_review")
+                        and p.get("old_number") == key[1]
+                        and p.get("paragraph") == key[0]
+                        and p.get("action") != "relocated"):
+                    p["reason"] = (p.get("reason", "")
+                                   + "；同段同编号的 needs_review 决策已在其段末触发位置记录"
+                                     "（决策与位置分离，1.6.0）")
+    for d in needs_review:
+        d.pop("_placed_at", None)
     return {"text": new_text, "entries": new_entries, "placements": placements,
             "relocations": relocations, "needs_review": needs_review,
             "old_to_new": old_to_new, "first_seen": first_seen}
 
 
-def _placement_summary(placements: list) -> dict:
+def _placement_summary(placements: list, needs_review: list | None = None) -> dict:
+    """needs_review 计数取决策列表长度（决策与位置分离，1.6.0），与 pending_human
+    的决策数一致；未传决策列表时回退到按 placement 标记计数（向后兼容）。"""
+    nr = len(needs_review) if needs_review is not None else sum(
+        1 for p in placements if p.get("needs_review"))
     return {
         "total": len(placements),
         "relocated": sum(1 for p in placements if p.get("action") == "relocated"),
         "same_sentence": sum(1 for p in placements if p.get("action") == "same_sentence"),
         "kept_in_place": sum(1 for p in placements if p.get("action") == "kept_in_place"),
-        "needs_review": sum(1 for p in placements if p.get("needs_review")),
+        "needs_review": nr,
     }
 
 
@@ -1548,7 +1639,7 @@ def cmd_place(wk_dir: Path, result: dict) -> dict:
         payload = {
             "format": fmt, "placements": placements, "relocations": [],
             "needs_review": [],
-            "summary": _placement_summary(placements),
+            "summary": _placement_summary(placements, []),
             "note": "author-key citations are already inline; no numeric relocation applied.",
         }
         C.write_json(wk_dir / "citation_placement.json", payload)
@@ -1562,7 +1653,7 @@ def cmd_place(wk_dir: Path, result: dict) -> dict:
     C.write_json(wk_dir / "citation_placement.json", {
         "format": fmt, "placements": res["placements"],
         "relocations": res["relocations"], "needs_review": res["needs_review"],
-        "summary": _placement_summary(res["placements"]),
+        "summary": _placement_summary(res["placements"], res["needs_review"]),
     })
 
     ledger_data = C.read_json(wk_dir / "ledger.json", {})
@@ -1789,8 +1880,13 @@ _CLAIM_WORDS = re.compile(
 
 
 def _split_sentences_rough(text: str) -> list:
-    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])|(?<=[。！？!?])", text or "")
-    return [p.strip() for p in parts if p.strip()]
+    """粗切句子：按段落调用缩写感知的 `_split_paragraph_sentences`（1.6.0），
+    避免 "et al."/"Fig."/"i.e."/"e.g."/"vs." 等缩写句点被当句末拆出碎片。"""
+    out = []
+    for para in _split_paragraphs(text or ""):
+        for s in _split_paragraph_sentences(para["text"], para["start"]):
+            out.append(s["text"])
+    return out
 
 
 def _find_uncited_claims(text: str) -> list:
@@ -2669,6 +2765,63 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
     )
     cases.append(("placement_no_target_needs_review", None, None, "placement_no_target_needs_review"))
     (caught if no_target_ok else missed).append("placement_no_target_needs_review")
+    # 1.6.0：缩写感知句切分（大小写敏感规则表）。
+    # 正例：et al./Fig./i.e./e.g./vs./Sect./no. 的缩写句点不是句末——
+    # "Kolesnikov et al. [1]" 不拆成裸尾引用、括号内 "i.e. RGB"、"e.g. AlexNet"、
+    # "vs. AlexNet"、"Sect. [3]"、"no. 5" 均保持整句；
+    # 反例：真句末仍切分（"et al." 后随大写词 = 真句末）。
+    abbr_text = ("We de-duplicate the datasets following Kolesnikov et al. [1]. "
+                 "We illustrate this in Fig. [2] with 3 channels (i.e. RGB), "
+                 "e.g. AlexNet, and a 510× reduction vs. AlexNet, as in Sect. [3], no. 5.")
+    abbr_sents = _split_paragraph_sentences(abbr_text, 0)
+    abbr_neg_sents = _split_paragraph_sentences(
+        "The first model was proposed by Smith et al. We propose a second model. [1]", 0)
+    abbr_split_ok = (
+        len(abbr_sents) == 2
+        and "Kolesnikov et al. [1]" in abbr_sents[0]["text"]
+        and all(tok in abbr_sents[1]["text"]
+                for tok in ("Fig. [2]", "i.e. RGB", "e.g. AlexNet",
+                            "vs. AlexNet", "Sect. [3]", "no. 5"))
+        and not any("Kolesnikov et al." == s["text"] for s in abbr_sents)
+        and len(abbr_neg_sents) == 3
+        and abbr_neg_sents[0]["text"].endswith("et al.")
+    )
+    cases.append(("sentence_split_abbreviation_dots", None, None, "sentence_split_abbreviation_dots"))
+    (caught if abbr_split_ok else missed).append("sentence_split_abbreviation_dots")
+    # 1.6.0：et al. 句点修复后 "…Kolesnikov et al. [1]." 不再是裸尾引用——
+    # place 不重定位、不误标 needs_review（r4 遗留：15 处 placement 误标的根因）。
+    et_al_place = place_manuscript(
+        "We de-duplicate the datasets following Kolesnikov et al. [1].",
+        place_entries, "numeric")
+    et_al_ok = (
+        len(et_al_place["relocations"]) == 0
+        and len(et_al_place["needs_review"]) == 0
+        and "Kolesnikov et al. [1]" in et_al_place["text"]
+    )
+    cases.append(("et_al_trailing_citation_kept_whole", None, None, "et_al_trailing_citation_kept_whole"))
+    (caught if et_al_ok else missed).append("et_al_trailing_citation_kept_whole")
+    # 1.6.0：决策与位置分离——单一 needs_review 决策只在触发它的段末位置标一处
+    # placement，不再按 old_number 传播到同编号的全部位置（r4 遗留：1 条决策被
+    # 传播成 7 处 placement 标记）；summary 计数与决策数一致。
+    multi_occur = place_manuscript(
+        "The model is discussed in [1] earlier. This is background context only. [1]",
+        place_entries, "numeric")
+    flagged = [p for p in multi_occur["placements"] if p.get("needs_review")]
+    multi_occur_ok = (
+        len(multi_occur["needs_review"]) == 1
+        and multi_occur["needs_review"][0].get("basis") == "no_claim_target"
+        and multi_occur["needs_review"][0].get("paragraph") == 0
+        and len(flagged) == 1
+        and flagged[0]["position"] == max(p["position"] for p in multi_occur["placements"])
+        and _placement_summary(multi_occur["placements"],
+                               multi_occur["needs_review"])["needs_review"] == 1
+        and _placement_summary(multi_occur["placements"],
+                               multi_occur["needs_review"])["needs_review"]
+            == len(multi_occur["needs_review"])
+    )
+    cases.append(("placement_decision_position_separated", None, None,
+                  "placement_decision_position_separated"))
+    (caught if multi_occur_ok else missed).append("placement_decision_position_separated")
     # 著者—出版年提取：英文与中文两式都要抓，且跳过图表指引
     ay_text = ("Smith et al. (2020) improved accuracy. The result was reported "
                "(Chen and Lee, 2019). 张三（2018）提出了方法。见图 1 (Wang, 2020)。")

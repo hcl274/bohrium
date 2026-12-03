@@ -23,6 +23,10 @@
   S7  术语      — locked 术语的目标译名在同一段译文内出现（逐段映射；公式/参考文献段原文保留，不参与判定）
   S8  译法依据  — 非公式/参考文献段必须有 basis 或存疑标记，否则记 warning
   S9  否定极性  — 原文含否定词而译文完全无否定词时记 warning（机械可判的极性提示，不评语义）
+  S10 占位符守恒 — 译文使用 ⟪Pn⟫ 时先按 mask_map 回填再核验；缺失/多余占位符计 failure
+  S11 source_hash — 译文条目携带的段级 sha256 与源段不一致计 failure（漏携带计 warning）
+  S12 长度比     — 方向感知阈值（en2zh: 0.2–1.5；zh2en: 0.45–3.5），越界计 warning
+  S13 hedge/否定 — 双语词表计数比对（hedge 差≥3、否定差≥4）计 warning（机械提示）
 
 占位符语义（与 SKILL.md 一致）：
   〔待补:…〕未做 / 〔未译:…〕脚本占位 → 计入未完成（fail coverage）
@@ -43,6 +47,21 @@ import _common as C
 
 _PLACEHOLDER_NOT_DONE = re.compile(r"〔待补:|〔未译:")
 _PLACEHOLDER_UNSURE = re.compile(r"〔存疑:")
+
+# --- v1.4.0：长度比与语气（hedge/否定）双语计数 -----------------------------
+_HEDGE_EN_RE = re.compile(
+    r"\b(?:may|might|could|would|possibly|likely|perhaps|probably|potentially|"
+    r"approximately|roughly|about|suggest(?:s|ed|ing)?)\b", re.IGNORECASE)
+_HEDGE_ZH_RE = re.compile(r"可能|也许|或许|大概|大约|约|似乎|潜在")
+_NEG_EN_RE = re.compile(
+    r"\b(?:no|not|none|neither|nor|never|without|unable|cannot|can't|couldn't|"
+    r"don't|doesn't|absence|absent|lacks?|lacking|fail(?:s|ed|ure)?|impossible|"
+    r"unlikely|except|non-)\b", re.IGNORECASE)
+# 中文否定按多字词计，避免单字噪声：「不同」「理想情况下」的 不/无 不是否定。
+# 未来 的 未 排除；无监督/无标签 的 无 与英文 un-/non- 前缀同样不计（对照口径）。
+_NEG_ZH_RE = re.compile(r"没有|不会|不能|不可|不可能|无法|无需|不需要|不是|并非|"
+                        r"不再|未能|未(?!来)|缺乏|缺少|失败|难以|从不|毫不")
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
 # S4/S5/S5b 的数字与单位核验核心在 _common.py（verify 与 finalize 共用同一份
@@ -207,6 +226,16 @@ def _count_neg(text: str) -> int:
     return len(_NEG_RE.findall(text or ""))
 
 
+def _hedge_counts(src: str, zh: str) -> tuple:
+    """(src_hedge, zh_hedge) 双语 hedge 词计数（may/might/… vs 可能/也许/…）。"""
+    return len(_HEDGE_EN_RE.findall(src or "")), len(_HEDGE_ZH_RE.findall(zh or ""))
+
+
+def _neg_counts(src: str, zh: str) -> tuple:
+    """(src_neg, zh_neg) 双语否定词计数（not/no/… vs 不/无/未/…，机械计数）。"""
+    return len(_NEG_EN_RE.findall(src or "")), len(_NEG_ZH_RE.findall(zh or ""))
+
+
 # ---------------------------------------------------------------------------
 # Per-segment check
 # ---------------------------------------------------------------------------
@@ -264,6 +293,29 @@ def check_segment(src: str, zh: str, seg_type: str = "text", has_basis: bool = F
     # S9 否定极性（机械提示；公式/参考文献段原文保留，不参与）
     if seg_type not in ("formula", "ref") and _count_neg(src) > 0 and _count_neg(zh) == 0:
         warnings.append("negation_unverified")
+
+    # S12 长度比（v1.4.0，方向感知；疑似漏译/扩写 → warning，机械提示）：
+    #  en→zh（原文以拉丁字母为主）：中文天然更紧凑，正常比 0.26–0.7，
+    #    <0.2 或 >1.5 才警告（<0.45 对英译中会全线误报）；
+    #  zh→en（原文含 CJK）：沿用 0.45–3.5 区间（Mahirus 口径的镜像）。
+    #  过短段落（标题/图注 <40 字符）与公式/参考文献段不参与。
+    if seg_type not in ("formula", "ref") and len(src) >= 40 and zh:
+        ratio = len(zh) / len(src)
+        src_cjk = len(_CJK_CHAR_RE.findall(src))
+        lo, hi = (0.45, 3.5) if src_cjk > 0 else (0.2, 1.5)
+        if ratio < lo or ratio > hi:
+            warnings.append(f"length_ratio_off={ratio:.2f}")
+
+    # S13 hedge/否定双语计数比对（v1.4.0；差值大 → warning，机械提示）：
+    # hedge 差 ≥3、否定差 ≥4 才警告（中文否定字噪声大，阈值放宽；S9 已覆盖
+    # 原文有否定而译文完全没有的场景）。
+    if seg_type not in ("formula", "ref"):
+        he, hz = _hedge_counts(src, zh)
+        if abs(he - hz) >= 3:
+            warnings.append(f"hedge_shift={he}->{hz}")
+        ne, nz = _neg_counts(src, zh)
+        if abs(ne - nz) >= 4:
+            warnings.append(f"negation_shift={ne}->{nz}")
 
     if _PLACEHOLDER_UNSURE.search(zh):
         warnings.append("translation_uncertain")
@@ -340,6 +392,8 @@ def main(argv=None):
     checks = []
     failures, warnings = 0, 0
     failed_segments = []
+    skipped_segments = []
+    missing_hash_segments = []
     done_count, not_done_count = 0, 0
     basis_missing = []
 
@@ -348,8 +402,19 @@ def main(argv=None):
         t = tid_map.get(sid)
         zh = C.translation_text(t)
         basis = (t.get("basis") or "").strip() if isinstance(t, dict) else ""
+        entry_status = (t.get("status") or "").strip() if isinstance(t, dict) else ""
         has_translation = bool(zh)
         is_not_done = bool(_PLACEHOLDER_NOT_DONE.search(zh)) if zh else False
+
+        # v1.4.0：显式跳过（status=skipped）豁免 no_translation 硬失败——不进
+        # failed_segments、不压 fail_count（不逼 agent 重译已声明跳过的段落），
+        # 但仍计未完成与覆盖率缺口（finalize 里如实记录）。
+        if not has_translation and entry_status == "skipped":
+            not_done_count += 1
+            skipped_segments.append(sid)
+            checks.append({"id": sid, "pass": True,
+                           "failures": [], "warnings": ["explicit_skip"]})
+            continue
 
         if not has_translation:
             not_done_count += 1
@@ -360,8 +425,32 @@ def main(argv=None):
             continue
 
         seg_type = s.get("type", "text")
+
+        # v1.4.0：占位符回填。译文只要使用任意 ⟪Pn⟫（agent 走上遮蔽路径），
+        # 就先按 mask_map 回填再核验，并对缺失/多余占位符计 failure；
+        # 译文完全不使用占位符时走旧路径（译后 S4–S9 核验兜底，行为与 ≤1.3.11 一致）。
+        missing_ph, unknown_ph = [], []
+        if s.get("mask_map") and C.PH_RE.search(zh):
+            zh, missing_ph, unknown_ph = C.unmask_translation(zh, s.get("mask_map"))
+
         chk = check_segment(s["text"], zh, seg_type, has_basis=bool(basis),
                             protected_extra=s.get("protected"))
+        if missing_ph:
+            chk["failures"].append(f"masked_token_missing={missing_ph[:5]}")
+        if unknown_ph:
+            chk["failures"].append(f"masked_token_unknown={unknown_ph[:5]}")
+
+        # v1.4.0：段级 source_hash 账本。译文条目携带的 source_hash 与当前源段
+        # 指纹不一致（翻译对象是另一段/旧版本）→ failure；未携带不压 warn_count，
+        # 计入 verification.source_hash_missing（清单应逐段携带，旧流程兼容不硬失败）。
+        seg_hash = s.get("source_hash") or ""
+        entry_hash = (t.get("source_hash") or "").strip() if isinstance(t, dict) else ""
+        if seg_hash:
+            if entry_hash and entry_hash != seg_hash:
+                chk["failures"].append("source_hash_mismatch")
+            elif not entry_hash:
+                missing_hash_segments.append(sid)
+
         checks.append({"id": sid, "pass": chk["pass"],
                        "failures": chk["failures"], "warnings": chk["warnings"]})
         if is_not_done:
@@ -389,7 +478,9 @@ def main(argv=None):
         "done": done_count,
         "rate": coverage_rate,
         "missing": failed_segments,
-        "notes": "缺口 = 无译文或机械核验未通过的段落；只有这些段全部补齐且 fail_count==0 才允许 status=ok。",
+        "skipped": skipped_segments,
+        "notes": ("缺口 = 无译文或机械核验未通过的段落；只有这些段全部补齐且 fail_count==0 "
+                  "才允许 status=ok。显式 skipped 段落计入未完成但不计 fail。"),
     }
     glossary_consistency = check_glossary_consistency(segments, tid_map, glossary)
 
@@ -424,6 +515,18 @@ def main(argv=None):
          "passed": units_total - len(basis_missing), "failed": len(basis_missing)},
         {"id": "S9", "name": "negation_polarity_review", "checked": units_total,
          "passed": units_total - _wcount("negation_unverified"), "failed": 0},
+        {"id": "S10", "name": "masked_placeholders_preserved", "checked": units_total,
+         "passed": units_total - _count("masked_token_missing") - _count("masked_token_unknown"),
+         "failed": _count("masked_token_missing") + _count("masked_token_unknown")},
+        {"id": "S11", "name": "source_hash_ledger", "checked": units_total,
+         "passed": units_total - _count("source_hash_mismatch"),
+         "failed": _count("source_hash_mismatch"),
+         "missing_hashes": len(missing_hash_segments)},
+        {"id": "S12", "name": "length_ratio_review", "checked": units_total,
+         "passed": units_total - _wcount("length_ratio_off"), "failed": 0},
+        {"id": "S13", "name": "hedge_negation_shift_review", "checked": units_total,
+         "passed": units_total - _wcount("hedge_shift") - _wcount("negation_shift"),
+         "failed": 0},
     ]
 
     verification = {
@@ -432,6 +535,8 @@ def main(argv=None):
         "fail_count": failures,
         "warn_count": warnings,
         "failed_segments": failed_segments,
+        "skipped_segments": skipped_segments,
+        "source_hash_missing": missing_hash_segments,
         "glossary_consistency": glossary_consistency,
         "coverage": coverage,
         "basis_missing": basis_missing,
@@ -444,6 +549,8 @@ def main(argv=None):
         "fail_count": failures,
         "warn_count": warnings,
         "basis_missing": basis_missing,
+        "skipped_segments": skipped_segments,
+        "source_hash_missing": missing_hash_segments,
         "glossary_consistency": glossary_consistency,
     }
     result["coverage"] = coverage

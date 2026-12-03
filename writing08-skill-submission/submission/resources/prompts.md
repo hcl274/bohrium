@@ -63,9 +63,9 @@
 **4. 占位符（PLACEHOLDER）→ `placeholder_in`**
 TODO / TBD / FIXME / 待补引 / 待补文献 / 此处补引 / `[待引]` / `[?]`。交付前必须写实。
 
-## 贡献动词强度校准表（8 级，check 真实执行）
+## 成稿提示：贡献动词强度校准表（8 级，check 真实执行）
 
-贡献句动词的强度不得超过其论断映射（claim 文本/原文引句）支持的强度 ≥2 级，否则 `contribution_verb_strength_mismatch`（proposes≠improves：证据只支持"改进"就别写"解决/首创"）：
+贡献句动词的强度不得超过其论断映射（claim 文本/原文引句）支持的强度 ≥2 级，否则 `contribution_verb_strength_mismatch`。**proposes≠improves**：证据只支持"改进"就别写"解决/首创"。
 
 | 级 | 强度 | 动词（中/英） | 适用 |
 |---|---|---|---|
@@ -77,6 +77,24 @@ TODO / TBD / FIXME / 待补引 / 待补文献 / 此处补引 / `[待引]` / `[?]
 | 6 | 论证 | 证明/表明/论证/显示/验证；demonstrate/show/prove | 结论证据 |
 | 7 | 解决 | 解决/消除/攻克/克服；solve/resolve/eliminate | 闭合问题 |
 | 8 | 首创 | 首次/首创/开创/原创；first/novel/unprecedented | 绝对新颖 |
+
+**成稿前逐条对照（写法口径）**：
+- 默认写 4–5 级动词（达到/提出）；claim 文本或引句只出现 3 级及以下动词时，贡献句不得高于 5 级，差值 ≥2 会被拦。
+- 只有论断映射/引句本身含"证明/验证"（6 级）时，贡献才可用"论证"；"解决/消除"（7 级）与"首创/首次"（8 级）需要对应强度的原文证据（如原文明确 claim 消除某问题）。
+- 每条贡献的映射要选**最高强度**的 claim/quote 与之匹配，避免低强度引句被拿去撑高强度贡献句。
+- 引句写不下强度证据时，把贡献句动词降级到证据支持的强度（"解决"→"改进"），或补更强证据。
+
+## 空白五测链（gap_response_map 可选五字段）
+
+为空白句的推导链补五个来源引用/文本锚点字段（可选，一旦填了任一字段，check 会核验链条完整）：
+
+1. `derived_from`：空白从哪些已引文献局限推出（如 `[1,2] limitation 行 m1,m2`）；
+2. `inference_scope`：推论适用范围（哪个场景/设定内成立）；
+3. `consequence`：该空白对本文问题的影响；
+4. `target_response`：本文哪条贡献回应此空白（贡献段锚点）；
+5. `target_evidence`：本文材料中的原文证据（target_file/target_quote 位置）。
+
+起点（`derived_from`）或终点（`target_evidence`）缺失 → fail（`gap_chain_start_missing` / `gap_chain_end_missing`）；中间环节断裂 → warn（`gap_chain_broken`）。不填五字段的旧链接不强制、不报。
 
 ## 来源 access 分级与 support 纪律
 

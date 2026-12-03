@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "文献总结与结构化笔记 result.json 契约（17 个顶层字段）",
+  "title": "文献总结与结构化笔记 result.json 契约（17 个必填顶层字段 + requirements/main_result 增强）",
   "type": "object",
   "required": [
     "case_id", "status", "summary", "artifacts", "primary_result",
@@ -31,7 +31,7 @@
           "type": "object",
           "properties": {
             "title": {"type": "string"},
-            "pages": {"type": "integer"}
+            "pages": {"type": ["integer", "null"], "description": "无页码来源（MD/TXT/DOCX）为 null，不伪造"}
           }
         },
         "paper_card": {
@@ -53,7 +53,7 @@
             "properties": {
               "id": {"type": "string"},
               "heading": {"type": "string"},
-              "page": {"type": "integer"},
+              "page": {"type": ["integer", "null"], "description": "无页码来源为 null，不伪造"},
               "is_core": {"type": "boolean"},
               "noted": {"type": "boolean"}
             }
@@ -121,7 +121,12 @@
               "section": {"type": "string"},
               "quote_ok": {"type": "boolean"},
               "anchor": {"type": "string"},
-              "anchor_state": {"type": "string", "enum": ["verified_page", "verified_loose", "verified_inline", "not_found"]}
+              "anchor_state": {"type": "string", "enum": ["verified_page", "verified_loose", "verified_inline", "not_found", "wrong_page_found_elsewhere", "no_page_map"]},
+              "wrong_page_found_elsewhere": {"type": "boolean", "description": "quote 唯一命中但页码错（C2b）"},
+              "suggested_page": {"type": "integer"},
+              "repair": {"type": "object", "description": "{action: change_anchor_page, anchor_from, anchor_to}"},
+              "verifiability": {"type": "string", "enum": ["unverifiable"], "description": "乱码页 [GARBLED - DO NOT QUOTE]"},
+              "garbled_page": {"type": "boolean"}
             }
           }
         },
@@ -141,7 +146,7 @@
         },
         "warnings": {
           "type": "array",
-          "description": "C4 知识点去重 / C5 数值保真（含位数颠倒）/ C6 出处归属预警（advisory，不阻断 status）",
+          "description": "C4 知识点去重 / C5 数值保真（含位数颠倒）/ C6 出处归属 / C7 label_audit 领域标签一致性 / C2 错页修复建议 / C1 乱码页不可核实 预警（advisory，不阻断 status）",
           "items": {
             "type": "object",
             "properties": {
@@ -163,7 +168,13 @@
           }
         },
         "fail_count": {"type": "integer"},
-        "warn_count": {"type": "integer"}
+        "warn_count": {"type": "integer"},
+        "wrong_page_repairs": {"type": "integer", "description": "C2b 错页修复建议数（不硬失败）"},
+        "unverifiable_count": {"type": "integer", "description": "乱码页不可核实证据数（不硬失败）"},
+        "validation": {
+          "type": "object",
+          "description": "计算式自查稳定子集（完整版见 output/validation.json）：双跑字节一致、覆盖矩阵计数、覆盖率重算、证据一致性、TSV 行数"
+        }
       }
     },
     "missing_information": {
@@ -191,6 +202,43 @@
         "requests": {"type": "integer"},
         "elapsed_seconds": {"type": "number"},
         "script_versions": {"type": "object"}
+      }
+    },
+    "requirements": {
+      "type": "object",
+      "description": "任务覆盖矩阵（1.4.0）：task.md 每条要求 → met/partial/missing + 对应产物路径",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["requirement_id", "text", "status", "answered_in"],
+            "properties": {
+              "requirement_id": {"type": "string"},
+              "text": {"type": "string"},
+              "status": {"type": "string", "enum": ["met", "partial", "missing"]},
+              "answered_in": {"type": "string"}
+            }
+          }
+        },
+        "total": {"type": "integer"},
+        "met": {"type": "integer"},
+        "partial": {"type": "integer"},
+        "missing": {"type": "integer"},
+        "counts_consistent": {"type": "boolean"},
+        "source": {"type": "string"},
+        "notes": {"type": "string"}
+      }
+    },
+    "main_result": {
+      "type": "object",
+      "description": "主答案内联（1.4.0）：标题/核心方法/关键结果/主要局限各 1-2 句，评委不开文件即可核对",
+      "properties": {
+        "title": {"type": "string"},
+        "core_method": {"type": "string"},
+        "key_results": {"type": "string"},
+        "main_limitations": {"type": "string"},
+        "source": {"type": "string"}
       }
     },
     "output_contract": {"type": "object", "description": "输入 output_contract 原样回填"}

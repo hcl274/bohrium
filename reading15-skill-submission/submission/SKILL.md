@@ -1,7 +1,7 @@
 ---
 name: papers-to-knowledge-graph
-description: 从两篇科研论文（JATS 段落 JSON 输入）抽取实体与关系、绑定证据（source_id + paragraph_id + 逐字 quote）、支持真实查询，输出可复核的知识图谱（nodes/edges/alignments/queries），含跨篇实体对齐与冲突保留、情境层隔离（study/dataset/value 永不跨篇合并）、三档证据强度（direct/reported/hedged）、证据自动取证（surface→整句 quote）与确定性 AUTO_EXTRACT 兜底；自带 corpus 子命令把用户自己的两份 PDF/TXT 构建成 JATS 段落语料。当任务涉及知识图谱构建、实体关系抽取、别名归一、来源绑定、图谱查询、增量更新时使用。触发词：知识图谱、实体关系、图谱、knowledge graph、graph、entity、relation。
-version: 1.2.6
+description: 从两篇科研论文（JATS 段落 JSON 输入）抽取实体与关系、绑定证据（source_id + paragraph_id + 逐字 quote）、支持真实查询，输出可复核的知识图谱（nodes/edges/alignments/queries），含跨篇实体对齐与冲突保留、情境层隔离（study/dataset/value 永不跨篇合并）、三档证据强度（direct/reported/hedged）、证据自动取证（surface→整句 quote）与确定性 AUTO_EXTRACT 兜底（段落打分 + max-paragraphs 预算截断 + 节点类型配比预算 + 跨段 reports_value）；自带 corpus 子命令把用户自己的两份 PDF/TXT 构建成 JATS 段落语料。当任务涉及知识图谱构建、实体关系抽取、别名归一、来源绑定、图谱查询、增量更新时使用。触发词：知识图谱、实体关系、图谱、knowledge graph、graph、entity、relation。
+version: 1.3.0
 license: MIT
 ---
 
@@ -62,6 +62,7 @@ license: MIT
 6. **机械核验**：`python3 /skills/weekly-skill/scripts/graph.py check`。产出 `verification.json` 的 `issues[]`（见下 Validation）。
 7. **只改 fail 项**：读 `issues[]`，只修对应节点/边/查询（改 surface/锚/强度/qualifiers），重跑 check；已通过条目不动。
 8. **无条件收尾**：`python3 /skills/weekly-skill/scripts/graph.py finalize`。合并 `part_*.json`，组装 `graph.json` + `annotations.jsonl` + `result.json`，导出 `nodes.csv`/`edges.csv`/`graph.trig`/`coverage.md`，自动执行 query 子命令写 `query_results.json`，按下方规则定 `ok/partial/failed` 并写 `missing_information`。**若没有 part_*.json，finalize 用段落扫描+词表+cue 正则产出 AUTO_EXTRACT 基线**（恒退出码 0，status 上限 partial）。finalize 会重算结构校验与覆盖率，即使漏跑 check 也给出诚实状态。
+   AUTO_EXTRACT 基线的预算（v1.3.0）：每段打分 = 含数值数 + 方法词命中数 + 结果词命中数；`max_paragraphs` 参数（case.json `params.max_paragraphs` 或 env `READING15_MAX_PARAGRAPHS`，默认不截断 = 恒不超请求预算）给定 k 时每篇只扫打分最高的 k 段；节点预算每篇 ≤ 22 且按类型配比（method 8 > value 6 > dataset 3 > task 2 > researcher 3，余额按该优先级回填），method 不再被 value/researcher 挤占；`reports_value` 只建「方法 + 报告 cue（achieve/report/obtain/score/达到/取得）+ 数值」三件套——value 所在段或其相邻同节段出现 method 才建边，quote 扩到覆盖两端句区间（跨段 = 两段整句换行拼接、逐字，锚定先段），找不到 method 或无 cue 不建（不造假）。
 
 ## Validation（脚本实际执行的检查）
 
@@ -70,7 +71,7 @@ license: MIT
 3. **受控词表**：`type` ∈ `entity_types`，`relation` ∈ `relation_types`，`evidence_strength` ∈ direct/reported/hedged，`alignment.kind` ∈ same_as/conflict/distinct。
 4. **引用可解析**：边 `source/target` 必须解析到已知 node id；对齐 `node_a/node_b` 解析到 node id；查询 `results` 解析到 node/edge id。
 5. **定位可解析**：`source_id` ∈ 已知来源，且 `(source_id, paragraph_id)` 在统一段落库中存在（`unknown_source_id`/`unknown_paragraph`）。
-6. **逐字 + 归因正确**：`quote` 必须在节点/边**自称的 `source_id + paragraph_id` 段落内**逐字出现（不是"任意一篇里出现就算通过"），跨篇误归因记 `bad_quote_or_misattributed`；边 `direction` 必须等于 `source -> target`；同一 `(source_id, paragraph_id)` 若对应多份冲突文本，该位置无法核实任何引文，一律记 `bad_quote_or_misattributed`；对齐/查询 evidence 只要填了部分字段就必须完整且可核实，部分证据同样判 `bad_quote_or_misattributed`。
+6. **逐字 + 归因正确**：`quote` 必须在节点/边**自称的 `source_id + paragraph_id` 段落内**逐字出现（不是"任意一篇里出现就算通过"），跨篇误归因记 `bad_quote_or_misattributed`；边 `direction` 必须等于 `source -> target`；同一 `(source_id, paragraph_id)` 若对应多份冲突文本，该位置无法核实任何引文，一律记 `bad_quote_or_misattributed`；对齐/查询 evidence 只要填了部分字段就必须完整且可核实，部分证据同样判 `bad_quote_or_misattributed`。**跨段 quote（v1.3.0）**：边/查询证据允许「锚段整句 + 同来源紧邻下一段整句」两段换行拼接的 quote，机械核实两段各为对应段落原文子串且段1 以句末标点结尾（防碎片拼接）；单段内必须仍为整段逐字子串。
 7. **跨篇合并理由 + 查询证据覆盖**：跨篇 `same_as` 必须带 `merge_rationale` 与完整 evidence，缺一记 `missing_merge_rationale` / `missing_merge_evidence`；查询 evidence 声明 `covers` 后必须覆盖全部 results（`query_evidence_partial_coverage`），有结果无证据记 `query_results_without_evidence`。
 8. **情境层隔离**：`study/dataset/value`（vocab.json `layers.source_scoped`）跨篇 `same_as` 一律拒绝，记 `source_scoped_cross_paper_same_as`（情境层实体绑定单篇实验，两篇同值不合并）。
 9. **关系签名**：边的主/宾节点类型必须落在该关系白名单内（`relation_type_mismatch`）；必填 qualifiers 为空记 `missing_qualifier_<qualifier>_for_<relation>`（reports_value 必填 metric，compares/outperforms/contradicts 必填 conditions）。
@@ -94,6 +95,7 @@ license: MIT
 | study/dataset/value 跨篇 same_as | check 记 `source_scoped_cross_paper_same_as`：情境层实体永不跨篇合并，改判 distinct/conflict 并写 basis。 |
 | 关系主/宾类型不在白名单 | check 记 `relation_type_mismatch`：换关系类型或换端点实体类型，不得硬凑。 |
 | reports_value 缺 metric | check 记 `missing_qualifier_metric_for_reports_value`，从原文补指标名。 |
+| 数值密集论文 AUTO 基线 reports_value 边过少 | v1.3.0 起：value 所在段或相邻同节段出现 method 且窗口含报告 cue（achieve/report/obtain/score/达到/取得）才建边（quote 扩到两端句区间，跨段=两段整句换行拼接）；无 method 或无 cue 不建边（不造假）。 |
 | 转述/推测当 direct | check 记 `direct_with_attribution_cue`/`direct_with_hedge_cue` 或 `reported/hedged_without_conditions`：降档 + 补 conditions。 |
 | 查询 evidence 只覆盖部分 results | evidence 声明 `covers` 时必须覆盖全部 results，否则记 `query_evidence_partial_coverage`；未声明 covers 无法机械判断，finalize 前人工复核。 |
 | 共现/综述转述/推测当直接证据 | 只能 reported/hedged 且补 `conditions`；直接证据必须是指标自报/事实陈述。 |
@@ -142,7 +144,9 @@ python3 /skills/weekly-skill/scripts/graph.py query    # 自动查询：模板�
 python3 /skills/weekly-skill/scripts/graph.py finalize # 组装 + 导出 csv/trig/coverage.md（无 part 时 AUTO_EXTRACT 兜底）
 
 # 自测（17 个负例夹具 + 正例全通过回归 + 跨篇误归因/段落锚冲突/部分证据/跨篇合并缺理由/证据覆盖反例
-# + 边两端覆盖 fail 回归 + 情境层隔离/关系签名/三档强度防升格反例，不需真实输入）
+# + 边两端覆盖 fail 回归 + 情境层隔离/关系签名/三档强度防升格反例 + v1.3.0 跨段 reports_value
+# 正反夹具与段落打分/预算夹具，不需真实输入；env READING15_REGRESSION_INPUT=<输入目录> 时
+# 额外跑 SimCLR/BYOL r6 全链路回归：节点/边数不退化、fail 0、覆盖率 6/6）
 python3 /skills/weekly-skill/scripts/graph.py selftest
 # 端到端演示（resources/demo_corpus.json + demo_graph.json，不碰 /app/output）
 python3 /skills/weekly-skill/scripts/graph.py demo

@@ -111,6 +111,26 @@
       }
     },
     "output_contract": {"type": "object"},
+    "warning_reviews": {
+      "type": "object",
+      "description": "review 子命令登记的「保留警告 + 理由」（finalize 写入；additive，不影响 16 个必填顶层字段）。",
+      "properties": {
+        "reviews": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string"},
+              "problem": {"type": "string"},
+              "keep": {"type": "boolean"},
+              "reason": {"type": "string"},
+              "at": {"type": "string"}
+            }
+          }
+        },
+        "unmatched_review_ids": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "missing_information": {
       "type": "array",
       "description": "必填字段为空/缺失的清单（field/reason/detail）；空数组表示无缺失。status 由该清单 + 校验结果共同决定。",

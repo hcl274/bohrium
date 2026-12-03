@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.6.5)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.7.0)：抽取 → 写稿 → 回映射校验 → 交付。
 
-把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/自由文本笔记/PDF 文本层）
-自动抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 自动
-把正文每个数字/版本/命令/模型名/划分比例回映射到事实库，抓无来源数字/版本
-(N01/V01)、串条件值(X01/T02)、捏造命令(P02)、捏造 GPU(N02)、占位符(M01)、
-冲突值(【待作者确认】)、缺节/节空/节过短(D01/D02/D03)、无来源划分比例(R01)、
-含糊词(W01)。N01 对模型名/数据集名(ResNet-50/CIFAR-10)、DOI、arXiv 编号、
-日期与图表号做标识符豁免，降误报；build 先对自写句做去模板化(humanize，
-不动 > 引文行/代码块)，再逐字(空白规范化)校验每条事实 quote 是材料原文的
-连续片段(Q01，找回失败→退回 file:line 重取或标 uncertainty)。
-笔记类材料额外支持 Markdown 参数表、软件版本（PyTorch 2.0.1）、代码块命令、
-统计显著性（p<0.05、91.2±0.3）与划分比例（8:2）抽取；所有 JSON 落盘经
-NaN/Infinity 清洗（allow_nan=False），不会写出非法 JSON。
+把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/笔记/PDF 文本层）自动
+抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 把
+正文每个数字/版本/命令/模型名/划分比例回映射到事实库，抓无来源数字/版本
+(N01/V01)、串条件(X01/T02)、捏造命令(P02)、捏造 GPU(N02)、占位符(M01)、
+冲突(【待作者确认】)、缺节/节空/节过短(D01/D02/D03)、无来源比例(R01)、
+含糊词(W01)。N01 豁免：标识符(ResNet-50/CIFAR-10/DOI/arXiv/日期/图表号)、
+年份上下文(in/于/年/~ + 4 位数字，且材料同段存在该年份文本)；回映射容差
+收为 |Δ|≤1% 且相对差<0.5%，跨整数舍入(0.999→"1")不认，报 N01；正文与
+事实值中的 90k/90K 统一按千倍解析(90,000)，KB 字节单位不按千倍。build
+先对自写句去模板化(humanize，不动 > 引文行/代码块)，再逐字(空白规范化)
+校验每条事实 quote 是材料原文连续片段(Q01，失败→退回 file:line 重取或标
+uncertainty)。finalize 前做打包卫生守卫：包目录出现 __pycache__/.pyc/
+.DS_Store/非白名单二进制 → 输出 warning 并拒绝进包清单。笔记类材料额外
+支持 Markdown 参数表、软件版本、代码块命令、统计显著性(p<0.05、91.2±0.3)
+与划分比例(8:2)抽取；所有 JSON 经 NaN/Infinity 清洗(allow_nan=False)。
 finalize 组装 methods.md + 参数表(含逐字 quote) + fact_map + 问题清单 +
 result.json；docx/PDF 预览默认关闭（WEEKLY_METHODS_BINARIES=1 才生成）。
 
@@ -21,7 +24,7 @@ result.json；docx/PDF 预览默认关闭（WEEKLY_METHODS_BINARIES=1 才生成�
   extract   自动抽取事实 → work/facts.json + facts.md + 冲突/缺口 + 早期 result
   build     回映射校验 → work/review.md + fact_map.json + check_report.json
   finalize  组装 methods.md/.docx/.pdf + param_table + questions.md + result.json
-  selftest  负例自检（回映射级 + 抽取级）
+  selftest  负例自检（回映射级 + 抽取级 + 打包卫生/示例审计）
 
 用法：python3 methods.py extract|build|finalize|selftest
 """
@@ -36,6 +39,10 @@ import re
 import sys
 import time
 from pathlib import Path
+
+# 打包卫生：禁止解释器在包目录写 __pycache__/.pyc（平台扫描扣分项），
+# finalize 的卫生守卫因此只拦「随包提交」的缓存/二进制，不误报运行时自产。
+sys.dont_write_bytecode = True
 
 import _common as C
 
@@ -56,7 +63,9 @@ ELEMENT_CATEGORIES = {
 # 取值优先级（冲突时决定首选值，但冲突本身保留待作者确认）
 VALUE_PRECEDENCE = ["log", "cli", "env", "config", "code", "requirements", "data", "notes", "doc", "other"]
 
-NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+|\.\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?(?:[x×]10\^?\{?[-+]?\d+\}?)?%?")
+# k/K 后缀按千倍解析（90k/90K → 90000，正文与事实两侧一致）；KB/kb 是字节
+# 单位不是千倍（10KB → 10，不是 10,000），故 K 后跟 B/b 时不吞入数值。
+NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+|\.\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?(?:[x×]10\^?\{?[-+]?\d+\}?)?(?:[kK](?![Bb]))?%?")
 VERSION_RE = re.compile(r"\bv\d+\.\d+(?:\.\d+)?[a-z0-9.\-]*\b|\b\d+\.\d+\.\d+[a-z0-9.\-]*\b", re.I)
 CLI_RE = re.compile(r"--([A-Za-z0-9_\-]+)(?:[=\s]+)(\"[^\"]*\"|'[^']*'|\S+)")
 # 拉丁短词两侧要求词边界：NA/N-A 不能再命中 convolutional/alternating/
@@ -109,11 +118,6 @@ def parse_num_full(tok):
     return val * mult, pct
 
 
-def parse_num(tok):
-    v = parse_num_full(tok)
-    return None if v is None else v[0]
-
-
 def num_token_spans(text):
     """[(token, value, is_percent, start_col)] 提取正文中的数值（排除版本号）。"""
     masked = list(text)
@@ -156,29 +160,31 @@ def nums_close(a, b, rel=1e-6):
 
 
 def rounds_to(text_val, fact_val):
-    """text_val 是 fact_val 按正文精度四舍五入后的写法（如 0.912 来自 0.91234）。"""
+    """text_val 是否是 fact_val 按正文精度四舍五入后的写法（0.912 ← 0.91234）。
+
+    容差条件（全部满足才认，否则报 N01）：
+      1) 舍入一致：fact_val 按正文小数位舍入后等于 text_val；
+      2) |Δ| ≤ 1% × |fact_val|（绝对差不超过事实值的 1%）；
+      3) 相对差 |Δ|/|fact_val| < 0.5%（再收一级容差）；
+      4) 整数部分不变：0.999 的正文写法是 0.999 而不是 1，跨整数舍入
+         （0.999→"1"、9.97→"10"）不是按精度舍入，拒认。
+    """
     if fact_val == 0 or text_val == 0:
         return False
     s = repr(text_val)
     dec = len(s.split(".")[1]) if "." in s and "e" not in s else 0
     try:
-        return round(fact_val, dec) == round(text_val, dec) and abs(fact_val - text_val) / abs(fact_val) < 0.01
+        rounded = round(fact_val, dec)
     except (OverflowError, ValueError):
         return False
-
-
-def value_nums(raw):
-    """事实原始值里的所有数值（保留旧接口）。"""
-    if isinstance(raw, bool):
-        return []
-    if isinstance(raw, (int, float)):
-        return [] if (isinstance(raw, float) and not math.isfinite(raw)) else [float(raw)]
-    if isinstance(raw, (list, tuple)):
-        out = []
-        for x in raw:
-            out.extend(value_nums(x))
-        return out
-    return [v for _, v, _ in num_tokens(str(raw))]
+    if rounded != round(text_val, dec):
+        return False
+    delta = abs(fact_val - text_val)
+    if delta > 0.01 * abs(fact_val):
+        return False
+    if delta / abs(fact_val) >= 0.005:
+        return False
+    return int(fact_val) == int(text_val)
 
 
 def fact_numbers(f):
@@ -425,18 +431,6 @@ def parse_yaml_lines(text):
         v = _scalar(rest)
         out.append((ln, path, v))
     return out
-
-
-def _line_finder(text):
-    """返回一个函数，按 (key, value) 在文本里定位行号。"""
-    lines = text.splitlines()
-
-    def find(leaf, v):
-        for i, ln in enumerate(lines):
-            if str(leaf) in ln and (v is None or _scalar(v) is not None):
-                return i + 1
-        return 0
-    return find, lines
 
 
 def extract_config(rel, text, F):
@@ -1933,6 +1927,17 @@ _N01_EXEMPT_RE = re.compile(
     r"|(?:图|表|Figure|Fig\.?|Table|Algorithm|Eq\.?|Listing)\s*\d+(?:[.-]\d+)*\b"  # 图 3 / Table 2 / Algorithm 1
 )
 
+# 裸年份豁免（"in 2015" / "于2015年" / "~2015" / "(2015)"）：年份是引用语境
+# 不是实验数值，但仅当材料文本同段存在该年份文本才豁免，否则照常报 N01
+# （防放过真数值，如 "2015 个样本" 必须可溯源）。
+_YEAR_TOKEN_RE = re.compile(r"(?:19|20)\d{2}\b")
+_YEAR_CTX_BEFORE_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_])(?:in|around|circa|ca\.?)\s*$"  # in 2015 / around 2015
+    r"|(?<!关)(?:于|公元|纪年)\s*$"                        # 于2015（"关于"除外）
+    r"|[~～]\s*$)", re.I)
+_YEAR_CTX_PLAIN_BEFORE_RE = re.compile(r"[（(]\s*$")        # (2015) 引用
+_YEAR_CTX_AFTER_RE = re.compile(r"^\s*(?:年|年度|\)|）)")   # 2015年 / 2015年度 / (2015)
+
 # ---------------------------------------------------------------------------
 # humanize 去模板化：只处理自写句（非 > 引文行、非代码块），删除/替换 LLM 腔
 # 模板短语；引文行与代码块是材料原文，逐字保留不动。
@@ -2092,6 +2097,43 @@ def _extract_prose_commands(text):
     return cmds
 
 
+def _bare_year_exempt(pn, line, material_text):
+    """裸年份豁免：token 是 4 位年份且处于年份上下文（in/于/年/~/( 等），
+    并且材料文本同段存在该年份文本 → 豁免 N01；否则照常溯源（防放过真数值）。"""
+    tok = pn["token"]
+    if not re.fullmatch(r"(?:19|20)\d{2}", tok):
+        return False
+    start = pn.get("col", 0)
+    end = start + len(tok)
+    before = line[max(0, start - 14):start]
+    after = line[end:end + 8]
+    if not (_YEAR_CTX_BEFORE_RE.search(before) or _YEAR_CTX_PLAIN_BEFORE_RE.search(before)
+            or _YEAR_CTX_AFTER_RE.match(after)):
+        return False
+    for para in re.split(r"\n\s*\n", material_text or ""):
+        if tok in para:
+            return True
+    return False
+
+
+def _material_corpus(in_dir, facts):
+    """build 用的材料文本：输入文件（跳过 case.json/task.md/PDF 二进制与隐藏
+    文件）+ 全部事实 quote 拼接（PDF 抽取文本经 facts 进入）。裸年份豁免据此
+    校验「材料同段存在该年份文本」。"""
+    parts = []
+    try:
+        for p in sorted(Path(in_dir).iterdir()):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            if p.name in ("case.json", "task.md") or p.suffix.lower() == ".pdf":
+                continue
+            parts.append(C.read_text(p) or "")
+    except OSError:
+        pass
+    parts.append("\n\n".join(str(f.get("quote") or "") for f in facts))
+    return "\n\n".join(parts)
+
+
 def _map_number(val, is_percent, facts):
     """把正文数值映射到事实。返回 [事实] 或 []（无来源）。
 
@@ -2181,19 +2223,24 @@ def _scope_from_context(line, col):
     return nearest_after[1] if nearest_after is not None else None
 
 
-def analyze_draft(draft, facts, conflicts, gaps, check_sections=True):
+def analyze_draft(draft, facts, conflicts, gaps, check_sections=True, material_text=""):
     """回映射校验核心（build 与 selftest 共用）。
 
     返回 (issues, fact_map, stats)。X01=串条件(数值出现在错误阶段)，T02=条件歧义(同数值多作用域)。
     check_sections=False 时跳过 D01/D02/D03 章节结构检查（selftest 的单行负例用）。
+    material_text=材料文本，供裸年份豁免校验（in 2015 等年份语境 + 材料同段年份文本）。
     """
     issues = []
     fact_map = []
     lines = draft.splitlines()
     prose_nums = _extract_prose_numbers(draft)
     for pn in prose_nums:
-        hits = _map_number(pn["value"], pn["is_percent"], facts)
         line = lines[pn["line"] - 1] if 0 < pn["line"] <= len(lines) else ""
+        # 裸年份豁免：fact_map 记 type=year 但不参与 N01/unsourced 计数。
+        if _bare_year_exempt(pn, line, material_text):
+            fact_map.append({"line": pn["line"], "token": pn["token"], "type": "year", "fact": None})
+            continue
+        hits = _map_number(pn["value"], pn["is_percent"], facts)
         # 数值相同不等于语义相同。正文明确命名参数时，只有同一规范参数键
         # 才能提供来源；split_seed 与 seed 也因规范键不同而保持隔离。
         claimed_params = [pm for pm in _prose_param_matches(line)
@@ -2722,7 +2769,8 @@ def cmd_build(wk_dir, result):
     C.write_json(wk_dir / "facts.json", state)
     C.write_json(wk_dir / "state.json", state)
 
-    issues, fact_map, stats = analyze_draft(draft, facts, conflicts, gaps)
+    issues, fact_map, stats = analyze_draft(
+        draft, facts, conflicts, gaps, material_text=_material_corpus(in_dir, facts))
     # Q01（warn）：quote 找回失败/修复的台账条目，不阻断文本交付但必须可见。
     for d in quote_report.get("repaired_details", []):
         issues.append({"code": "Q01", "line": int(d.get("line") or 0), "token": str(d.get("id")),
@@ -3175,7 +3223,123 @@ def _validate_contract(result_path, contract):
             "ok": not (missing or null)}
 
 
+# ---------------------------------------------------------------------------
+# 打包卫生守卫：包目录出现 __pycache__/.pyc/.DS_Store/非白名单二进制会被平台
+# 扫描扣分（情报来源 CFZWzsc failure-modes#8），finalize 前必须拦截。
+# ---------------------------------------------------------------------------
+
+_PKG_SKIP_DIRS = {".git", ".hg", ".svn"}
+_PKG_TEXT_SUFFIXES = {".py", ".md", ".json", ".yaml", ".yml", ".txt", ".csv",
+                      ".sh", ".toml", ".cfg", ".ini", ""}
+
+
+def _package_hygiene(pkg_dir):
+    """扫描包目录，返回违规路径清单（只返回列表，不写任何文件）。
+
+    违规：__pycache__ 目录、.pyc/.pyo、.DS_Store、非白名单扩展名、
+    无法按 UTF-8 解码的文本扩展名文件（视为二进制）。
+    """
+    bad = []
+    pkg = Path(pkg_dir)
+    if not pkg.is_dir():
+        return bad
+    for root, dirs, files in os.walk(str(pkg)):
+        dirs[:] = sorted(d for d in dirs if d not in _PKG_SKIP_DIRS)
+        for d in dirs:
+            if d == "__pycache__":
+                try:
+                    rel_d = str((Path(root) / d).relative_to(pkg)) + "/"
+                except ValueError:
+                    rel_d = str(Path(root) / d) + "/"
+                bad.append(rel_d)
+        for name in files:
+            path = Path(root) / name
+            try:
+                rel = str(path.relative_to(pkg))
+            except ValueError:
+                rel = str(path)
+            if name.endswith((".pyc", ".pyo")) or name == ".DS_Store":
+                bad.append(rel)
+                continue
+            if path.suffix.lower() not in _PKG_TEXT_SUFFIXES:
+                bad.append(rel)
+                continue
+            try:
+                path.read_text(encoding="utf-8")
+            except Exception:
+                bad.append(rel + " (binary)")
+    return sorted(set(bad))
+
+
+def _audit_examples(pkg_dir):
+    """examples/ 审计：零第三方 import、全部标注 synthetic、示例脚本可独立
+    运行（逐个 py_compile 语法编译 + 冒烟执行）。返回报告 dict。"""
+    report = {"violations": [], "files": 0, "scripts_ok": 0}
+    ex_dir = Path(pkg_dir) / "examples"
+    if not ex_dir.is_dir():
+        return report
+    stdlib = set(getattr(sys, "stdlib_module_names", ())) or {"os", "json", "csv", "re", "sys", "math"}
+    for p in sorted(ex_dir.rglob("*")):
+        if not p.is_file() or p.name.startswith("."):
+            continue
+        report["files"] += 1
+        rel = str(p.relative_to(ex_dir))
+        if p.suffix.lower() == ".py":
+            src = C.read_text(p)
+            n_before = len(report["violations"])
+            for m in re.finditer(r"^\s*(?:from\s+(\S+)\s+import|import\s+([\w.]+))", src, re.M):
+                mod = (m.group(1) or m.group(2)).split(".")[0]
+                if mod not in stdlib:
+                    report["violations"].append(f"{rel}: third-party import {mod}")
+            try:
+                compile(src, str(p), "exec")  # py_compile 语法门（不落 pyc）
+                rc, _out, err = C.run_cmd([sys.executable, str(p)], timeout=60)
+                if rc == 0 and len(report["violations"]) == n_before:
+                    report["scripts_ok"] += 1
+                elif rc != 0:
+                    report["violations"].append(f"{rel}: smoke run exit {rc}: {str(err)[:120]}")
+            except Exception as exc:  # noqa: BLE001
+                report["violations"].append(f"{rel}: py_compile failed: {exc}")
+        marker = ""
+        try:
+            if p.suffix.lower() == ".json":
+                data = C.read_json(p)
+                if isinstance(data, dict) and (data.get("synthetic") is True
+                                               or "synthetic" in str(data.get("_note", "")).lower()):
+                    marker = "synthetic"
+            else:
+                if "synthetic" in C.read_text(p, limit=1000).lower():
+                    marker = "synthetic"
+        except Exception:
+            marker = ""
+        if not marker:
+            report["violations"].append(f"{rel}: 缺 synthetic 标注")
+    return report
+
+
+def _guard_package(result):
+    """finalize 前的打包卫生 + examples 审计守卫：违规只输出 warning 并拒绝
+    进包清单，不把违规明细写入 result.json（不占 result 体积）。"""
+    pkg = C.skill_root()
+    bad = _package_hygiene(pkg)
+    audit = _audit_examples(pkg)
+    if bad:
+        for b in bad:
+            print(f"WARNING package hygiene: {b}", file=sys.stderr)
+        C.record_degradation(result, f"包目录卫生违规 {len(bad)} 处（__pycache__/.pyc/.DS_Store/"
+                                    f"非白名单二进制），已拒绝进包清单；明细见运行日志。", "finalize.package")
+    if audit["violations"]:
+        for v in audit["violations"]:
+            print(f"WARNING examples audit: {v}", file=sys.stderr)
+        C.record_degradation(result, f"examples 审计违规 {len(audit['violations'])} 处"
+                                    f"（第三方 import/缺 synthetic 标注/脚本不可运行），明细见运行日志。",
+                             "finalize.examples")
+    return bad, audit
+
+
 def cmd_finalize(wk_dir, out_dir, result):
+    # 打包卫生守卫最先执行：违规项输出 warning 并拒绝进包清单。
+    _guard_package(result)
     state = C.read_json(wk_dir / "facts.json", {})
     review = C.read_json(wk_dir / "check_report.json", {})
     facts = state.get("facts", [])
@@ -3372,7 +3536,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.6.5"},
+        "script_versions": {"methods.py": "2.7.0"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -3507,13 +3671,50 @@ def cmd_selftest(wk_dir, result):
         ("algorithm_numbering_exempt", "We follow the paper's Algorithm 1 defaults.", [], "NONE"),
         ("placeholder_na_word_boundary", "Convolutional networks alternate layers.", [], "NONE"),
         ("placeholder_na_standalone", "该值记录为 N/A。", [], "M01"),
+        # v2.7.0 回归：rounds_to 容差边界（|Δ|≤1% 且相对差<0.5%，跨整数舍入
+        # 不认）、裸年份豁免（in/于/年/~ 语境 + 材料同段年份文本）、k/K 后缀
+        # 统一按千倍解析（KB 字节单位除外）。
+        ("round_cross_integer_not_tolerated", "指标为 1。", [
+            {"id": "F1", "kind": "metric", "key": "acc", "value": 0.999,
+             "file": "r.log", "line": 1, "scope": "test"}], "N01", ""),
+        ("round_rel_boundary_tolerated", "指标为 0.9。", [
+            {"id": "F1", "kind": "metric", "key": "acc", "value": 0.9044,
+             "file": "r.log", "line": 1, "scope": "test"}], "NONE", ""),
+        ("round_rel_boundary_rejected", "指标为 0.9。", [
+            {"id": "F1", "kind": "metric", "key": "acc", "value": 0.9049,
+             "file": "r.log", "line": 1, "scope": "test"}], "N01", ""),
+        ("bare_year_en_exempt", "The dataset was collected in 2015.", [], "NONE",
+         "the images were collected in 2015 by the authors"),
+        ("bare_year_zh_exempt", "数据收集于 2015 年。", [], "NONE",
+         "图像于 2015 年采集。"),
+        ("bare_year_tilde_exempt", "复现时间线为 ~2015 前后。", [], "NONE",
+         "该工作发布于 2015 年。"),
+        ("bare_year_absent_in_material_n01", "The dataset was collected in 2015.", [],
+         "N01", "the images were collected in 2020 by the authors"),
+        ("bare_year_no_context_still_n01", "训练使用 2015 个样本。", [], "N01",
+         "图像于 2015 年采集。"),
+        ("k_suffix_thousand_ok", "训练 90k 步。", [
+            {"id": "F1", "kind": "config", "key": "steps", "value": 90000,
+             "file": "c.yaml", "line": 1, "scope": "train"}], "NONE", ""),
+        ("K_suffix_thousand_ok", "训练 90K 步。", [
+            {"id": "F1", "kind": "config", "key": "steps", "value": "90K",
+             "file": "c.yaml", "line": 1, "scope": "train"}], "NONE", ""),
+        ("k_suffix_unsourced_n01", "训练 90k 步。", [
+            {"id": "F1", "kind": "config", "key": "steps", "value": 10000,
+             "file": "c.yaml", "line": 1, "scope": "train"}], "N01", ""),
+        ("K_byte_unit_not_thousand", "检查点大小为 10KB。", [
+            {"id": "F1", "kind": "config", "key": "checkpoint_size", "value": "10KB",
+             "file": "c.yaml", "line": 1, "scope": "general"}], "NONE", ""),
     ]
     caught, missed = [], []
-    for name, text, facts, expect in cases:
+    for entry in cases:
+        name, text, facts, expect = entry[:4]
+        material = entry[4] if len(entry) > 4 else ""
         # D01/D02 专用负例开章节检查；其余单行负例关闭，避免缺节噪声。
         want_sections = name in ("missing_section_d01", "empty_section_d02")
         issues, _fm, _st = analyze_draft(text, facts, find_conflicts(facts), [],
-                                         check_sections=want_sections)
+                                         check_sections=want_sections,
+                                         material_text=material)
         codes = [i["code"] for i in issues]
         ok = (not codes) if expect == "NONE" else (expect in codes)
         (caught if ok else missed).append(name)
@@ -3750,12 +3951,54 @@ def cmd_selftest(wk_dir, result):
     ]
     new_caught = [n for n, ok in new_checks if ok]
     new_missed = [n for n, ok in new_checks if not ok]
-    print(json.dumps({"cases": len(cases) + len(extract_checks) + len(extra_checks) + len(new_checks) + len(style_checks),
-                      "caught": caught + extract_caught + extra_caught + new_caught + style_caught,
-                      "missed": missed + extract_missed + extra_missed + new_missed + style_missed,
-                      "caught_count": (len(caught) + len(extract_caught) + len(extra_caught)
-                                       + len(new_caught) + len(style_caught))},
-                     ensure_ascii=False))
+    # v2.7.0 函数级回归：k/K 千倍解析（KB 除外）、精确命中优先于容差、
+    # 打包卫生守卫（__pycache__/.pyc/.DS_Store/非白名单二进制）、
+    # examples 审计（零第三方 import/synthetic 标注/脚本可独立运行）。
+    kK_tokens = num_tokens("90k steps, 90K steps, 10KB files")
+    kK_vals = [v for _t, v, _p in kK_tokens]
+    exact_prio_issues, exact_prio_fm, _ = analyze_draft(
+        "指标为 1。",
+        [{"id": "F1", "kind": "metric", "key": "acc", "value": 1.0,
+          "file": "r.log", "line": 1, "scope": "test"},
+         {"id": "F2", "kind": "metric", "key": "acc", "value": 0.999,
+          "file": "r.log", "line": 2, "scope": "test"}],
+        [], [], check_sections=False)
+    exact_prio_fact = next((e.get("fact") for e in exact_prio_fm if e.get("type") == "number"), None)
+    pkg_tmp = wk_dir / "pkg_probe"
+    for sub in ("examples", "__pycache__"):
+        (pkg_tmp / sub).mkdir(parents=True, exist_ok=True)
+    (pkg_tmp / "examples" / "demo.py").write_text("# synthetic demo\nimport json, os\nprint('ok')\n",
+                                                 encoding="utf-8")
+    (pkg_tmp / "examples" / "example.json").write_text('{"synthetic": true, "x": 1}\n', encoding="utf-8")
+    (pkg_tmp / "examples" / "bad.py").write_text("# synthetic\nimport numpy  # noqa\nprint('ok')\n",
+                                                 encoding="utf-8")
+    (pkg_tmp / "examples" / "unmarked.txt").write_text("plain note\n", encoding="utf-8")
+    (pkg_tmp / "__pycache__" / "x.cpython-312.pyc").write_bytes(b"\x00\x01")
+    (pkg_tmp / "data.bin").write_bytes(b"\x00\x01\x02")
+    (pkg_tmp / ".DS_Store").write_text("", encoding="utf-8")
+    hygiene_bad = _package_hygiene(pkg_tmp)
+    audit = _audit_examples(pkg_tmp)
+    audit_viol = "\n".join(audit["violations"])
+    v270_checks = [
+        ("kK_suffix_thousand_parse", kK_vals == [90000.0, 90000.0, 10.0]),
+        ("exact_match_priority_over_tolerance", not exact_prio_issues and exact_prio_fact == "F1"),
+        ("hygiene_catches_pycache_pyc", any("__pycache__" in b for b in hygiene_bad)
+         and any(b.endswith(".pyc") for b in hygiene_bad)),
+        ("hygiene_catches_ds_store_binary", any(b.endswith(".DS_Store") for b in hygiene_bad)
+         and any("data.bin" in b for b in hygiene_bad)),
+        ("audit_third_party_import_flagged", "third-party import numpy" in audit_viol),
+        ("audit_synthetic_missing_flagged", "unmarked.txt" in audit_viol and "缺 synthetic" in audit_viol),
+        ("audit_py_compile_smoke_ok", audit["scripts_ok"] == 1 and audit["files"] == 4),
+        ("audit_clean_marked_ok", "example.json" not in audit_viol and "demo.py" not in audit_viol),
+    ]
+    v270_caught = [n for n, ok in v270_checks if ok]
+    v270_missed = [n for n, ok in v270_checks if not ok]
+    all_cases = (len(cases) + len(extract_checks) + len(extra_checks) + len(new_checks)
+                 + len(style_checks) + len(v270_checks))
+    all_caught = caught + extract_caught + extra_caught + new_caught + style_caught + v270_caught
+    all_missed = missed + extract_missed + extra_missed + new_missed + style_missed + v270_missed
+    print(json.dumps({"cases": all_cases, "caught": all_caught, "missed": all_missed,
+                      "caught_count": len(all_caught)}, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------

@@ -29,7 +29,7 @@ _ENV_INPUT = "WEEKLY_INPUT_DIR"
 _ENV_WORK = "WEEKLY_WORK_DIR"
 _ENV_OUTPUT = "WEEKLY_OUTPUT_DIR"
 
-VERSION = "1.4.5"
+VERSION = "1.5.0"
 
 _RESULT_FIELDS = [
     "case_id", "status", "summary", "artifacts", "primary_result",

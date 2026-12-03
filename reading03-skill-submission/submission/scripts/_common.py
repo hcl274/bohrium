@@ -421,6 +421,47 @@ def translation_text(t) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 段级 source_hash 账本 + ⟪Pn⟫ 占位符回填（v1.4.0）
+# ---------------------------------------------------------------------------
+
+PH_RE = re.compile(r"⟪P\d+⟫")
+
+
+def compute_source_hash(text: str) -> str:
+    """段级 sha256：NFKC 归一 + 去所有空白后取哈希（防改数/防删段的账本指纹）。
+
+    与 quote 归一化的区别：这里去掉**全部**空白（含段落内部），使换行/空格
+    排版差异不影响同一段落的指纹；NFKC 使全角/半角数字写法归一到同一哈希。
+    """
+    import hashlib
+    import unicodedata
+    t = unicodedata.normalize("NFKC", text or "")
+    t = re.sub(r"\s+", "", t)
+    return hashlib.sha256(t.encode("utf-8")).hexdigest()
+
+
+def unmask_translation(zh: str, mask_map) -> tuple:
+    """回填 ⟪Pn⟫ 占位符。返回 (restored, missing, unknown)。
+
+      restored: 所有可识别的 ⟪Pn⟫ 已替换为 mask_map 记录的原文片段；
+      missing : mask_map 里声明、但译文里完全没出现的占位符（被模型吞掉）；
+      unknown : 译文里出现、但 mask_map 没有声明的 ⟪Pn⟫（可能是幻觉占位符）。
+
+    替换用 lambda（不用替换串），避免 original 里的反斜杠被 re.sub 当作转义。
+    """
+    mmap = {m.get("placeholder"): m.get("original", "") for m in (mask_map or [])
+            if isinstance(m, dict) and m.get("placeholder")}
+    ph_in_zh = set(PH_RE.findall(zh or ""))
+    missing = [ph for ph in mmap if ph not in ph_in_zh]
+    unknown = sorted(ph for ph in ph_in_zh if ph not in mmap)
+    if mmap and ph_in_zh:
+        restored = PH_RE.sub(lambda m: mmap.get(m.group(0), m.group(0)), zh or "")
+    else:
+        restored = zh or ""
+    return restored, missing, unknown
+
+
+# ---------------------------------------------------------------------------
 # Shared number / unit verification (verify.py S4/S5/S5b + finalize.py 复用)
 # ---------------------------------------------------------------------------
 # v1.3.6：把 verify 的数字/单位核验核心移入 _common，finalize 的关键 token

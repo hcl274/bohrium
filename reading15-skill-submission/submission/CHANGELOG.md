@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.3.0 — 2026-12-03
+
+- **修复数值密集论文 AUTO_EXTRACT 的 reports_value 边过少**（r4/r6 遗留 ①）：旧版只在同段「method 出现在 value 之前 + 段间 cue」时建边，数值在表段/摘要段时几乎建不出边，且允许 dataset→value 这类弱证据边。现改为专属通道：对每个 value 节点，在「value 所在段（该数值名称在原文逐字出现的任意段）或相邻同节段」找 method 名称，窗口（value 句 ∪ method 句，或跨段两整句）含报告 cue（achieve/report/obtain/score/达到/取得，新增中文 cue）才建 method→value 边；quote 扩到覆盖两端句区间——跨段 = 先段整句 + "\n" + 后段整句（逐字拼接、锚定先段），新增 `_quote_ok_spanning` 机械校验（两段各为相邻段落原文子串且段 1 以句末标点收口，防碎片拼接）；无 method 或无 cue 一律不建边（不造假）。每个 value 节点最多 1 条 reports_value 边（同段优先、quote 最短）。SimCLR×BYOL r6 复测：reports_value 由旧版 4 条 dataset→value 变为 6 条 method→value（Our method→76.5%/85.8%/7%、SimCLR model→1%/10%、ResNet-50 model→100% 等，跨段 quote 如 "Our method, SimCLR, is shown in bold.\nUnder the linear evaluation protocol, SimCLR achieves 76.5% top-1 accuracy…"），总边数 6→11，fail 0、覆盖率 6/6。
+- **段落打分与预算（r4/r6 遗留 ②）**：extract 前每段打分 = 含数值数 + 方法词命中数 + 结果词命中数；`max_paragraphs` 参数（case.json `params.max_paragraphs`/`params.max-paragraphs` 递归查找 > env `READING15_MAX_PARAGRAPHS` > 默认不截断 = 恒不超请求预算）给定 k 时每篇只扫打分最高的 k 段，其余段落不进入抽取；`part_auto.json` 记录 `paragraph_budget`（max_paragraphs/scanned/total/类型配比）供追溯。实测 env k=20：扫描 40/275 段、44 节点/14 边；case params k=15：30/275 段、42 节点/12 边，均 fail 0。
+- **节点预算按类型配比（r4/r6 遗留 ③）**：固定 22 个/篇的「先扫先得」改为类型配比封顶（method 8 > value 6 > dataset 3 > task 2 > researcher 3，每篇合计 ≤ 22），未用完的余额按该优先级回填给仍有候选的类型。SimCLR×BYOL 复测：节点仍 44 个，但 method 由 5→15、researcher 由 14→3、dataset 2→6，value/researcher 不再挤占 method 配额。
+- **修复同段配对排序崩溃**：`occ.sort()` 在两端名称同起点时比较 dict 触发 TypeError（新配比下 "ResNet-50 architecture" 与 "ResNet-50 model" 同起点必现），改为按 (起点, 终点, 节点 id) 排序。
+- selftest 新增：跨段 reports_value 正反夹具（正例=相邻同节段 method+报告 cue 建边且跨段 quote 通过校验；反例=无 cue 不建、节标题隔开不建）+ 同段通道回归 + 段落打分/预算夹具（top-k 截断、类型配比下 method 保底入选）；env `READING15_REGRESSION_INPUT=<r6 输入目录>` 时额外跑 SimCLR/BYOL 全链路回归（临时目录 extract→evince→finalize，断言节点 ≥44、边 ≥6、fail 0、覆盖率 6/6）。17/17 负例 + 正例 + 新夹具全通过。
+- 版本 1.2.6 → 1.3.0（graph.py / build_corpus.py / SKILL.md frontmatter）。未提交平台、未推 GitHub。
+
 ## v1.2.6 — 2026-12-03
 
 - 第 6 轮新论文自测（SimCLR × BYOL，同领域两篇自监督学习，预抽取 TXT 经 `corpus` 子命令建语料：101+174 段、32+39 表段）。无 LLM part_*.json，`finalize` 走确定性 AUTO_EXTRACT 兜底：44 节点 / 6 边 / 2 对齐（distinct）/ 3 查询，结构校验 fail 0、覆盖率 6/6、status=partial（AUTO 封顶）。核验通过：无跨篇边、无跨篇 same_as（情境层 value 一律 distinct）、44 节点 quote 全部为整句且逐字、6 边 quote 句边界对齐且覆盖两端、query_results.json 7 模板真实遍历、9 产物齐全。

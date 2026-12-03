@@ -1,10 +1,12 @@
 # 引言与相关工作自检清单（finalize 前逐项核对）
 
-- [ ] 四段齐全：研究背景 / 相关工作 / 研究空白 / 贡献，且按序承接（`section_order_wrong` 已消）。
+- [ ] 任务模式已判定（`task_spec.task_mode`：full / related_work_only / rewrite / contribution_check），交付物覆盖该模式的最小要求；子集模式不强制四段，但已写段落的问题必须照查。
+- [ ] 四段齐全：研究背景 / 相关工作 / 研究空白 / 贡献，且按序承接（`section_order_wrong` 已消）；full 模式下 `missing_section` 已消。
 - [ ] 每个关于他人工作的论断有 `[N]` 引用；本文观点标 `【作者判断】`。
 - [ ] 正文引用 `[N]` 与 sources_used 编号一一对应、连续、无挂空。
 - [ ] 相关工作按 问题/方法/数据 分组比较（`related_work_no_grouping` 已消），非按年份逐篇摘要。
-- [ ] 研究空白由已引文献缺口/冲突/未覆盖场景推出：每个带引用空白句 ≥2 篇已引工作、每篇有非空 limitation（`comparison_matrix` 行 / `gap_response_map.supporting_limitations` / `sources.json` 的 `limitation`），且空白措辞与 limitation 词面交集 ≥2 个实词（`gap_without_citation` / `gap_under_supported` / `gap_not_derived` 已消）。
+- [ ] 研究空白由已引文献缺口/冲突/未覆盖场景推出：每个带引用空白句 ≥2 篇已引工作、每篇有非空 limitation（`comparison_matrix` 行 / `gap_response_map.supporting_limitations` / `sources.json` 的 `limitation`），且空白措辞与 limitation **逐票**词面交集 ≥2 个实词（`gap_without_citation` / `gap_under_supported` / `gap_not_derived` 已消）。
+- [ ] gap_response_map 链接若启用五测链（五字段任一带值）：`derived_from`（起点）与 `target_evidence`（终点）齐备（`gap_chain_start_missing` / `gap_chain_end_missing` 已消），中间环节断裂（`gap_chain_broken`）已补或确认可接受。
 - [ ] 每条贡献对应正文锚点（图/表/节/实验/结果/数据；`contributions_missing_anchor` 已消）；贡献句动词强度与论断映射/引句支持强度匹配（`contribution_verb_strength_mismatch` 已消）。
 - [ ] 每条引用在 claim_map 中有映射（`citation_occurrence_without_claim` 已消），每条 claim 有 source_numbers + anchor。
 - [ ] 相邻段落尾/头部有共享关键词或过渡句（`section_bridge_weak` 已消或确认可接受）。

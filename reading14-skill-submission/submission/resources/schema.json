@@ -22,7 +22,9 @@
       "id": "string，唯一（ev-0001 起）",
       "quote": "string，原文逐字片段",
       "locator": {"page": "int", "paragraph": "int"},
-      "type": "direct|indirect"
+      "type": "direct|indirect",
+      "char_start": "int，可选：quote 首字符在 locator 指向段落文本中的 UTF-8 字节偏移（finalize 自动补）",
+      "char_end": "int，可选：quote 末字符（不含）的 UTF-8 字节偏移（finalize 自动补）"
     }
   },
   "provenance": {
@@ -35,5 +37,13 @@
   "publication": {
     "file": "publication.json",
     "fields": {"id": "string", "version": "string", "license": "string", "generated_at": "string", "schema_version": "string"}
+  },
+  "exports": {
+    "note": "finalize 额外导出（不影响 required_fields）",
+    "files": {
+      "graph.trig": "四命名图 TriG（Head/Assertion/Provenance/Pubinfo），finalize 附 T01–T10 结构自检",
+      "claims.jsonl": "每行一条断言 JSON（含全部证据 quote + char_start/char_end 字节区间）",
+      "nanopub.jsonld": "与 TriG 同构的最小 JSON-LD 图表示"
+    }
   }
 }

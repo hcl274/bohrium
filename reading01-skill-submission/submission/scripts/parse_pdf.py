@@ -457,16 +457,68 @@ def _word_gutter(words: list) -> float | None:
             i += 1
     if not candidates:
         return None
-    candidates.sort(key=lambda c: (c[0], -(c[2] - c[1])))
-    # Try bands in preference order: the whitest/widest band may be a right-
-    # edge margin (beside a lone page number) that fails the two-sided check,
-    # in which case the true gutter band must still get its chance.
-    for _, gi, gj in candidates:
-        split = w_min + (gi + gj) / 2.0
-        left = sum(1 for w in words if w[2] <= split)
-        right = sum(1 for w in words if w[0] >= split)
-        if left >= 10 and right >= 10:
-            return split
+    # A sparse column (a right column holding only a handful of lines, e.g. a
+    # short Results column or the last reference entries) is white in the
+    # opposite half, so its interior merges with the true gutter band into one
+    # wide white band whose *centre* falls inside the sparse column (synthetic
+    # selftest page 1, faster-rcnn reference page 14).  Instead of trusting the
+    # band centre, scan every split position inside every band and keep the one
+    # that best balances the word mass: the true gutter leaves a populated
+    # column on each side, while a split inside one column leaves only a small
+    # residue on its sparse side.  The surrounding window's whiteness is the
+    # tie-breaker.
+    #
+    # Both sides must also carry real column lines: at least two rows of >= 4
+    # words each spanning >= 60pt vertically.  A row sitting entirely on one
+    # side votes for that side; a fused left+right row votes for both when the
+    # split falls in its wide (>= 8pt) internal gap.  Continuous full-width
+    # lines (single-column body text, gpt3 page 1) and centred metadata pairs
+    # vote for nothing, so a metadata grid cannot fake a two-column page while
+    # a genuinely sparse column still qualifies.
+    from bisect import bisect_left, bisect_right
+    starts = sorted(w[0] for w in words)
+    ends = sorted(w[2] for w in words)
+    best = None  # (balance, -window_avg, split)
+    for _avg, gi, gj in candidates:
+        for i in range(gi, gj + 1):
+            split = w_min + i + 0.5
+            left = bisect_right(ends, split)
+            right = len(starts) - bisect_left(starts, split)
+            if left < 10 or right < 10:
+                continue
+            l_ys, r_ys = [], []
+            for key, ws in rows.items():
+                left_w = [w for w in ws if w[2] <= split]
+                right_w = [w for w in ws if w[0] >= split]
+                if left_w and right_w:
+                    # Fused left+right row: vote only when the split falls in
+                    # the gap between its *consecutive* last-left and
+                    # first-right words — a continuous full-width line leaves
+                    # no such gap and votes for nothing.
+                    a = max(left_w, key=lambda w: w[2])
+                    c = min(right_w, key=lambda w: w[0])
+                    if a[2] <= split <= c[0] and c[0] - a[2] >= 8.0:
+                        if len(left_w) >= 4:
+                            l_ys.append(key)
+                        if len(right_w) >= 4:
+                            r_ys.append(key)
+                elif left_w and len(left_w) >= 4:
+                    l_ys.append(key)
+                elif right_w and len(right_w) >= 4:
+                    r_ys.append(key)
+            if len(l_ys) < 2 or len(r_ys) < 2:
+                continue
+            if (max(l_ys) - min(l_ys)) < 60.0 or (max(r_ys) - min(r_ys)) < 60.0:
+                continue
+            balance = min(left, right)
+            w0 = max(gi, i - 4)
+            w1 = min(gj, i + 4)
+            window_avg = sum(worst[w0:w1 + 1]) / (w1 - w0 + 1)
+            key = (balance, -window_avg)
+            if best is None or key > best[0]:
+                best = (key, split)
+    if best:
+        return best[1]
     return None
 
 
@@ -524,7 +576,13 @@ def _words_to_blocks(page: int, words: list, gutter: float | None = None) -> lis
     for w in words:
         h = w[3] - w[1]
         narrow = (w[2] - w[0]) <= 40
-        tall = h >= med_h * 2.0
+        # Real vertical side-rail words are rotated glyphs: at least 12pt tall
+        # (normally 20-60pt).  The bare 2x-median test misfires on pages whose
+        # median height is dragged down by tiny figure labels (faster-rcnn
+        # p12/13: median ~2.1pt), where ordinary 10pt caption/body words at the
+        # page edge then split off as "rails" and shred full-width caption
+        # lines into fragments.
+        tall = h >= med_h * 2.0 and h >= 12.0
         left_edge = w[0] <= page_x0 + 6 and w[0] < 45
         right_edge = w[2] >= page_x1 - 5 and w[2] > 500
         if tall and narrow and (left_edge or right_edge):
@@ -1042,16 +1100,50 @@ def _detect_column_split(blocks: list, page: int) -> float | None:
             i += 1
     if not candidates:
         return None
-    # Prefer the whitest band; among equally white bands prefer the widest.
-    # A right-edge margin band (beside a lone page number) can win that
-    # preference yet fail the two-sided check, so try bands in order.
-    candidates.sort(key=lambda c: (c[0], -(c[2] - c[1])))
-    for _, gi, gj in candidates:
-        split = w_min + (gi + gj) / 2.0
-        left = sum(1 for b in page_blocks if b["x1"] <= split)
-        right = sum(1 for b in page_blocks if b["x0"] >= split)
-        if left >= 3 and right >= 3:
-            return split
+    # Same in-band balance scan as _word_gutter: a sparse right column is white
+    # in the bottom half and merges with the true gutter band, whose centre
+    # would fall inside the sparse column.  The split that leaves the most
+    # blocks on its weaker side wins; the true gutter splits the page into two
+    # populated columns.
+    starts = sorted(b["x0"] for b in page_blocks)
+    ends = sorted(b["x1"] for b in page_blocks)
+    from bisect import bisect_left, bisect_right
+    # A split is only a column gutter when BOTH sides carry real column lines:
+    # at least two substantial (>= 4 words) blocks each spanning >= 60pt of
+    # vertical extent.  This keeps centred author/affiliation metadata (gpt3
+    # page 1) and table cell grids (gpt3 appendix pages, whose cells are short
+    # fragments inside a full-width table) from faking a two-column layout,
+    # while a genuinely sparse body column (the synthetic fixture's right
+    # column, faster-rcnn's last reference entries) still qualifies.
+    best = None  # (balance, -window_avg, split)
+    for _avg, gi, gj in candidates:
+        for i in range(gi, gj + 1):
+            split = w_min + i + 0.5
+            left = bisect_right(ends, split)
+            right = len(starts) - bisect_left(starts, split)
+            if left < 3 or right < 3:
+                continue
+            l_ys, r_ys = [], []
+            for b in page_blocks:
+                if len(b["text"].split()) < 4:
+                    continue
+                if b["x1"] <= split:
+                    l_ys.append(b["y0"])
+                elif b["x0"] >= split:
+                    r_ys.append(b["y0"])
+            if len(l_ys) < 2 or len(r_ys) < 2:
+                continue
+            if (max(l_ys) - min(l_ys)) < 60.0 or (max(r_ys) - min(r_ys)) < 60.0:
+                continue
+            balance = min(left, right)
+            w0 = max(gi, i - 4)
+            w1 = min(gj, i + 4)
+            window_avg = sum(worst[w0:w1 + 1]) / (w1 - w0 + 1)
+            key = (balance, -window_avg)
+            if best is None or key > best[0]:
+                best = (key, split)
+    if best:
+        return best[1]
     return None
 
 
@@ -1382,6 +1474,12 @@ def _looks_like_formula(text: str, centered: bool | None = None) -> bool:
     math glyph — the signals that separate "PE(pos,2i) = sin(...)" from
     "We used ... β1 = 0.9, β2 = 0.98 ..." and "d_k = d_v = d_model/h = 64. Due
     to ..." (full-width prose lines).
+
+    Unlabeled display math (objective functions, softmax expressions and other
+    centred relation lines with no equation number) is accepted on the weaker
+    signal of a centred line containing "=", a brace or a sum/integral/root
+    operator with visible margins on both sides; the margin requirement keeps
+    inline assignments inside full-width prose lines out.
     """
     t = (text or "").strip()
     if not t or len(t) > 160:
@@ -1403,7 +1501,31 @@ def _looks_like_formula(text: str, centered: bool | None = None) -> bool:
     has_call = bool(_MATH_CALL_RE.search(t))
     has_rare = any(s in _RARE_MATH_CHARS for s in strong)
     if not (has_call or has_rare):
-        return False
+        # Unlabeled display math: independent centred line with a relation
+        # sign, a brace, or a sum/integral/root operator.  Both side margins
+        # must be visible; a full-width prose line is never centred.
+        if centered is not True:
+            return False
+        if not (re.search(r"[=]", t) or re.search(r"[{}⟨⟩]", t)
+                or any(s in "∫∑∏√" for s in strong)):
+            return False
+        # Precision guards: a centred prose/sample line must not masquerade as
+        # an equation.  A line that merely ENDS in "=" ("asinoc =", "=====",
+        # quoted sample tails) is a prompt/artifact, not a completed relation;
+        # and a line whose alphabetic words read like an English sentence
+        # ("that is, N = m g (...), where m is mass ...") is prose.  Real
+        # unlabeled equations carry digits, capitals or math glyphs, and their
+        # short identifiers stay one or two characters (p, w, t, x).
+        if re.search(r"[=]\s*$", t):
+            return False
+        prose_words = [w for w in re.findall(r"[A-Za-z]+", t)
+                       if len(w) >= 3 and w.islower()]
+        if len(prose_words) >= 2:
+            return False
+        if not (re.search(r"\d|[A-Z]", t)
+                or re.search(r"[+\u2212*/<>()\[\]{},|_^~≤≥×÷±≈≠·]", t)
+                or re.search(r"\\[a-zA-Z]+", t)):
+            return False
     # Geometry: a display equation is centred with visible margins on both
     # sides; a full-width sentence touches the column edges (margins ~ 0).
     if centered is not None and not centered:
@@ -1586,6 +1708,36 @@ def _lettered_appendix_heading(b: dict, blocks: list, toc_numbers: dict,
     return True
 
 
+def _tight_caption_continuation(last: dict, b: dict) -> bool:
+    """True when b continues the caption line classified immediately above it.
+
+    Used inside the reference-section zone, where the ordinary caption join
+    runs only after this classification loop and could no longer claim the
+    lines (they were typed ref).  Geometry must be tight: vertical gap -2..8,
+    left edge within 4pt or centres within 35pt, and the line must not open a
+    reference entry of its own.  Captions can span several sentences, so when
+    the previous caption line already ends with sentence punctuation only a
+    flush-left, tightly stacked next line (<= 4pt gap) continues it — a
+    reference continuation line is indented and fails the flush test.
+    """
+    text = b.get("text", "").strip()
+    if not text or b.get("chrome"):
+        return False
+    if _REF_MARKER_RE.match(text):
+        return False
+    gap = b["y0"] - last["y1"]
+    if gap < -2 or gap > 8:
+        return False
+    flush = abs(b["x0"] - last["x0"]) <= 4
+    center_delta = abs((b["x0"] + b["x1"]) - (last["x0"] + last["x1"])) / 2
+    if not flush and center_delta > 35:
+        return False
+    if re.search(r"[.!。！？]$", last.get("text", "").strip()):
+        if not (flush and gap <= 4):
+            return False
+    return True
+
+
 def classify_blocks(blocks: list) -> list:
     _merge_formula_fragments(blocks)
     # Stitch a lone caption keyword ("Figure"/"Table") back to its number when
@@ -1704,6 +1856,7 @@ def classify_blocks(blocks: list) -> list:
 
     in_refs = False
     refs_base_x0 = None
+    last_caption = None  # most recent caption/caption-continuation on this page
     for b in blocks:
         text = b["text"].strip()
         chrome = b.get("chrome")
@@ -1718,6 +1871,15 @@ def classify_blocks(blocks: list) -> list:
             t = "figure"
         elif _is_caption_text(text):
             t = "caption"
+        elif in_refs and (last_caption is not None and b["page"] == last_caption["page"]
+                          and _tight_caption_continuation(last_caption, b)):
+            # A caption whose continuation lines fall inside the reference
+            # zone (its figure sits right above the references): the ordinary
+            # join runs only after this loop, so claim the lines now — they
+            # can neither open a reference entry nor close the refs section.
+            t = "caption_continuation"
+            b["caption_block"] = last_caption["id"]
+            last_caption = b
         elif in_refs:
             # A later heading (Appendix, Acknowledgment, "A Attention
             # Visualizations") ends the reference section.  Do not treat a
@@ -1783,6 +1945,12 @@ def classify_blocks(blocks: list) -> list:
                 centered = None
             if _looks_like_formula(merged, centered):
                 t = "formula"
+        # Track the caption chain so the reference-zone continuation check
+        # above can follow multi-line, multi-sentence captions.
+        if t == "caption":
+            last_caption = b
+        elif t != "caption_continuation":
+            last_caption = None
         b["type"] = t
 
     # Join only obviously unfinished caption lines.  Completed captions ending
@@ -1811,7 +1979,17 @@ def classify_blocks(blocks: list) -> list:
                             and re.match(r"^\d{1,2}\.\s+\S", other_text)
                             and len(other_text.split()) >= 6)):
                     absorb_heading = True
-            if other.get("type") != "text" and not absorb_heading:
+            # Inside the reference section the caption continuation lines were
+            # classified as refs before the join runs; absorb them as long as
+            # they do not open a reference entry of their own ("[37] ...").
+            absorb_ref = (other.get("type") == "ref"
+                          and not _REF_MARKER_RE.match(other.get("text", "").strip()))
+            # Lines already claimed by this caption in the reference-zone
+            # continuation check of the type loop are always its continuation.
+            absorb_cont = (other.get("type") == "caption_continuation"
+                           and other.get("caption_block") == b["id"])
+            if (other.get("type") != "text" and not absorb_heading
+                    and not absorb_ref and not absorb_cont):
                 continue
             gap = other["y0"] - current["y1"]
             center_delta = abs((other["x0"] + other["x1"]) - (b["x0"] + b["x1"])) / 2
@@ -1824,6 +2002,15 @@ def classify_blocks(blocks: list) -> list:
             current = other
             if re.search(r"[.!。！？]$", other["text"].strip()):
                 break
+        # Multi-sentence captions whose reference-zone lines were pre-marked in
+        # the type loop: a sentence-final break above must not leave those
+        # lines out of caption_full (they keep their verbatim text either way).
+        for other in blocks[i + 1:]:
+            if (other.get("type") == "caption_continuation"
+                    and other.get("caption_block") == b["id"]
+                    and other["id"] not in caption_blocks):
+                parts.append(other["text"].strip())
+                caption_blocks.append(other["id"])
         joined = " ".join(parts)
         # A caption split mid-word ("reparametriza-" + "tion. ...") reads
         # better dehyphenated; quotes stay verbatim in caption_blocks.
@@ -2447,6 +2634,100 @@ def _rescue_run(cap: dict, rows: list, cap_boxes: list, split_gap: float,
     return expanded if len(expanded) >= 3 else None
 
 
+def _sided_cells_short(cells: list) -> bool:
+    """Side-restricted table-row test used by the sided rescue.
+
+    Looser than _cells_short: the label cell of a methods table can run to
+    eight words ("WRRBM + BoW (bnc) (Dahl et al., 2012)") while every cell
+    stays under 40 chars and at least one cell is a short value (<= 3 words).
+    Prose lines in the caption's own column never qualify (their cells run
+    much longer).
+    """
+    texts = [str(c[4] or "").strip() for c in cells if str(c[4] or "").strip()]
+    if len(texts) < 2:
+        return False
+    if any(len(t.split()) > 8 for t in texts):
+        return False
+    if any(len(t) > 40 for t in texts):
+        return False
+    return any(len(t.split()) <= 3 for t in texts)
+
+
+def _rescue_run_sided(cap: dict, rows: list, cap_boxes: list, split_gap: float,
+                      max_gap: float, gutter: float):
+    """Recover a table whose rows share baselines with the other column's prose.
+
+    Normal run detection demands that *every* cell of a physical line be short;
+    a table in one column beside running prose in the other never qualifies
+    (GloVe Table 2: left column paragraphs and right column table rows sit on
+    the same baselines).  The caption fixes the column side and the run is
+    rebuilt from the words on that side only: consecutive rows whose side words
+    split into >=2 short cells (or one short cell, kept as an interior header
+    or label) form the run, and the column x alignment of those cells becomes
+    the table grid.
+    """
+    cap_cy = (cap["y0"] + cap["y1"]) / 2.0
+    side = "right" if cap["x0"] >= gutter else "left"
+    cand = []
+    for key, ws in rows:
+        if _caption_line_start(ws, split_gap):
+            continue
+        ws2 = _strip_caption_words(ws, cap_boxes)
+        if not ws2:
+            continue
+        side_ws = [w for w in ws2 if (w[0] >= gutter if side == "right"
+                                      else w[2] <= gutter)]
+        if not side_ws:
+            continue
+        cells = _split_cells(side_ws, split_gap)
+        if (len(cells) >= 2 and _sided_cells_short(cells)) or (
+                len(cells) == 1 and len(cells[0][4]) <= 60):
+            cand.append((key, side_ws, cells))
+    if len(cand) < 3:
+        return None
+    groups, cur = [], []
+    for key, sw, cells in cand:
+        if cur and key - cur[-1][0] > max_gap:
+            groups.append(cur)
+            cur = []
+        cur.append((key, sw, cells))
+    if cur:
+        groups.append(cur)
+    # Only runs with real multi-cell rows are grids; a run of lone single-cell
+    # lines (a title stack in the caption's column, e.g. the page header) is
+    # never a table, however close to the caption it sits.
+    groups = [g for g in groups if len(g) >= 3
+              and sum(1 for _, _, cells in g if len(cells) >= 2) >= 2]
+    if not groups:
+        return None
+    # Prefer the nearest qualifying run BELOW the caption (tables under their
+    # captions); an above-caption run is only used when nothing below exists.
+    below = [g for g in groups if g[0][0] >= cap_cy - 10]
+    group = min(below or groups,
+                key=lambda g: abs((g[0][0] + g[-1][0]) / 2.0 - cap_cy))
+    first_key, last_key = group[0][0], group[-1][0]
+    if last_key > cap_cy + 230 or first_key < cap_cy - 230:
+        return None
+    expanded = []
+    for key, ws in rows:
+        if key < first_key or key > last_key:
+            continue
+        if _caption_line_start(ws, split_gap):
+            continue
+        ws2 = _strip_caption_words(ws, cap_boxes)
+        if not ws2:
+            continue
+        side_ws = [w for w in ws2 if (w[0] >= gutter if side == "right"
+                                      else w[2] <= gutter)]
+        if not side_ws:
+            continue
+        cells = _split_cells(side_ws, split_gap)
+        if (len(cells) >= 2 and _sided_cells_short(cells)) or (
+                len(cells) == 1 and len(cells[0][4]) <= 60):
+            expanded.append((key, side_ws, cells))
+    return expanded if len(expanded) >= 3 else None
+
+
 def _table_run_regions(pdf_path: Path, page_set=None) -> list:
     """Rectangles of short-cell vertical runs, detected from bbox words.
 
@@ -2894,6 +3175,14 @@ def _detect_tables_bbox(pdf_path: Path, blocks: list, page_set=None) -> list:
             if not _is_table_caption(cap_text) or cap["id"] in claimed:
                 continue
             run = _rescue_run(cap, rows, cap_boxes, split_gap, max_gap)
+            if not run and page_gutter is not None:
+                # A caption that sits wholly on one side of the gutter can
+                # belong to a table whose rows share baselines with prose in
+                # the opposite column: rebuild the run from the caption's side
+                # only (column x alignment of the side words).
+                if cap["x0"] >= page_gutter or cap["x1"] <= page_gutter:
+                    run = _rescue_run_sided(cap, rows, cap_boxes, split_gap,
+                                            max_gap, page_gutter)
             if not run:
                 continue
             grid = _grid_from_run(run, split_gap)
@@ -3379,7 +3668,8 @@ def _extract_formulas(blocks: list) -> list:
                                 "reason": "large operator with geometrically attached upper/lower limits; heuristic"})
         out.append({"id": f"E{b['page']:02d}-{i}", "page": b["page"],
                     "text": text, "normalized_text": normalized,
-                    "raw_text": raw_text, "number": num, "block": b["id"],
+                    "raw_text": raw_text, "number": num, "unlabeled": num is None,
+                    "block": b["id"],
                     "number_block": b.get("number_block", ""),
                     "blocks": [item["id"] for item in raw_blocks],
                     "components": [{"block": item.get("id", ""),
@@ -3451,9 +3741,27 @@ def _starts_reference_entry(text: str, x0: float | None, base_x0: float | None) 
     return True
 
 
-def _extract_references(blocks: list) -> list:
-    ref_blocks = [b for b in blocks
-                  if b["type"] == "ref" and not b.get("chrome")]
+def _extract_references(blocks: list, tables: list | None = None) -> list:
+    # Blocks inside an emitted table's bbox are cells, not reference text:
+    # on a page after the References heading a table grid would otherwise seed
+    # the reference-entry base clustering with its recurring cell x positions
+    # and open fake entries ("Method Accuracy" in the selftest fixture).  Only
+    # full containment counts, so a ref line merely crossing the bbox is kept.
+    table_boxes = [(t["page"], tuple(t["bbox"])) for t in (tables or [])
+                   if t.get("page") is not None and isinstance(t.get("bbox"), list)
+                   and len(t.get("bbox")) == 4]
+    ref_blocks = []
+    for b in blocks:
+        if b["type"] != "ref" or b.get("chrome"):
+            continue
+        inside = any(
+            b["page"] == pg
+            and bx0 - 2 <= b["x0"] and b["x1"] <= bx1 + 2
+            and by0 - 2 <= b["y0"] and b["y1"] <= by1 + 2
+            for pg, (bx0, by0, bx1, by1) in table_boxes)
+        if inside:
+            continue
+        ref_blocks.append(b)
     if not ref_blocks:
         return []
     # Two-column reference sections (bert) run entries in both columns: entry
@@ -4220,7 +4528,7 @@ def parse(pdf_path: Path, out_dir: Path, work_dir: Path, result: dict,
         "figures": _extract_figures(pdf_path, blocks, tables, scope),
         "formulas": _extract_formulas(blocks),
         "footnotes": _extract_footnotes(blocks),
-        "references": _extract_references(blocks),
+        "references": _extract_references(blocks, tables),
         "parsed_at": C._now(),
     }
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -4256,7 +4564,10 @@ def _make_sample_pdf(base: Path):
     """生成一个含双栏正文 + 全宽/栏内 2 列表格的合成 PDF（供 selftest 使用）。
 
     双栏正文用于验证「栏切分 + 阅读顺序」，两张 2 列表格（全宽 table* 与栏内
-    table）用于验证无 PyMuPDF 时 bbox 表格行列重建。"""
+    table）用于验证无 PyMuPDF 时 bbox 表格行列重建；此外还包括：
+      * 无编号展示公式（display math 无编号也要提取，unlabeled 标志）；
+      * 右栏内联表与左栏散文同基线（同基线混合行的列 x 分布拆分/救援）；
+      * 双栏参考文献（每个 [n] 标记必须有独立条目）。"""
     tex = base / "sample.tex"
     tex.write_text(r"""\documentclass[twocolumn]{article}
 \usepackage{amsmath}
@@ -4276,6 +4587,9 @@ We propose a projection-profile method that first groups word bounding boxes int
 \begin{equation}
 E = m c^2
 \end{equation}
+\[
+L = - \log p(w | c)
+\]
 \section{Results}
 Table~\ref{tab:acc} reports the comparison between our method and two baselines.
 \begin{table*}[t]
@@ -4306,6 +4620,25 @@ Recall & 0.93 \\
 \end{table}
 \section{Conclusion}
 The proposed method improves accuracy by 17 percent compared with the strongest baseline, while keeping the two-column reading order intact and preserving the geometric layout of tables and figures.
+\begin{center}
+Table 3: Inline metrics.
+\end{center}
+\begin{center}
+\begin{tabular}{|l|c|}
+\hline
+System & Gain \\
+\hline
+Ours & 0.17 \\
+Baseline & 0.10 \\
+\hline
+\end{tabular}
+\end{center}
+\begin{thebibliography}{9}
+\bibitem{one} A. Author, ``Reading order,'' in Some Conference, 2020.
+\bibitem{two} B. Author, ``Tables and figures,'' Journal of Examples, 2021.
+\bibitem{three} C. Author, ``Display equations,'' arXiv preprint, 2022.
+\bibitem{four} D. Author, ``Column layouts,'' in Another Conference, 2023.
+\end{thebibliography}
 \end{document}
 """, encoding="utf-8")
     rc, _out, _err = C.run_cmd(["pdflatex", "-interaction=nonstopmode", "-halt-on-error",
@@ -4369,11 +4702,39 @@ def cmd_selftest() -> dict:
             for t in tables
         )
         two_col_blocks = len([b for b in parsed.get("blocks", []) if b.get("col") == 1])
+        # Fix 1 regression: the sparse right column must not lure the gutter
+        # into its interior.  With the fixture's fixed margins the two columns
+        # run 72-301pt and 311-540pt, so the true gutter is ~306pt; a value
+        # inside the right column (> 320) reproduces the 1.10.7 bug.
+        gutter_words, _g_dims = _parse_bbox_words(pdf, {1})
+        gutter_word = _word_gutter(gutter_words.get(1, [])) or 0.0
+        formulas = parsed.get("formulas", [])
+        refs = parsed.get("references", [])
+        ref_markers = sorted(int(m.group(1)) for r in refs
+                             for m in [re.match(r"^\[(\d+)\]", (r.get("text") or "").strip())] if m)
         checks = {
             "tables_detected": len(tables) >= 1,
             "table_grids_valid": grids_ok,
             "two_column_numeric_table": two_col_numeric,
             "two_column_reading_order": two_col_blocks > 0,
+            # Fix 1: the gutter split lies between the two columns, so the
+            # sparse right column did not absorb it (was false since 1.10.7).
+            "sparse_column_gutter_ok": (
+                two_col_blocks > 0 and 295.0 < gutter_word < 320.0),
+            # Fix 2: the unnumbered display equation (L = -log p(w|c)) is
+            # extracted as a formula flagged unlabeled, number-less.
+            "unlabeled_formula_detected": any(
+                e.get("unlabeled") and e.get("number") is None
+                and re.search(r"=\s*\u2212?\s*log", (e.get("text") or ""), re.I)
+                for e in formulas),
+            # Fix 3: the inline table beside same-baseline prose in the other
+            # column is recovered via the sided column-x rescue.
+            "mixed_baseline_table_rescued": any(
+                t.get("ncols", 0) >= 2
+                and re.match(r"^Table\s*3\b", t.get("caption", ""), re.I)
+                for t in tables),
+            # Fix 4: every [n] bibliography marker has its own reference entry.
+            "references_complete": len(refs) == 4 and ref_markers == [1, 2, 3, 4],
             "result_fields_ok": len([k for k in C._RESULT_FIELDS if k in pos]) == len(C._RESULT_FIELDS),
             "source_sha256_ok": bool(parsed.get("source", {}).get("sha256"))
             and bool(pos.get("sources", [{}])[0].get("sha256")),

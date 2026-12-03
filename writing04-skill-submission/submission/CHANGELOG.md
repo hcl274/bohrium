@@ -1,5 +1,16 @@
 # 变更记录
 
+## 1.6.0 — 2026-12-03
+
+修复（第四轮遗留缺陷 + SqueezeNet 第六轮全流程回归，`skill-tests3/writing04/input-r3`/`input-r6`）：
+
+- **缩写句点句切分（关键修复）**：`_split_paragraph_sentences` 原把任何 `.` + 空白当作句末，`et al.` 被拆断——`…following Kolesnikov et al. [25].` 被切成 `Kolesnikov et al.` + 裸尾 `[25].`，place 把裸尾引用当「段末整段引用」，产生不存在的 needs_review 决策并传播成 15 处 placement 误标（ViT 稿件真实回归）。1.6.0 起新增**大小写敏感缩写句点表**：SAFE 类（`cf./e.g./i.e./vs./etc./Eq./Eqs./Ref./Refs.`，后随大写词也常见如 `e.g. AlexNet`、`vs. AlexNet`、`i.e. RGB`）恒不判句末；AMBI 类（`et al./Fig./Sec./Sect./no./No./Nos.`）后随 `[`/`(`/数字/小写词不判句末、后随大写词或段落末尾仍判真句末（`et al. We next…` 照常切分，不误吞句末）。`check` 的 uncited_claim_sentences 提示同步改用缩写感知切分器（`_split_sentences_rough` 改为逐段复用）。回归：r3 的 placement needs_review **15 → 0**（2 条决策均为切分假象），正文编号与 verify 五档计数（14/36/2/0/49）不变。
+- **placement 决策与位置分离（r4 遗留修复）**：单一 needs_review 决策此前按 `old_number` 全局命中 placement 记录，同一编号被引 7 处时 1 条决策被传播成 7 处 placement 标记，`summary.needs_review`/check warn 与 `pending_human` 决策数不一致。1.6.0 起决策带 `paragraph` 定位，按 `(段落, old_number)` 只在触发它的段末引用位置标一次 `needs_review`，其余同段同编号位置如实登记位置并注明「决策已在其段末触发位置记录」；`_placement_summary` 的 needs_review 计数取决策列表长度，与 `pending_human` 一致（placement 记录新增 `paragraph` 字段，既有字段名不变）。
+- **SqueezeNet 全链路回归不劣化（input-r6）**：50 条文献、编号 1..50 连续、`citation_audit.json` applied（base/after 双哈希）、verify 五档 12/35/6/0/28、contradicts=0、DOI 三态 skipped=50 **零伪造**（无 DOI 条目输出仍无 DOI）；与 1.5.5 同输入比对仅 1 处 placement 由 kept_in_place 修正为 same_sentence（`…(e.g. 1x1 and 3x3) [28]` 整句恢复），无新增硬失败。
+- **自测扩到 30 例**：新增 `sentence_split_abbreviation_dots`（缩写句点正反例）、`et_al_trailing_citation_kept_whole`（`…Kolesnikov et al. [1].` 不重定位不误标）、`placement_decision_position_separated`（1 条决策只标 1 处位置且标在段末触发处、summary 与决策数一致）。
+- **docs/usage-gain.md 并入 1.6.0 数字**：r3 的 needs_review 15→0 对照表、决策/位置分离说明、SqueezeNet r6 全链路实测（含审计哈希与五档计数），并注明自测 27→30 例。
+- **版本号 1.5.5→1.6.0**。
+
 ## 1.5.5 — 2026-12-03
 
 修复（SqueezeNet 真实论文第六轮全流程自测发现，`skill-tests3/writing04/input-r6`，case `w04-squeezenet-refs-006`，50 条文献 + 73 处引用 + Sect./Fig./Table 非引用数字与 9 处脚注）：

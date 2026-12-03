@@ -1,4 +1,4 @@
-# intro-related-work-writing（v1.4.5）
+# intro-related-work-writing（v1.5.0）
 
 基于给定素材写出可直接进论文的引言与相关工作（研究背景/相关工作/研究空白/贡献），引用落在具体论断，交付可复核的来源清单与论断—来源映射。
 
@@ -17,12 +17,14 @@
 9. 弱来源冒充强证据 → access 分级（full_text→unreadable 六级），metadata_only 及以下禁标 `support=direct`。
 10. 删除文献后编号错乱 → `renumber N` 统一前移正文/claim_map/gap_response_map/comparison_matrix/sources（`source_documents` 键同步、`basis_ids` 保留、被删矩阵行写入报告），`change_log` 每个移动编号各留一条记录。
 11. 预算不可复核 → `tick` 把模型请求数与耗时写回 `result.runtime`。
+12. 任务不是标准四段式 → `prep` 自动分流 full / related_work_only / rewrite / contribution_check 四种任务模式（关键词+结构启发式，冲突/歧义保守退回 full），check 按模式启用检查子集：related_work_only 不强制四段与贡献段、contribution_check 只查贡献锚点与动词强度、rewrite 按声明章节；已写段落照查不掩盖。
+13. 空白推导链条不完整 → gap_response_map 链接可选五测链（derived_from→inference_scope→consequence→target_response→target_evidence），带字段即核验：起点/终点缺失 fail（`gap_chain_start_missing`/`gap_chain_end_missing`），中间断裂 warn（`gap_chain_broken`）；旧数据无五字段不强制。
 
 校验收益的量化对照见 `docs/usage-gain.md`（skill-tests3/writing08 真实案例：无校验基线 18 项 fail → 本包校验稿 0 项 fail）。
 
 ## 方法
 
-来源库建立 + 任务规格提取（目标期刊/语言/引用格式/体裁/受众/必写章节）+ 逐段可执行模板 + 六条铁律 + 论断—来源映射 + 空白回应映射（`gap_response_map`）+ 跨文献比较矩阵（`comparison_matrix`）+ 机械核验。单脚本多子命令（`prep / sources / check / selftest / map / renumber / tick / finalize`）。
+来源库建立 + 任务规格提取（目标期刊/语言/引用格式/体裁/受众/必写章节/**任务模式**）+ 逐段可执行模板 + 六条铁律 + 论断—来源映射 + 空白回应映射（`gap_response_map`，可选五测链）+ 跨文献比较矩阵（`comparison_matrix`）+ 机械核验。单脚本多子命令（`prep / sources / check / selftest / map / renumber / tick / finalize`）。
 
 `prep` 在有来源且尚无 Agent 稿件时提前输出可续写的 `starter_draft.md`（摘录保留出处，空白与贡献标待确认），`finalize` 的兜底结果为 `partial`；这样即使预算耗尽也有可继续编辑的部分交付。
 

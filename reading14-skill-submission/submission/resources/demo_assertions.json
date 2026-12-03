@@ -210,7 +210,7 @@
       "subject": "the improvement",
       "predicate": "reports",
       "object": "larger under low-data conditions",
-      "conditions": "low-data conditions",
+      "conditions": "under low-data conditions",
       "confidence": "medium",
       "confidence_basis": "direct_evidence",
       "evidence_ids": [
@@ -310,9 +310,9 @@
     {
       "id": "np-0019",
       "subject": "high memory cost",
-      "predicate": "causes",
+      "predicate": "associated_with",
       "object": "slow inference",
-      "conditions": "",
+      "conditions": "原文 'causes'，保守降级为弱关系 associated_with（弱关系优先）",
       "confidence": "high",
       "confidence_basis": "direct_evidence",
       "evidence_ids": [
@@ -329,7 +329,7 @@
       "subject": "the method",
       "predicate": "generalizes_to",
       "object": "unseen protein families under standard settings",
-      "conditions": "standard settings",
+      "conditions": "under standard settings",
       "confidence": "high",
       "confidence_basis": "direct_evidence",
       "evidence_ids": [

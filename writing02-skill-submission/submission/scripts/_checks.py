@@ -2,9 +2,10 @@
 # -*- coding: utf-8 -*-
 """_checks.py — 学术语言润色的机械核验引擎（被 polish.py 调用）。
 
-内容：保护性 span 检测、切句/切段、限定强度守恒（L1–L5 五级阶梯，双向）、
-因果升降格（双向）、否定范围（含辖域精确对）、同义替换黑名单、新增数字溯源
-（number_fabricated）、术语表回扫、修改记录五要素 + 相似度阈值
+内容：保护性 span 检测（含无逗号作者-年份引用、年代 decade 标签）、切句/切段、
+限定强度守恒（L1–L5 五级阶梯，双向，中文含应/应当/应该 + 单字同形字护栏）、
+因果升降格（双向）、否定范围（含辖域精确对，中英双语）、同义替换黑名单、
+新增数字溯源（number_fabricated）、术语表回扫、修改记录五要素 + 相似度阈值
 （<0.30 判 rewrite_not_edit、grammar 类改动 <0.75 判 type_mismatch）、
 no-change 覆盖度行、verify / repair / selftest、多文种混排检测。
 纯 Python 标准库；无 import 副作用；所有入口恒不抛异常。
@@ -19,7 +20,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.4.5"
+VERSION = "1.5.0"
 
 # 相似度阈值（difflib.SequenceMatcher.ratio，0–1）：
 # 整句相似度 <0.30 → 该条修改是整句重写冒充最小编辑（rewrite_not_edit，fail）；
@@ -45,14 +46,17 @@ _NUMBER_RE = re.compile(
 )
 _CITE_BRACKET_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 # 作者-年份引用：覆盖括号年（Devlin et al., 2019 / Peters et al., 2018a）、
-# et al./and 无括号年、& 多作者（Zeiler & Fergus, 2013）与单作者（Howard, 2014），
-# 把作者+年份整体覆盖进 citation span（内部年份不再落为裸数字）；
-# 不带作者名的裸年份（如 "In 2018,"）不算引用，避免误保护
+# et al./and 无括号年（含无逗号 "Devlin et al. 2019"）、& 多作者（Zeiler & Fergus, 2013）
+# 与单作者（Howard, 2014），把作者+年份整体覆盖进 citation span（内部年份不再落为裸数字）；
+# 不带作者名的裸年份（如 "In 2018,"）不算引用，避免误保护。
+# 无逗号分支（最后一条）要求 et al./and 多作者形态（单作者无逗号如 "Smith 2019" 不注册，
+# 保守避免把普通专名+数字误当引用）。
 _CITE_AUTHYEAR_RE = re.compile(
     r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)?\s*,?\s*\(\s*\d{4}[a-z]?\s*\)"
     r"|\b[A-Z][A-Za-z-]+(?:\s*&\s*[A-Z][A-Za-z-]+)+\s*,\s*\d{4}[a-z]?"
     r"|\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)\s*,\s*\d{4}[a-z]?"
     r"|\b[A-Z][A-Za-z-]+\s*,\s*\d{4}[a-z]?"
+    r"|\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)\s+\d{4}[a-z]?"
 )
 _FORMULA_RE = re.compile(r"\$[^$]+\$|\\\([^)]*\\\)|\\\[[^\]]*\\\]")
 _FIGREF_RE = re.compile(r"\b(?:Figure|Fig\.?|Table|Equation|Eq\.?|Section|Algorithm|Scheme)\s+\d+[a-z]?(?:\s*[-–,]\s*\d+[a-z]?)*", re.IGNORECASE)
@@ -81,6 +85,33 @@ _SLASH_PAIR_RE = re.compile(r"(?<![\w/.])(" + _NUM_PART + r"(?:/\s*" + _NUM_PART
 _VERSION_RE = re.compile(r"(?<![A-Za-z\d])v\d+(?:\.\d+)+", re.IGNORECASE)
 # 年份+文献字母后缀（如 2018a）：不是单位，避免被 IGNORECASE 下 "A"(安培) 误判为单位
 _YEAR_LETTER_RE = re.compile(r"(?:1[89]|20)\d{2}[a-z]")
+# 年代（decade）token：2010s/1980s/20s（数字 + 小写 s，2 位或 16xx–20xx 年段），
+# 注册为 number + tag=decade，不再被 IGNORECASE 的单位表误判为秒（s）。
+# 上下文护栏：前一“词”是单位或测量动词/介词（took 20s、3 min 20s）时按秒处理，
+# 交回 _UNIT_RE 注册为 number_unit；"the 2010s"、"Roaring 20s" 等年代语境注册为 decade。
+_DECADE_RE = re.compile(r"(?<![A-Za-z\d])(?:1[6-9]\d{2}|20\d{2}|\d{2})s(?![A-Za-z\d])")
+_DECADE_SECONDS_CTX = frozenset({
+    "for", "within", "under", "after", "over", "in", "every", "per",
+    "took", "take", "takes", "taken", "last", "lasts", "lasted", "lasting",
+    "wait", "waits", "waited", "waiting", "spend", "spent", "spends",
+})
+_DECADE_PREV_UNIT_RE = re.compile(
+    r"(?:ms|min|sec|secs|s|h|hr|hrs|km|m|kg|g|mg|mm|cm|nm|μm|µm|ns|µs)$",
+    re.IGNORECASE,
+)
+
+
+def _decade_context_ok(text: str, match) -> bool:
+    """年代标签的上下文护栏：前一“词”是单位或测量动词/介词时视为秒（False），
+    否则视为年代（True）。仅影响标签；无论哪类都按逐字 span 保护。"""
+    prev = text[:match.start()].strip()
+    m = re.search(r"[A-Za-z]+$", prev)
+    if not m:
+        return True
+    w = m.group(0).lower()
+    if w in _DECADE_SECONDS_CTX or _DECADE_PREV_UNIT_RE.fullmatch(w):
+        return False
+    return True
 # 乘号紧凑数字 token（16x16 / 16×16 / 2 × 2 / 16x16x3）：整体注册为一个 number span，
 # 内部数字不再单独注册。既补 "16x16"（字母 x 两侧都是数字）此前完全不被识别为数字的
 # 盲点，也避免 "16×16"（× 符号）被拆成两个裸 "16" 碎片。要求两侧都必须有数字，
@@ -154,6 +185,16 @@ def find_protected_spans(text: str) -> list:
             continue
         _add_span(spans, seen, m.group(0), "number")
         covered.append(m.span())
+    # 年代 token（2010s/1980s/20s）：上下文无单位时注册为 number + tag=decade，
+    # 不再落为单位表里的秒（s）；有单位上下文（took 20s、3 min 20s）时跳过，
+    # 交给下面的单位循环按 number_unit 注册。必须先于单位循环执行，避免被抢占。
+    for m in _DECADE_RE.finditer(text):
+        if _is_covered(m.start(), m.end()):
+            continue
+        if not _decade_context_ok(text, m):
+            continue
+        _add_span(spans, seen, m.group(0), "number", tag="decade")
+        covered.append(m.span())
     # 单位表达式：数字+单位整体注册（80.5%、10 mg、110M）
     for m in _UNIT_RE.finditer(text):
         if _is_covered(m.start(), m.end()):
@@ -172,10 +213,12 @@ def find_protected_spans(text: str) -> list:
     return spans
 
 
-def _add_span(spans: list, seen: set, s: str, typ: str) -> None:
+def _add_span(spans: list, seen: set, s: str, typ: str, **extra) -> None:
     s = s.strip()
     if s and s not in seen:
-        spans.append({"span": s, "type": typ})
+        item = {"span": s, "type": typ}
+        item.update(extra)
+        spans.append(item)
         seen.add(s)
 
 
@@ -234,6 +277,7 @@ _JOURNAL_SIGNAL_RE = re.compile(
     r"\bauthors?\b|\bvenue\b|\bjournal\b|\bmanuscript\b|期刊论文|期刊|投稿|"
     r"\[\d+(?:\s*[-–,]\s*\d+)*\]|"
     r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)?\s*,?\s*\d{4}[a-z]?\)|"
+    r"\b[A-Z][A-Za-z-]+(?:\s+et al\.|\s+and\s+[A-Z][A-Za-z-]+)\s+\d{4}[a-z]?|"
     r"^\s*#{1,6}\s*(?:abstract|introduction|related\s+work|methods?|results?|"
     r"discussion|conclusion|experiments?|references?)",
     re.IGNORECASE | re.MULTILINE,
@@ -381,12 +425,47 @@ def _occurrences(text: str, term: str) -> int:
         return 0
     if re.fullmatch(r"[a-z][a-z0-9 ./-]*", str(term).lower()):
         return len(re.findall(r"(?<![a-z])" + re.escape(str(term).lower()) + r"(?![a-z])", text.lower()))
+    if len(str(term)) == 1 and re.fullmatch(r"[\u4e00-\u9fff]", str(term)):
+        return len(_cjk_term_matches(text, str(term)))
     return text.count(str(term))
 
 
 # ---------------------------------------------------------------------------
 # Hedge / negation / semantic-conservation checks
 # ---------------------------------------------------------------------------
+
+# 单字中文限定词的同形字护栏：应/会 等单字术语只在语气助动词语境命中，
+# 不在「应用/适应/对应/会议/学会/机会」等合成词里命中（避免名词性用法被误当语气词
+# 造成 L1–L5 阶梯误报）。键=术语，值=(前字禁集, 后字禁集)：术语紧邻的前/后汉字
+# 落在禁集内时该处不命中。只对词典里显式登记的单字术语生效，多字术语不受影响。
+_CJK_SINGLE_GUARDS = {
+    "应": ("适反响相效供感回呼内报照顺答因",
+           "用该当对变试答急付聘邀接酬验诺激力声届召运募征"),
+    "会": ("大委学社协教开闭集工国聚宴舞年赛展约峰茶酒组议盛堂照都全例机理常总可",
+           "议员长馆面诊战晤籍徽费务考审场计期师所话客章友址"),
+}
+
+
+def _cjk_term_matches(text: str, term: str) -> list:
+    """返回术语在文本中的命中位置列表；单字 CJK 术语应用同形字护栏。"""
+    if not term or term not in text:
+        return []
+    if len(term) == 1 and re.fullmatch(r"[\u4e00-\u9fff]", term):
+        prev_forbid, next_forbid = _CJK_SINGLE_GUARDS.get(term, ("", ""))
+        hits = []
+        start = 0
+        while True:
+            i = text.find(term, start)
+            if i < 0:
+                break
+            p = text[i - 1] if i > 0 else ""
+            n = text[i + 1] if i + 1 < len(text) else ""
+            if not (p in prev_forbid or n in next_forbid):
+                hits.append(i)
+            start = i + 1
+        return hits
+    return [m.start() for m in re.finditer(re.escape(term), text)]
+
 
 def _term_hits(text: str, terms) -> set:
     low = text.lower()
@@ -397,6 +476,9 @@ def _term_hits(text: str, terms) -> set:
             continue
         if re.fullmatch(r"[a-z][a-z0-9 ./-]*", t.lower()):
             if re.search(r"(?<![a-z])" + re.escape(t.lower()) + r"(?![a-z])", low):
+                hits.add(t)
+        elif len(t) == 1 and re.fullmatch(r"[\u4e00-\u9fff]", t):
+            if _cjk_term_matches(low, t):
                 hits.add(t)
         elif t in low:
             hits.add(t)
@@ -529,9 +611,13 @@ def _causal_pair_issues(original: str, polished: str, causal_pairs: list) -> lis
 
 def _phrase_hit(text: str, phrase: str) -> bool:
     """多词短语的整词匹配（大小写不敏感）：'is excluded' 不会命中
-    'cannot be excluded' 内部的子串。"""
+    'cannot be excluded' 内部的子串。含中文的短语不使用 \\b 边界——
+    \\b 在相邻汉字之间恒不成立，会导致中文辖域对（不全是≠都没有）永不命中，
+    改为按字面子串匹配（中文词间无空格，子串即词）。"""
     if not phrase:
         return False
+    if re.search(r"[\u4e00-\u9fff]", phrase):
+        return phrase in text
     return bool(re.search(r"\b" + re.escape(phrase) + r"\b", text, re.IGNORECASE))
 
 
@@ -1140,6 +1226,22 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
          "Patch size is 14x16 pixels."),
         ("cannot_negation_removal", "This cannot be done with current hardware.",
          "This can be done with current hardware."),
+        # v1.5.0 新增负路径：年代 token 被改、无逗号作者-年份引用被改必须被拒
+        ("decade_tampering_20s", "The Roaring 20s of visual recognition began.",
+         "The Roaring 30s of visual recognition began."),
+        ("decade_tampering_2010s", "Looking back at the 2010s, the decade was marked by progress.",
+         "Looking back at the 2020s, the decade was marked by progress."),
+        ("citation_no_comma_tampering", "We follow Devlin et al. 2019 in masking.",
+         "We follow Peters et al. 2019 in masking."),
+        # v1.5.0 新增负路径：中文否定辖域精确对与中文限定阶梯（应↔可能）必须被拒
+        ("cjk_negation_scope_buquanshi", "不全是参与者完成了随访。",
+         "都没有参与者完成随访。"),
+        ("cjk_negation_scope_bingfei", "并非所有样本都通过了筛选。",
+         "没有一个样本通过了筛选。"),
+        ("cjk_hedge_ying_to_keneng", "该模型应能提升下游任务性能。",
+         "该模型可能提升下游任务性能。"),
+        ("cjk_hedge_keneng_to_ying", "该模型可能提升下游任务性能。",
+         "该模型应能提升下游任务性能。"),
     ]
     caught, missed = [], []
     for name, orig, pol in cases:
@@ -1168,6 +1270,17 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
         # v1.4.2 新增对照：形态否定改写（not necessary→unnecessary）保留否定，不得误报
         ("control_negation_merged_unnecessary", "This reliance on CNNs is not necessary.",
          "This reliance on CNNs is unnecessary."),
+        # v1.5.0 新增对照：中文同级限定替换、同形字护栏（应用/会议不误当语气词）、
+        # 年代 token 原样保留均不得误报
+        ("control_cjk_same_level_yexu", "这可能提升性能。", "这也许提升性能。"),
+        ("control_cjk_yingdang_same", "该模型应当满足实时性要求。",
+         "该模型应该满足实时性要求。"),
+        ("control_cjk_ying_compound", "该方法广泛应用于图像分类任务。",
+         "该方法广泛用于图像分类任务。"),
+        ("control_cjk_hui_compound", "该方法已在学术会议上得到验证。",
+         "该方法可能已在学术论坛上得到验证。"),
+        ("control_decade_kept", "Looking back at the 2010s, the field evolved.",
+         "Looking back at the 2010s, the field developed."),
     ]
     control_ok, control_failed = [], []
     for name, orig, pol in control_cases:
@@ -1227,14 +1340,34 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
                    ("Howard, 2014", "citation"),
                    ("Krizhevsky et al., 2012", "citation")],
           "forbid": [("2013", "number"), ("2014", "number"), ("2012", "number")]}),
+        # v1.5.0 断言：无逗号作者-年份引用（et al./and + 4 位年）整体注册为 citation
+        ("citation_et_al_no_comma",
+         "We follow Devlin et al. 2019 and Peters and Doe 2018 in masking.",
+         {"have": [("Devlin et al. 2019", "citation"),
+                   ("Peters and Doe 2018", "citation")],
+          "forbid": [("2019", "number"), ("2018", "number")]}),
+        # v1.5.0 断言：年代 token（2010s/1980s/20s）注册为 number + tag=decade，
+        # 不落 number_unit（秒）；20 ms/10 s 等真单位不受影响
+        ("decade_labels",
+         "The 2010s, the 1980s and the Roaring 20s marked the era; latency was 20 ms and 10 s.",
+         {"have": [("2010s", "number", "decade"), ("1980s", "number", "decade"),
+                   ("20s", "number", "decade"), ("20 ms", "number_unit"),
+                   ("10 s", "number_unit")],
+          "forbid": [("2010s", "number_unit"), ("1980s", "number_unit"),
+                     ("20s", "number_unit"), ("2010", "number"), ("20", "number")]}),
     ]
     det_ok, det_failed = [], []
     for name, text, spec in detection_cases:
-        got = {(sp["span"], sp["type"]) for sp in find_protected_spans(text)}
+        got = {(sp["span"], sp["type"]): sp for sp in find_protected_spans(text)}
         problems = []
-        for s, t in spec["have"]:
-            if (s, t) not in got:
+        for entry in spec["have"]:
+            s, t = entry[0], entry[1]
+            tag = entry[2] if len(entry) > 2 else None
+            sp = got.get((s, t))
+            if sp is None:
                 problems.append(f"missing={s}:{t}")
+            elif tag is not None and sp.get("tag") != tag:
+                problems.append(f"wrong_tag={s}:{t}:{sp.get('tag')}")
         for s, t in spec["forbid"]:
             if (s, t) in got:
                 problems.append(f"noise={s}:{t}")

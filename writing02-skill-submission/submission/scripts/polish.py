@@ -6,9 +6,9 @@
 交付改稿（polished.md）、逐处修改记录（changes.csv）、原文-改文对照（before_after.md）。
 
 子命令：
-  prepare   读原稿、切段/切句、识别"保护性 span"（数字/单位/引用编号/公式/图表指向/专名），
+  prepare   读原稿、切段/切句、识别"保护性 span"（数字/单位/引用编号/作者-年份引用（含无逗号 et al. 2019）/公式/图表指向/专名/年代 token（2010s/20s → number+decade）），
              写 segments.json + protected.json + 早期 partial result；多文种混排记 degradation
-  verify    核验润色结果：保护 span 逐字保留、限定强度守恒（L1–L5 阶梯 + 强弱集合，加强/削弱都查）、因果升降格（双向）、否定范围（含辖域精确对）、同义替换黑名单、新增数字溯源（number_fabricated）、单位大小写不折叠（mM≠mm）、术语表 locked 译名回扫、修改记录五要素 + 相似度阈值（<0.30 判 rewrite_not_edit、grammar 类改动 <0.75 判 type_mismatch）（实现在 _checks.py）
+  verify    核验润色结果：保护 span 逐字保留、限定强度守恒（L1–L5 阶梯 + 强弱集合，加强/削弱都查，中文含 应/应当/应该 与单字同形字护栏）、因果升降格（双向）、否定范围（含辖域精确对，中英双语）、同义替换黑名单、新增数字溯源（number_fabricated）、单位大小写不折叠（mM≠mm）、术语表 locked 译名回扫、修改记录五要素 + 相似度阈值（<0.30 判 rewrite_not_edit、grammar 类改动 <0.75 判 type_mismatch）（实现在 _checks.py）
   repair    把"保护项被改/限定漂移/因果升降格/否定被改/同义替换/新增数字/重写冒充编辑"的句子确定性回退原文，被回退的编辑显式写 rejected_changes（不静默丢弃），重跑 verify
   selftest  跑负路径测试（数字/单位/存储单位/千分位逗号/限定阶梯/因果/否定辖域/同义替换/新增数字/相似度阈值/引用/图表/数学篡改必须被拒 + 对照用例不误报）并落盘 result.json
   finalize  无条件组装 polished.md + changes.csv（含未改句 no-change 覆盖度行）+ before_after.md + result.json；任务要求双语但缺 bilingual.md 时自动生成逐段原文/改文并列兜底对照稿
@@ -29,7 +29,7 @@ from pathlib import Path
 import _common as C
 import _checks as K
 
-VERSION = "1.4.5"
+VERSION = "1.5.0"
 
 # ---------------------------------------------------------------------------
 # Input discovery

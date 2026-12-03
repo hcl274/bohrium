@@ -128,6 +128,7 @@ def _build_primary_result(parsed: dict, out_dir: Path) -> dict:
         "tables": tables,
         "figures": figures,
         "formulas": [{"id": e["id"], "page": e["page"], "number": e.get("number"),
+                      "unlabeled": e.get("unlabeled", e.get("number") is None),
                       "text": e.get("text", ""), "normalized_text": e.get("normalized_text", ""),
                       "raw_text": e.get("raw_text", ""), "block": e.get("block", ""),
                       "number_block": e.get("number_block", ""),
@@ -186,7 +187,9 @@ def _build_document_structure(parsed: dict) -> dict:
                 "caption": f.get("caption", ""), "method": f.get("method", "")}
                for f in parsed.get("figures", [])]
     formulas = [{"id": e.get("id", ""), "page": e.get("page"),
-                 "number": e.get("number"), "text": e.get("text", ""),
+                 "number": e.get("number"),
+                 "unlabeled": e.get("unlabeled", e.get("number") is None),
+                 "text": e.get("text", ""),
                  "raw_text": e.get("raw_text", ""),
                  "components": len(e.get("components", []))}
                 for e in parsed.get("formulas", [])]

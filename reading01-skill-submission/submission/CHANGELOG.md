@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.11.0 (2026-12-03)
+
+四项结构性修复 + selftest 对应夹具（合成 PDF 含无编号展示公式、右栏内联表与左栏散文同基线、双栏参考文献）：
+
+- **稀疏右栏不再吸走栏沟（双栏阅读顺序）**：`_word_gutter`/`_detect_column_split` 原版取白带的带中心，稀疏右栏（合成样张第 1 页、faster-rcnn 参考文献页 14）与真栏沟连成一条宽带后带中心落在右栏内部。现在每个候选带内逐点扫描，取两侧词/块质量最平衡的分割（平衡度优先、窗口白度为平局裁判）；分割两侧还须各有 ≥2 条 ≥4 词的实列文本行（整条在侧，或左右融合行在该处留 ≥8pt 真沟）且纵向跨度 ≥60pt——单栏页的居中作者/摘要全宽行与全宽表格的单元格栅格（gpt3 第 1 页/附录页）不再伪装成双栏。selftest `two_column_reading_order` 与新增 `sparse_column_gutter_ok` 通过；gpt3 摘要 1835 字符完整恢复。
+- **无编号展示公式提取**：`_looks_like_formula` 新增 unlabeled 分支（自占一行、居中、含 `=`/花括号或 ∑∫∏√ 等，且 `=` 不在行尾、非全小写散文、含数字/大写/数学字形/LaTeX 命令）；`_extract_formulas` 与 `finalize.py` 输出 `unlabeled` 标志，无编号公式 number=None。GloVe 软最大目标式（p2）恢复；gpt3 无伪公式（仍为基线 2 条）；新增 `unlabeled_formula_detected` 夹具。
+- **同基线散文+表格行的侧向救援**：`_detect_tables_bbox` 当常规 `_rescue_run` 因整行跨栏单元格过长失败、且表注带栏侧时，调用新增 `_rescue_run_sided`：只用表注所在栏的词重建 run（`_sided_cells_short` 放宽到首格 ≤8 词/全格 ≤40 字符/至少一格 ≤3 词），候选组须含 ≥2 条多格行并优先取表注下方的组。GloVe Table 2（15×2，含 WRRBM+BoW 行 10.77%）完整恢复，tables 2→3；新增 `mixed_baseline_table_rescued` 夹具。
+- **参考文献区图注续行与表格单元格**：`classify_blocks` 在 in_refs 区内用 `_tight_caption_continuation` 预标紧邻图注续行（垂直 −2..8pt、x0 齐平 ≤4pt 或中心差 ≤35pt，句号结尾要求更紧），caption join 吸收这些块并在句号断点后补齐 caption_full——faster-rcnn 第 13 页 Figure 6 图注续行不再混入 references；`_extract_references` 丢弃落在已提取表格 bbox 内的块（表格格不冒充引文条目），[36]–[39] 独立成条、references 37→39；新增 `references_complete` 夹具（[1]–[4] 各成条目）。
+
+验证：gpt3.pdf 31 作者/22 表/89 图/143 参考文献/2 公式/58 章节不变；squeezenet.pdf 2/3/3/50/0/19 不变；faster-rcnn.pdf references 37→39（[36]–[39] 独立）；glove.pdf tables 2→3（Table 2 恢复）。selftest 双模式 pass（含 4 项新夹具）。
+
 ## 1.10.11 (2026-12-03)
 
 新论文自测修复（squeezenet.pdf，SqueezeNet，ICLR 2017 单栏小论文 13 页、0.9MB）：

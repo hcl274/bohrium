@@ -107,6 +107,11 @@
         "done": {"type": "integer"},
         "rate": {"type": "number"},
         "missing": {"type": "array", "items": {"type": "string"}},
+        "skipped": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "v1.4.0：显式 status=skipped 的段落（豁免重译循环，仍计入未完成）"
+        },
         "notes": {"type": "string"}
       }
     },
@@ -144,6 +149,16 @@
         "fail_count": {"type": "integer"},
         "warn_count": {"type": "integer"},
         "basis_missing": {"type": "array", "items": {"type": "string"}},
+        "skipped_segments": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "v1.4.0：显式跳过的段落（不计 fail，但仍计覆盖率缺口）"
+        },
+        "source_hash_missing": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "v1.4.0：译文条目未携带 source_hash 的段落（清单应逐段携带；不压 warn_count）"
+        },
         "glossary_consistency": {"type": "object"}
       }
     },

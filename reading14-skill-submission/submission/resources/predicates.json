@@ -1,21 +1,107 @@
 {
-  "_note": "受控关系词表：断言 predicate 只能取下列值，保证关系判定可复核。",
+  "_note": "受控关系词表：断言 predicate 只能取下列键。每个谓词带方向元数据（direction: subject_role/object_role，供 agent 与 check 的方向提示）、强弱度（strength）与弱关系备选（weak_alternative）。拿不准因果时优先选弱关系 associated_with（弱关系优先规则，见 assertion_rules.md）。",
   "predicates": {
-    "proposes": "提出方法/框架/假设",
-    "reports": "报告结果/数据/观察",
-    "achieves": "取得性能/指标",
-    "outperforms": "优于（基准/对照）",
-    "improves": "改进（相对）",
-    "reduces": "降低（误差/成本）",
-    "uses": "使用（方法/数据）",
-    "consists_of": "由...组成/包含",
-    "demonstrates": "证明/表明",
-    "finds": "发现",
-    "measures": "测量/评估",
-    "compares": "比较",
-    "causes": "导致/引起",
-    "requires": "需要/依赖",
-    "is_limited_by": "受限于",
-    "generalizes_to": "泛化到"
+    "proposes": {
+      "def": "提出方法/框架/假设",
+      "direction": {"subject_role": "work/method", "object_role": "proposal"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "reports": {
+      "def": "报告结果/数据/观察（保守兜底谓词，拿不准时优先）",
+      "direction": {"subject_role": "work", "object_role": "finding"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "achieves": {
+      "def": "取得性能/指标",
+      "direction": {"subject_role": "method", "object_role": "metric"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "outperforms": {
+      "def": "优于（基准/对照）。方向固定：主语=方法、宾语=基线，不可反置",
+      "direction": {"subject_role": "method", "object_role": "baseline"},
+      "strength": "strong",
+      "weak_alternative": "compares"
+    },
+    "improves": {
+      "def": "改进（相对）",
+      "direction": {"subject_role": "method/factor", "object_role": "metric"},
+      "strength": "strong",
+      "weak_alternative": "associated_with"
+    },
+    "reduces": {
+      "def": "降低（误差/成本）",
+      "direction": {"subject_role": "method/factor", "object_role": "metric"},
+      "strength": "strong",
+      "weak_alternative": "associated_with"
+    },
+    "uses": {
+      "def": "使用（方法/数据）",
+      "direction": {"subject_role": "consumer", "object_role": "resource"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "consists_of": {
+      "def": "由...组成/包含。方向固定：主语=整体、宾语=部件，不可反置",
+      "direction": {"subject_role": "whole", "object_role": "part"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "demonstrates": {
+      "def": "证明/表明",
+      "direction": {"subject_role": "work/evidence", "object_role": "proposition"},
+      "strength": "strong",
+      "weak_alternative": "reports"
+    },
+    "finds": {
+      "def": "发现",
+      "direction": {"subject_role": "work", "object_role": "finding"},
+      "strength": "neutral",
+      "weak_alternative": "reports"
+    },
+    "measures": {
+      "def": "测量/评估",
+      "direction": {"subject_role": "work", "object_role": "quantity"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "compares": {
+      "def": "比较",
+      "direction": {"subject_role": "work", "object_role": "comparison_targets"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "causes": {
+      "def": "导致/引起（强因果：quote 必须含因果标记 decouples/leads to/causes… 才可用；拿不准改用 associated_with）",
+      "direction": {"subject_role": "cause", "object_role": "effect"},
+      "strength": "strong",
+      "weak_alternative": "associated_with"
+    },
+    "associated_with": {
+      "def": "与...相关/关联（弱关系，不宣称因果；方向对称，subject/object 可互换角色）",
+      "direction": {"subject_role": "entity", "object_role": "entity"},
+      "strength": "weak",
+      "weak_alternative": null
+    },
+    "requires": {
+      "def": "需要/依赖",
+      "direction": {"subject_role": "dependent", "object_role": "requirement"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "is_limited_by": {
+      "def": "受限于。方向固定：主语=受限方、宾语=限制因素，不可反置",
+      "direction": {"subject_role": "limited_entity", "object_role": "limiting_factor"},
+      "strength": "neutral",
+      "weak_alternative": null
+    },
+    "generalizes_to": {
+      "def": "泛化到",
+      "direction": {"subject_role": "method", "object_role": "target_domain"},
+      "strength": "neutral",
+      "weak_alternative": null
+    }
   }
 }

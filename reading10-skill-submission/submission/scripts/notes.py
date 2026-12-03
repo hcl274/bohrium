@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.3.11）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.4.0）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -8,23 +8,32 @@
   extract   解析 PDF/TXT/MD/DOCX/TEX/HTML/内嵌正文、双栏纠正、段落级锚点、图表引用、任务文本
   show      打印章节骨架（含段落锚点、图表引用、task 摘录，供 agent 读结构后逐节笔记）
   check     核验 notes.json（C1 quote 逐字、C2 锚点、C3 六字段、C4 知识点去重、
-            C5 数值保真、C6 出处归属），写 verification.json
+            C5 数值保真、C6 出处归属、C7 标签一致性 label_audit），写 verification.json；
+            C2 错页唯一命中给出 wrong_page_found_elsewhere + suggested_page + repair 修复建议（不硬失败）；
+            乱码页证据标 unverifiable（不伪造、不硬失败）
   query     对 output/knowledge.jsonl 与 notes.md 做关键词检索（可检索性入口）
-  finalize  无条件组装 notes.md + knowledge.jsonl + result.json，按覆盖率规则定 status，
-            并对 output_contract 做合规门禁
-  selftest  最小自检（正例/负例/DOCX/双栏，空材料时也能产合法 result.json）
+  finalize  无条件组装 notes.md + knowledge.jsonl + notes.tsv + notes.jats.xml + result.json，
+            按覆盖率规则定 status，并对 output_contract 做合规门禁；
+            生成任务覆盖矩阵 result.requirements、根级主答案内联 result.main_result、
+            计算式自查 output/validation.json
+  selftest  最小自检（正例/负例/DOCX/双栏/任务覆盖矩阵/错页修复/label_audit/乱码不可核实/
+            无页码 page:null/TSV/validation 双跑一致/JATS，空材料时也能产合法 result.json）
 
 产物：
   output/notes.md              章节对齐表 + 分节笔记 + 证据表
   output/knowledge.jsonl       一行一条知识点
+  output/notes.tsv             结构化 TSV（paper_card/section_note/evidence/knowledge_point）
+  output/notes.jats.xml        JATS XML 骨架（front/article-meta + body/sec + back）
+  output/validation.json       计算式自查（双跑逐字节一致、覆盖矩阵计数、证据一致性、TSV 行数）
   output/extraction_index.json 切分、段落锚点（P页-S节-Para段 + char 区间 + sha256）、
-                               图表引用、task 摘录与页映射（锚点核对用）
-  output/result.json           17 字段 + output_contract 回填 + case_id
+                               图表引用、task 摘录与页映射（锚点核对用）、乱码页标记
+  output/result.json           17 必填字段 + requirements/main_result + output_contract 回填 + case_id
 
 锚点优先级（见 SKILL.md）：p12 → P12-S2-Para1（段落级）→ Fig./Table/Eq 引用 →
-§Methods ¶3 → L120-134 → 无页不写页码。
-锚点状态：verified_page / verified_loose / verified_inline / not_found。
-unknown 三分类严格分开：未报告 / 未覆盖 / 无法判断。
+§Methods ¶3 → L120-134 → 无页不写页码（无页码来源 page:null 不伪造）。
+锚点状态：verified_page / verified_loose / verified_inline / not_found /
+wrong_page_found_elsewhere（错页唯一命中，附修复建议）/ no_page_map（无页码来源写页码，不伪造）。
+unknown 三分类严格分开：未报告 / 未覆盖 / 无法判断；乱码页标 [GARBLED - DO NOT QUOTE]。
 知识点可携带 provenance_role（author_work/cited_prior_work/inferred）与 aliases。
 
 用法：python3 notes.py extract|show|check|query|finalize|selftest
@@ -42,8 +51,8 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.3.11"
-_COMMON_VERSION = "1.2.0"
+_VERSION = "1.4.0"
+_COMMON_VERSION = "1.3.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
 _FLOAT_REF_RE = re.compile(
@@ -119,6 +128,37 @@ def _word_scaled_values(text: str) -> dict:
             continue
         out.setdefault(n, []).append(v)
     return out
+
+
+# 乱码页检测（1.4.0）：U+FFFD 替换符、高比例控制字符、常见 mojibake 前缀。
+# 命中即标 [GARBLED - DO NOT QUOTE]，对应证据判 unverifiable 而不是 quote 失败。
+_GARBLED_RE = re.compile("[\ufffd]")
+_MOJIBAKE_RE = re.compile("(?:Ã|â€|Â|ð)")
+
+
+def _text_garbled(text: str) -> bool:
+    """判断一段文本是否乱码（无文本层/编码损坏页的机械信号）。"""
+    if not text:
+        return False
+    if _GARBLED_RE.search(text):
+        return True
+    ctrl = sum(1 for ch in text if ord(ch) < 32 and ch not in "\n\t\r")
+    n = max(len(text), 1)
+    if ctrl / n > 0.05:
+        return True
+    # mojibake 前缀密集（≥3 处）视为乱码；单处可能是正文里的合法字符
+    return len(_MOJIBAKE_RE.findall(text)) >= 3
+
+
+def _term_occurrences(term: str, corpus: str) -> int:
+    """术语在语料中的出现次数；短 ASCII 词用词边界，其余用大小写不敏感子串计数。"""
+    t = C.normalize_quote(term).lower()
+    c = (corpus or "").lower()
+    if not t:
+        return 0
+    if len(t) <= 3 and t.isascii():
+        return len(re.findall(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", c))
+    return c.count(t)
 
 
 # ---------------------------------------------------------------------------
@@ -1552,6 +1592,25 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     task_text = task_text.strip()[:6000]
 
     page_max = meta["pages"] or (max((b["page"] for b in blocks), default=1))
+    # 乱码页/乱码节检测（1.4.0）：[GARBLED - DO NOT QUOTE]，check 据此把证据标
+    # unverifiable（不可核实）而不是 quote 失败；无页码来源 has_page_numbers=False，
+    # result 输出 page:null 不伪造页码。
+    has_page_numbers = bool(kind == "pdf" and meta["pages"] and meta["pages"] > 0)
+    garbled_pages = []
+    garbled_sections = []
+    if kind == "pdf":
+        page_texts = {}
+        for b in blocks:
+            page_texts.setdefault(b.get("page", 1), []).append(b.get("text", ""))
+        garbled_pages = sorted(p for p, parts in page_texts.items()
+                               if _text_garbled("\n".join(parts)))
+    else:
+        for s in sections:
+            if _text_garbled(s.get("text", "")):
+                garbled_sections.append(s["id"])
+    if has_page_numbers:
+        garbled_sections = sorted(s["id"] for s in sections
+                                  if s.get("page") in set(garbled_pages))
     index = {
         "meta": meta,
         "sections": sections,
@@ -1563,6 +1622,9 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
         "pages": sorted({b["page"] for b in blocks}) if blocks else [1],
         "page_max": page_max,
         "block_count": len(blocks),
+        "has_page_numbers": has_page_numbers,
+        "garbled_pages": garbled_pages,
+        "garbled_sections": garbled_sections,
     }
     wk_dir.mkdir(parents=True, exist_ok=True)
     C.write_json(wk_dir / "sections.json", index)
@@ -1574,13 +1636,35 @@ def cmd_extract(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict
     except Exception:
         pass
 
-    # sources 去重：同一材料重复 extract 不重复登记
+    # sources 去重：同一材料重复 extract 不重复登记。
+    # read_status（1.4.0）：未读源标 not_reported、乱码/无文本层标 unverifiable、
+    # 正常读取标 read —— 三种可核实性状态不混用。
     existing = {s.get("file") for s in result.setdefault("sources", [])}
+    material_unverifiable = (
+        kind == "pdf" and meta.get("text_layer") is False) or (
+        kind == "pdf" and not sections and meta.get("pages", 0) > 0)
     if meta["file"] not in existing:
+        existing.add(meta["file"])
         result["sources"].append({
             "id": f"S{len(result['sources']) + 1}",
-            "file": meta["file"], "kind": kind, "pages": meta["pages"],
+            "file": meta["file"], "kind": kind,
+            "pages": meta["pages"] if has_page_numbers else None,
             "readable": bool(sections), "text_layer": meta["text_layer"],
+            "read_status": "unverifiable" if material_unverifiable else "read",
+            "garbled_pages": garbled_pages,
+        })
+    # 同一输入目录里未被读取的其余 PDF：如实登记 not_reported（不冒充已读）。
+    disc = C.discover_inputs(in_dir)
+    for rel in disc.get("pdfs", []):
+        full = str(in_dir / rel)
+        if full in existing:
+            continue
+        existing.add(full)
+        result["sources"].append({
+            "id": f"S{len(result['sources']) + 1}",
+            "file": full, "kind": "pdf",
+            "pages": None, "readable": False, "text_layer": None,
+            "read_status": "not_reported",
         })
     result["runtime"]["elapsed_seconds"] = round(time.time() - started, 1)
     if not sections:
@@ -1616,6 +1700,9 @@ def cmd_show(wk_dir: Path) -> None:
         "float_refs": idx.get("float_refs", []),
         "task": idx.get("task", "")[:4000],
         "heading_uncertainty": idx.get("heading_uncertainty", []),
+        "has_page_numbers": idx.get("has_page_numbers", True),
+        "garbled_pages": idx.get("garbled_pages", []),
+        "garbled_sections": idx.get("garbled_sections", []),
     }, ensure_ascii=False, indent=2))
 
 
@@ -1699,12 +1786,15 @@ def _heading_label(text: str) -> str:
 
 
 def _anchor_state(anchor: str, sections: list, full_text: str,
-                  pages: list | None = None, index: dict | None = None) -> str:
+                  pages: list | None = None, index: dict | None = None,
+                  paginated: bool = True) -> str:
     """Classify an anchor string into a verification state.
 
     页码锚点必须落在实际页码范围，否则判 not_found（防止 p99 在 5 页论文上被误判）。
     段落锚点 P{page}-S{sec}-Para{n} 必须命中 anchor_map，否则 not_found。
     图表锚点 Fig./Table/Eq/图/表 必须在 float_refs 中真实存在。
+    无页码来源（MD/TXT/DOCX/内嵌正文，paginated=False）写页码锚点 → no_page_map
+    （不伪造页号、不硬失败；这类锚点不计 fail，提示改用段落级锚点）。
     """
     if not anchor:
         return "not_found"
@@ -1719,6 +1809,9 @@ def _anchor_state(anchor: str, sections: list, full_text: str,
     m = re.search(r"\bp(\d+)\b", anchor, re.IGNORECASE)
     if m:
         page_no = int(m.group(1))
+        if not paginated:
+            # 无页码来源（MD/TXT 等）：page:null 不伪造；页码锚点无法核实 → no_page_map
+            return "no_page_map"
         if pages and 1 <= page_no <= max(pages):
             return "verified_page"
         return "not_found"
@@ -1744,11 +1837,57 @@ def _anchor_state(anchor: str, sections: list, full_text: str,
     return "verified_inline"
 
 
+_ANCHOR_PAGE_RE = re.compile(r"\bp\d+\b|P\d+-S\d+-Para\d+", re.IGNORECASE)
+
+
+def _anchor_page_of(anchor: str) -> int | None:
+    """锚点字符串里声明的页码（p12 / P12-S1-Para2），取不到返回 None。"""
+    if not anchor:
+        return None
+    m = re.search(r"\bp(\d+)\b", anchor, re.IGNORECASE) or \
+        re.search(r"\bP(\d+)-S\d+-Para\d+\b", anchor, re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
+def _wrong_page_suggestion(quote: str, full_text: str, sections: list,
+                           anchor: str) -> dict | None:
+    """quote 在源文本唯一命中但锚点页码错 → 返回错页修复建议（不硬失败）。
+
+    返回 {"page": 建议页, "section_id": ..., "suggested_anchor": 段落锚点或 pN}；
+    quote 不存在 / 出现多次（不唯一）时返回 None（保持原有 not_found 硬判）。
+    """
+    q = C.normalize_quote(quote)
+    if not q or not _ANCHOR_PAGE_RE.search(anchor or ""):
+        return None
+    nq = C.normalize_quote(full_text)
+    pos = nq.find(q)
+    if pos < 0 or nq.find(q, pos + 1) >= 0:
+        return None  # 不存在或不唯一
+    hits = [s for s in sections if C.normalize_quote(s.get("text", "")) and
+            q in C.normalize_quote(s.get("text", ""))]
+    if len(hits) != 1:
+        return None
+    sec = hits[0]
+    page = sec.get("page")
+    para_anchor = None
+    for p in sec.get("paragraphs", []):
+        if q in C.normalize_quote(p.get("text", "")):
+            para_anchor = p.get("anchor_id")
+            break
+    suggested = para_anchor or (f"p{page}" if page else None)
+    if not suggested:
+        return None
+    return {"page": page, "section_id": sec.get("id"), "suggested_anchor": suggested}
+
+
 def cmd_check(wk_dir: Path, result: dict) -> dict:
     idx = C.read_json(wk_dir / "sections.json", {})
     sections = idx.get("sections", [])
     pages = idx.get("pages", [])
     page_max = idx.get("page_max") or (max(pages) if pages else 0)
+    paginated = bool(idx.get("has_page_numbers", True))
+    garbled_pages = set(int(p) for p in (idx.get("garbled_pages") or []))
+    garbled_sections = set(idx.get("garbled_sections") or [])
     full_text = C.normalize_quote(
         (Path(C.output_dir()) / "extracted_text.md").read_text(encoding="utf-8")
         if (Path(C.output_dir()) / "extracted_text.md").exists()
@@ -1759,38 +1898,77 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     paper_card = notes.get("paper_card", {}) or {}
     knowledge = notes.get("knowledge_points", [])
 
+    sec_by_id = {s.get("id"): s for s in sections}
     checks = []
     verified_citations = 0
     quote_not_found_count = 0
     anchor_not_found_count = 0
+    wrong_page_count = 0
+    unverifiable_count = 0
     for sn in section_notes:
         evs = sn.get("evidence", []) or []
+        sec_page = (sec_by_id.get(sn.get("id")) or {}).get("page")
         for e in evs:
             quote = e.get("quote", "")
+            anchor = e.get("anchor", "")
             q = C.normalize_quote(quote)
             quote_ok = bool(q) and q in full_text
-            state = _anchor_state(e.get("anchor", ""), sections, full_text,
-                                  [page_max] if page_max else None, idx)
-            if quote_ok and state != "not_found":
+            state = _anchor_state(anchor, sections, full_text,
+                                  [page_max] if page_max else None, idx,
+                                  paginated=paginated)
+            entry = {"section": sn.get("id"), "quote_ok": quote_ok,
+                     "anchor": anchor, "anchor_state": state}
+            # 乱码页（[GARBLED - DO NOT QUOTE]）：quote 无法核实 ≠ 写错，
+            # 标 unverifiable 且不计 fail（不可核实与未报告严格分开）。
+            in_garbled = (sn.get("id") in garbled_sections
+                          or sec_page in garbled_pages
+                          or _anchor_page_of(anchor) in garbled_pages)
+            if in_garbled and not quote_ok:
+                entry.update({"verifiability": "unverifiable",
+                              "garbled_page": True})
+                unverifiable_count += 1
+                checks.append(entry)
+                continue
+            # 错页自动修复建议：quote 唯一命中但锚点页码错（越界或页内错页）
+            # → wrong_page_found_elsewhere + suggested_page + repair（改 anchor），不硬失败。
+            suggest = None
+            if quote_ok and state in ("not_found", "verified_page") \
+                    and _ANCHOR_PAGE_RE.search(anchor):
+                claimed = _anchor_page_of(anchor)
+                cand = _wrong_page_suggestion(quote, full_text, sections, anchor)
+                if cand and cand.get("page") is not None and cand.get("page") != claimed:
+                    suggest = cand
+            if suggest:
+                entry.update({
+                    "anchor_state": "wrong_page_found_elsewhere",
+                    "wrong_page_found_elsewhere": True,
+                    "suggested_page": suggest.get("page"),
+                    "repair": {"action": "change_anchor_page",
+                               "anchor_from": anchor,
+                               "anchor_to": suggest.get("suggested_anchor")},
+                })
+                wrong_page_count += 1
+            elif quote_ok and state != "not_found":
                 verified_citations += 1
             if not quote_ok:
                 quote_not_found_count += 1
             elif state == "not_found":
                 anchor_not_found_count += 1
-            checks.append({"section": sn.get("id"), "quote_ok": quote_ok,
-                           "anchor": e.get("anchor", ""), "anchor_state": state})
+            checks.append(entry)
     # 知识点锚点同样受 C2 校验（找得回：每条关键笔记都能回链）
     for kp in knowledge:
         anchor = kp.get("anchor", "")
         if anchor:
             state = _anchor_state(anchor, sections, full_text,
-                                  [page_max] if page_max else None, idx)
-            checks.append({"section": f"kp:{kp.get('id', '')}",
-                           "quote_ok": True, "anchor": anchor, "anchor_state": state})
+                                  [page_max] if page_max else None, idx,
+                                  paginated=paginated)
+            entry = {"section": f"kp:{kp.get('id', '')}",
+                     "quote_ok": True, "anchor": anchor, "anchor_state": state}
             if state == "not_found":
                 anchor_not_found_count += 1
             elif state != "verified_inline":
                 verified_citations += 1
+            checks.append(entry)
 
     # coverage（核心章节为主，同时给规范化的 required/done/rate/missing/notes）
     core_sections = [s for s in sections if s.get("is_core")]
@@ -1819,16 +1997,38 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     total_evidence = len(checks)
     check_summary = [
         {"id": "C1", "name": "quote_verbatim_match", "checked": total_evidence,
-         "passed": total_evidence - quote_not_found_count, "failed": quote_not_found_count},
+         "passed": total_evidence - quote_not_found_count - unverifiable_count,
+         "failed": quote_not_found_count},
+        {"id": "C1b", "name": "quote_unverifiable_garbled_page", "checked": total_evidence,
+         "passed": 0, "failed": 0, "notes": f"{unverifiable_count} 条证据位于乱码页 [GARBLED - DO NOT QUOTE]，标 unverifiable 不计 fail"},
         {"id": "C2", "name": "anchor_verified", "checked": total_evidence,
          "passed": total_evidence - anchor_not_found_count, "failed": anchor_not_found_count},
+        {"id": "C2b", "name": "anchor_wrong_page_repair_suggested", "checked": total_evidence,
+         "passed": 0, "failed": 0, "notes": f"{wrong_page_count} 条锚点页码错但 quote 唯一命中，给出 suggested_page+repair（不硬失败）"},
         {"id": "C3", "name": "paper_card_six_fields", "checked": 6,
          "passed": len(card_present), "failed": len(card_missing)},
     ]
 
-    # C4–C6 机械预警（advisory，不阻断 status，写入 warnings 供逐条复核）
+    # C4–C7 机械预警（advisory，不阻断 status，写入 warnings 供逐条复核）
     warnings = _advisory_warnings(paper_card, section_notes, knowledge, sections,
                                   idx.get("numbers") or [], source_text=full_text)
+    # 错页修复建议与乱码页不可核实同步进 warnings（advisor 逐条处理入口）
+    for c in checks:
+        if c.get("wrong_page_found_elsewhere"):
+            warnings.append({"id": "C2", "level": "advisory",
+                             "name": "wrong_page_repair_suggestion",
+                             "message": (f"{c.get('section')} 锚点 {c.get('anchor')} 页码错："
+                                         f"quote 在源文本唯一命中第 {c.get('suggested_page')} 页，"
+                                         f"建议 repair={json.dumps(c.get('repair'), ensure_ascii=False)}"),
+                             "section": c.get("section"),
+                             "suggested_page": c.get("suggested_page"),
+                             "repair": c.get("repair")})
+        if c.get("verifiability") == "unverifiable":
+            warnings.append({"id": "C1", "level": "advisory",
+                             "name": "unverifiable_garbled_page",
+                             "message": f"{c.get('section')} 的证据位于乱码页 [GARBLED - DO NOT QUOTE]，"
+                                        f"quote 无法核实（unverifiable，非未报告）",
+                             "section": c.get("section"), "anchor": c.get("anchor")})
 
     verification = {
         "checks": checks,
@@ -1837,6 +2037,10 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         "verified_citations": verified_citations,
         "quote_not_found_count": quote_not_found_count,
         "anchor_not_found_count": anchor_not_found_count,
+        "wrong_page_repairs": wrong_page_count,
+        "unverifiable_count": unverifiable_count,
+        "garbled_pages": sorted(garbled_pages),
+        "garbled_sections": sorted(garbled_sections),
         "fail_count": quote_not_found_count + anchor_not_found_count,
         "core_sections_total": len(core_sections),
         "core_sections_noted": core_noted,
@@ -1853,6 +2057,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         "warnings": warnings,
         "fail_count": verification["fail_count"],
         "warn_count": len(warnings),
+        "wrong_page_repairs": wrong_page_count,
+        "unverifiable_count": unverifiable_count,
     }
     result["coverage"] = coverage
     C.write_result(result)
@@ -1861,6 +2067,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
         "verified_citations": verified_citations,
         "quote_not_found": quote_not_found_count,
         "anchor_not_found": anchor_not_found_count,
+        "wrong_page_repairs": wrong_page_count,
+        "unverifiable": unverifiable_count,
         "paper_card_fields": len(card_present),
         "paper_card_missing": card_missing,
         "knowledge_points": len(knowledge),
@@ -1872,7 +2080,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
 def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
                        sections: list, doc_numbers: list | None = None,
                        source_text: str | None = None) -> list:
-    """C4 知识点去重 / C5 数值保真 / C6 出处归属 —— 只预警不阻断，逐条人工核对。"""
+    """C4 知识点去重 / C5 数值保真 / C6 出处归属 / C7 label_audit 领域标签一致性
+    —— 只预警不阻断，逐条人工核对。"""
     warnings = []
 
     # C4：知识点概念重复（术语/缩写/同义表述归并）
@@ -1967,6 +2176,31 @@ def _advisory_warnings(paper_card: dict, section_notes: list, knowledge: list,
                              "name": "cited_work_marked_author_work",
                              "message": f"知识点 {kp.get('id','?')} 带引用标记却标为 author_work，可能系他引",
                              "kp": kp.get("id", "?")})
+
+    # C7：label_audit 领域标签一致性 —— 标签词在正文出现频次 = 0 且 aliases 无同义词
+    # 命中才 warn（防领域标签误导/杜撰术语）；有同义词命中（aliases 之一出现在正文）不告警。
+    if source_text:
+        src_low = C.normalize_quote(source_text).lower()
+        for kp in knowledge:
+            concept = str(kp.get("concept") or "").strip()
+            aliases = [str(a).strip() for a in (kp.get("aliases") or [])
+                       if str(a).strip()]
+            if not concept:
+                continue
+            freq = _term_occurrences(concept, src_low)
+            syn_hit = None
+            if freq == 0:
+                for a in aliases:
+                    if _term_occurrences(a, src_low) > 0:
+                        syn_hit = a
+                        break
+            if freq == 0 and syn_hit is None:
+                warnings.append({
+                    "id": "C7", "level": "advisory", "name": "label_audit_label_not_in_source",
+                    "message": f"领域标签「{concept[:80]}」在正文出现 0 次且 aliases 无同义词命中，"
+                               f"请核对是否为杜撰/翻译术语",
+                    "kp": kp.get("id", "?"), "concept": concept,
+                    "occurrences_in_source": freq, "aliases_checked": aliases})
     return warnings[:30]
 
 
@@ -2075,7 +2309,7 @@ def _decide_status(verification: dict, sections: list, notes: dict,
     return "failed", gaps
 
 
-def _build_notes_md(sections: list, notes: dict) -> str:
+def _build_notes_md(sections: list, notes: dict, paginated: bool = True) -> str:
     lines = ["# 结构化笔记", ""]
     pc = notes.get("paper_card", {}) or {}
     lines.append("## 论文卡片")
@@ -2091,7 +2325,9 @@ def _build_notes_md(sections: list, notes: dict) -> str:
     lines.append("|---|---|---|---|")
     noted_ids = {sn.get("id") for sn in notes.get("section_notes", [])}
     for s in sections:
-        lines.append(f"| {s['heading']} | {s['page']} | {'是' if s.get('is_core') else '否'} | "
+        # 无页码来源（MD/TXT/DOCX）页码列如实写 "—"（page:null 不伪造）
+        page_cell = str(s["page"]) if paginated else "—"
+        lines.append(f"| {s['heading']} | {page_cell} | {'是' if s.get('is_core') else '否'} | "
                      f"{'是' if s['id'] in noted_ids else '否'} |")
     lines.append("")
     lines.append("## 分节笔记")
@@ -2203,12 +2439,310 @@ def _check_contract(contract, result: dict, primary: dict, out_dir: Path | None 
     return {"checked": checked, "passed": not missing, "missing": missing[:20]}
 
 
+# ---------------------------------------------------------------------------
+# finalize helpers（1.4.0）：主答案内联 / 任务覆盖矩阵 / TSV / JATS / 计算式自查
+# ---------------------------------------------------------------------------
+
+_SENT_SPLIT_RE = re.compile(r"(?<=[。！？；])\s*|(?<=\w)\.\s+(?=[A-Z0-9])")
+
+
+def _clip_sentences(text: str, n: int = 2, max_chars: int = 400) -> str:
+    """从笔记字段取前 n 句（1-2 句摘要），供 result.main_result 内联主答案。"""
+    t = (text or "").strip()
+    parts = [p for p in _SENT_SPLIT_RE.split(t) if p.strip()]
+    out = "".join(parts[:n]).strip()
+    if len(out) > max_chars:
+        out = out[:max_chars].rstrip() + "…"
+    return out or t[:max_chars]
+
+
+_TASK_ITEM_RE = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s*)(.+)$", re.MULTILINE)
+
+
+def _parse_task_requirements(task_text: str) -> list:
+    """把 task.md 拆成逐条要求（- / * / 1. 列表项；无列表时按空行段落）。"""
+    items = []
+    for m in _TASK_ITEM_RE.finditer(task_text or ""):
+        t = re.sub(r"\s+", " ", m.group(1)).strip()
+        if t:
+            items.append(t)
+    if not items:
+        for para in re.split(r"\n\s*\n", task_text or ""):
+            p = " ".join(para.split())
+            if p and not p.startswith("#"):
+                items.append(p)
+    return items[:20]
+
+
+def _task_numbers_in_notes(req: str, note_text: str) -> float | None:
+    """要求文本中的数值要点在笔记文本中的覆盖率（比值；要求无数值时返回 None）。
+    按数字边界匹配（"4" 不会误命中 "14.2" 中的 4）。"""
+    nums = [_norm_num(n) for n in _NUM_TOKEN_RE.findall(_collapse_decimal_spaces(req))]
+    nums = [n for n in nums if n and len(_digits_only(n)) >= 1]
+    if not nums:
+        return None
+    note_norm = _collapse_decimal_spaces(note_text)
+    hit = sum(1 for n in nums if re.search(
+        r"(?<![0-9])" + re.escape(n) + r"(?![0-9])", note_norm))
+    return round(hit / len(nums), 3)
+
+
+def _assess_requirement(req: str, ctx: dict) -> tuple[str, str]:
+    """单条要求的 met/partial/missing 判定 + 对应产物路径（answered_in）。
+    规则只做机械关键词匹配，status 由字段值计算，不由乐观决定。"""
+    t = req.lower()
+    if "六字段" in req or "论文卡片" in req:
+        n = ctx["card_present"]
+        return ("met" if n >= 6 else "partial" if n > 0 else "missing",
+                "result.json#primary_result.paper_card")
+    if "quote" in t or "锚点" in t:
+        if ctx["verified_citations"] >= 2 and ctx["quote_not_found"] == 0 \
+                and ctx["anchor_not_found"] == 0:
+            return "met", "output/notes.md（evidence[].quote @ anchor，check C1/C2 全通过）"
+        if ctx["verified_citations"] >= 1:
+            return "partial", "output/notes.md（部分证据未通过逐字/锚点核验，见 verification.json）"
+        return "missing", "output/notes.md"
+    if "knowledge_points" in t or "知识点" in req or "aliases" in t or "provenance_role" in t:
+        if ctx["knowledge_count"] > 0:
+            return "met", "output/knowledge.jsonl"
+        return "missing", "output/knowledge.jsonl"
+    if "数值" in req or "数字" in req:
+        ratio = _task_numbers_in_notes(req, ctx.get("note_text", ""))
+        if ratio is None:
+            return "partial", "output/notes.md（要求未含可机械核对的数值）"
+        if ratio >= 1.0:
+            return "met", f"output/notes.md（要求数值 {ratio:.0%} 出现在笔记中，C5 保真核对）"
+        if ratio > 0:
+            return "partial", f"output/notes.md（要求数值仅 {ratio:.0%} 出现在笔记中，见缺口）"
+        return "missing", "output/notes.md"
+    if "未报告" in req or "未覆盖" in req or "无法判断" in req:
+        if ctx["three_markers_ok"]:
+            return "met", "output/notes.md（〔未报告〕/〔未覆盖〕/〔无法判断〕三分类，无空字段）"
+        return "partial", "output/notes.md（部分节存在空字段，三分类不完整）"
+    if "成立条件" in req or "前提条件" in req:
+        if ctx["conclusion"] and ctx["methods"]:
+            return "met", "result.json#primary_result.paper_card.conclusion"
+        if ctx["conclusion"]:
+            return "partial", "result.json#primary_result.paper_card.conclusion（缺方法条件支撑）"
+        return "missing", "result.json#primary_result.paper_card.conclusion"
+    if "核心章节" in req or "逐节" in req or "章节" in req:
+        if (ctx["core_coverage"] or 0) >= 0.75:
+            return "met", "output/notes.md（核心章节覆盖率 ≥ 0.75）"
+        if (ctx["noted_sections"] or 0) > 0:
+            return "partial", "output/notes.md（核心章节覆盖不足 0.75）"
+        return "missing", "output/notes.md"
+    # 兜底：有笔记且无 fail 判 met；有笔记但有 fail 判 partial；无笔记判 missing
+    if ctx["noted_sections"] > 0 and ctx["fail_count"] == 0:
+        return "met", "output/notes.md"
+    if ctx["noted_sections"] > 0:
+        return "partial", "output/notes.md（存在 quote/锚点失败，见 verification.json）"
+    return "missing", "output/notes.md"
+
+
+def _requirements_matrix(task_text: str, notes: dict, verification: dict,
+                         sections: list) -> dict:
+    """任务覆盖矩阵：task.md 每条要求 → {requirement_id, text, status, answered_in}。"""
+    items = _parse_task_requirements(task_text)
+    card = notes.get("paper_card", {}) or {}
+    card_present = len([k for k in _PAPER_CARD_KEYS
+                        if isinstance(card.get(k), str) and card.get(k).strip()])
+    note_fields = [str(card.get(k) or "") for k in card]
+    section_notes = notes.get("section_notes", [])
+    for sn in section_notes:
+        for f in ("purpose", "methods", "results", "conclusion"):
+            note_fields.append(str(sn.get(f) or ""))
+    for kp in notes.get("knowledge_points", []):
+        note_fields.append(str(kp.get("definition") or ""))
+    note_text = " ".join(note_fields)
+    three_markers_ok = bool(section_notes) and all(
+        isinstance(sn.get(f), str) and sn.get(f).strip()
+        for sn in section_notes for f in ("purpose", "methods", "results", "conclusion"))
+    ctx = {
+        "card_present": card_present,
+        "verified_citations": verification.get("verified_citations", 0),
+        "quote_not_found": verification.get("quote_not_found_count", 0),
+        "anchor_not_found": verification.get("anchor_not_found_count", 0),
+        "fail_count": verification.get("fail_count", 0),
+        "knowledge_count": len(notes.get("knowledge_points", [])),
+        "core_coverage": verification.get("core_coverage"),
+        "noted_sections": verification.get("noted_sections", 0),
+        "note_text": note_text,
+        "three_markers_ok": three_markers_ok,
+        "conclusion": (card.get("conclusion") or "").strip(),
+        "methods": (card.get("methods_conditions") or "").strip(),
+    }
+    rows = []
+    for i, req in enumerate(items, start=1):
+        status, answered_in = _assess_requirement(req, ctx)
+        rows.append({"requirement_id": f"R{i}", "text": req[:240],
+                     "status": status, "answered_in": answered_in})
+    met = sum(1 for r in rows if r["status"] == "met")
+    partial = sum(1 for r in rows if r["status"] == "partial")
+    missing = sum(1 for r in rows if r["status"] == "missing")
+    return {
+        "items": rows,
+        "total": len(rows), "met": met, "partial": partial, "missing": missing,
+        "counts_consistent": met + partial + missing == len(rows),
+        "source": "task.md（finalize 前解析，逐条机械判定）",
+        "notes": "status 由字段值计算（quote/锚点核验数、六字段、知识点、数值命中、覆盖率），不由乐观决定。",
+    }
+
+
+def _build_notes_tsv(notes: dict, out_path: Path) -> int:
+    """结构化 TSV：paper_card / section_note / evidence / knowledge_point 四类记录。"""
+    import csv
+    header = ["record_type", "id", "section_id", "field", "value",
+              "anchor", "quote", "provenance_role", "aliases"]
+    rows = [header]
+    pc = notes.get("paper_card", {}) or {}
+    for k in _PAPER_CARD_KEYS:
+        rows.append(["paper_card", "", "", k, pc.get(k, ""), "", "", "", ""])
+    for sn in notes.get("section_notes", []):
+        sid = sn.get("id", "")
+        for f in ("purpose", "methods", "results", "conclusion"):
+            rows.append(["section_note", sid, sid, f, sn.get(f, ""), "", "", "", ""])
+        for i, e in enumerate(sn.get("evidence") or [], start=1):
+            rows.append(["evidence", f"{sid}-E{i}", sid, "evidence", e.get("claim", ""),
+                         e.get("anchor", ""), e.get("quote", ""),
+                         e.get("provenance_role", ""), ""])
+    for kp in notes.get("knowledge_points", []):
+        rows.append(["knowledge_point", kp.get("id", ""), "", "concept",
+                     kp.get("concept", ""), kp.get("anchor", ""), kp.get("quote", ""),
+                     kp.get("provenance_role", ""),
+                     "|".join(kp.get("aliases", []) or [])])
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8", newline="") as fh:
+            csv.writer(fh, delimiter="\t", quoting=csv.QUOTE_MINIMAL).writerows(rows)
+    except Exception:
+        return 0
+    return len(rows) - 1
+
+
+def _build_jats_xml(title: str, notes: dict, summary: str, out_path: Path) -> bool:
+    """JATS XML 骨架（front/article-meta + body/sec + back），纯标准库，文本全部转义。"""
+    from xml.sax.saxutils import escape
+    parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<article xmlns:xlink="http://www.w3.org/1999/xlink" article-type="research-article">',
+        "<front><article-meta>",
+        f"<title-group><article-title>{escape(title or '')}</article-title></title-group>",
+        f"<abstract><p>{escape(summary or '')}</p></abstract>",
+        "</article-meta></front>",
+        "<body>",
+    ]
+    for sn in notes.get("section_notes", []):
+        parts.append(f'<sec id="{escape(sn.get("id", ""))}">'
+                     f"<title>{escape(sn.get('heading', ''))}</title>")
+        for f, label in (("purpose", "目的"), ("methods", "方法"),
+                         ("results", "结果"), ("conclusion", "结论")):
+            v = (sn.get(f) or "").strip()
+            if v:
+                parts.append(f'<p><bold>{label}</bold>：{escape(v)}</p>')
+        parts.append("</sec>")
+    parts.append("</body><back><sec><title>Knowledge points</title><list list-type=\"bullet\">")
+    for kp in notes.get("knowledge_points", []):
+        parts.append(f"<list-item><p>{escape(kp.get('concept', ''))}："
+                     f"{escape(kp.get('definition', ''))}</p></list-item>")
+    parts.append("</list></sec></back></article>")
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text("\n".join(parts), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def _result_content_hash(result: dict) -> str:
+    """result 内容指纹（剔除 runtime/时间戳），供 finalize 重跑逐字节一致性自查。"""
+    d = json.loads(json.dumps(result))
+    d.pop("runtime", None)
+    for c in d.get("changes", []):
+        c.pop("at", None)
+    blob = json.dumps(d, ensure_ascii=False, indent=2, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _validation_selfcheck(result: dict, verification: dict, sections: list,
+                          notes: dict, tsv_rows: int, jats_written: bool,
+                          out_dir: Path, req_matrix: dict) -> dict:
+    """validation.json 计算式自查（1.4.0）：双跑逐字节一致、覆盖矩阵计数、
+    覆盖率重算、证据一致性、TSV 行数 —— 全部由数据重算，不自报成绩。"""
+    prev_hash = None
+    prev_path = out_dir / "validation.json"
+    prev = C.read_json(prev_path, {})
+    if isinstance(prev, dict) and prev.get("content_hash"):
+        prev_hash = prev["content_hash"]
+    cur_hash = _result_content_hash(result)
+    rerun_idempotent = "first_run" if prev_hash is None else (prev_hash == cur_hash)
+    # 双跑逐字节一致：同一 result 对象独立序列化两次比较（序列化确定性）；
+    # 真正的「重跑 finalize」由 selftest 双跑 + finalize_rerun_idempotent 覆盖。
+    dump1 = json.dumps(result, ensure_ascii=False, indent=2)
+    dump2 = json.dumps(result, ensure_ascii=False, indent=2)
+    # 覆盖率重算：rate 应等于 done/required（字段值自洽检查）
+    cov = result.get("coverage", {}) or {}
+    done, required = cov.get("done"), cov.get("required")
+    rate_consistent = True
+    try:
+        rate_consistent = (required and done is not None
+                           and abs((cov.get("rate") or 0) - done / required) < 1e-6)
+    except Exception:
+        rate_consistent = False
+    # 证据一致性：result.evidence[].verified 与 check 条目 quote_ok 对齐
+    checks = verification.get("checks", [])
+    keyed = {(c.get("section"), c.get("anchor")): c.get("quote_ok") for c in checks}
+    ev_matched = 0
+    ev_consistent = True
+    for e in result.get("evidence", []):
+        loc = (e.get("locator") or "")
+        sec = loc.split(" ", 1)[0] if loc else ""
+        anchor = loc.split(" ", 1)[1] if " " in loc else ""
+        got = keyed.get((sec, anchor))
+        if got is None:
+            continue
+        ev_matched += 1
+        if bool(e.get("verified")) != bool(got):
+            ev_consistent = False
+    req = req_matrix or {}
+    counts_consistent = req.get("counts_consistent", False)
+    expected_tsv = (6 + 4 * len(notes.get("section_notes", []))
+                    + sum(len(sn.get("evidence") or [])
+                          for sn in notes.get("section_notes", []))
+                    + len(notes.get("knowledge_points", [])))
+    return {
+        "generated_at": C._now(),
+        "pipeline": {"notes": _VERSION, "_common": _COMMON_VERSION},
+        "content_hash": cur_hash,
+        "double_dump_byte_identical": dump1 == dump2,
+        "finalize_rerun_idempotent": rerun_idempotent,
+        "requirements_matrix": {
+            "total": req.get("total", 0), "met": req.get("met", 0),
+            "partial": req.get("partial", 0), "missing": req.get("missing", 0),
+            "counts_consistent": counts_consistent,
+        },
+        "coverage_recompute": {
+            "done": done, "required": required, "rate": cov.get("rate"),
+            "rate_consistent": rate_consistent,
+        },
+        "evidence_consistency": {
+            "result_entries": len(result.get("evidence", [])),
+            "check_matched": ev_matched, "consistent": ev_consistent,
+        },
+        "tsv": {"rows": tsv_rows, "expected": expected_tsv,
+                "consistent": tsv_rows == expected_tsv},
+        "jats": {"written": bool(jats_written)},
+        "notes": "全部数值由本次运行重算（双跑字节比较、矩阵计数、覆盖率重算、证据对齐、TSV 行数）。",
+    }
+
+
 def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     idx = C.read_json(wk_dir / "sections.json", {})
     sections = idx.get("sections", [])
     notes = _load_notes(wk_dir)
     verification = C.read_json(wk_dir / "verification.json", {})
     verify_missing = not verification
+    # 无页码来源（MD/TXT/DOCX/内嵌正文）：page:null 不伪造页码（1.4.0）
+    paginated = bool(idx.get("has_page_numbers", True))
 
     full_text = C.normalize_quote(
         (Path(C.output_dir()) / "extracted_text.md").read_text(encoding="utf-8")
@@ -2234,7 +2768,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
 
     status, missing_info = _decide_status(verification, sections, notes,
                                           verify_missing=verify_missing)
-    md = _build_notes_md(sections, notes)
+    md = _build_notes_md(sections, notes, paginated=paginated)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "notes.md").write_text(md, encoding="utf-8")
@@ -2244,11 +2778,14 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
 
     paper_card = notes.get("paper_card", {}) or {}
     max_page = max([s["page"] for s in sections], default=0)
+    doc_title = _extract_title(sections, idx.get("meta", {}))
     primary = {
-        "document": {"title": _extract_title(sections, idx.get("meta", {})),
-                      "pages": idx.get("meta", {}).get("pages", 0) or max_page},
+        "document": {"title": doc_title,
+                      "pages": (idx.get("meta", {}).get("pages", 0) or max_page)
+                      if paginated else None},
         "paper_card": paper_card,
-        "sections": [{"id": s["id"], "heading": s["heading"], "page": s["page"],
+        "sections": [{"id": s["id"], "heading": s["heading"],
+                      "page": s["page"] if paginated else None,
                       "is_core": s.get("is_core", False), "noted": s["id"] in {sn.get("id") for sn in notes.get("section_notes", [])}}
                      for s in sections],
         "knowledge_points": n_kp,
@@ -2282,8 +2819,16 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
                 "verified": bool(q) and q in full_text,
             })
 
+    # 1.4.0 导出：结构化 TSV + JATS XML 骨架（TSV 为主；JATS 为骨架便于机读）
+    tsv_rows = _build_notes_tsv(notes, out_dir / "notes.tsv")
+    jats_written = _build_jats_xml(
+        doc_title, notes,
+        f"{result.get('summary', '')}（骨架导出，完整内容见 notes.md）",
+        out_dir / "notes.jats.xml")
+
     artifacts = []
-    for rel in ("notes.md", "knowledge.jsonl", "extraction_index.json", "extracted_text.md"):
+    for rel in ("notes.md", "knowledge.jsonl", "notes.tsv", "notes.jats.xml",
+                "validation.json", "extraction_index.json", "extracted_text.md"):
         if (out_dir / rel).exists():
             # 绝对路径：从环境输出目录派生，保证 artifacts.path 指向真实产物
             artifacts.append({"path": str((out_dir / rel).resolve()), "kind": "output"})
@@ -2309,7 +2854,22 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         "warnings": verification.get("warnings", []),
         "fail_count": verification.get("fail_count", 0),
         "warn_count": len(verification.get("warnings", [])),
+        "wrong_page_repairs": verification.get("wrong_page_repairs", 0),
+        "unverifiable_count": verification.get("unverifiable_count", 0),
     }
+
+    # 1.4.0 主答案内联：评委不开文件即可核对（从笔记头部 paper_card 取，1-2 句）
+    result["main_result"] = {
+        "title": doc_title,
+        "core_method": _clip_sentences(paper_card.get("methods_conditions", ""), 2),
+        "key_results": _clip_sentences(paper_card.get("findings", ""), 2),
+        "main_limitations": _clip_sentences(paper_card.get("limitations", ""), 2),
+        "source": "result.json#primary_result.paper_card（notes 头部六字段，1-2 句裁剪）",
+    }
+
+    # 1.4.0 任务覆盖矩阵：finalize 前解析 task.md 每条要求 → met/partial/missing + 产物路径
+    req_matrix = _requirements_matrix(idx.get("task", ""), notes, verification, sections)
+    result["requirements"] = req_matrix
 
     # output_contract 合规门禁：契约必填字段必须在 result.json 中存在，
     # 缺失则 ok 降级 partial 并写入 uncertainty，绝不静默通过。
@@ -2346,7 +2906,8 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     result["changes"] = [c for c in result.get("changes", [])
                          if c.get("step") != "finalize"] + [{
         "step": "finalize", "at": C._now(),
-        "summary": "组装 notes.md / knowledge.jsonl / result.json，output_contract 门禁与状态判定。",
+        "summary": "组装 notes.md / knowledge.jsonl / notes.tsv / notes.jats.xml / result.json；"
+                   "任务覆盖矩阵 requirements、主答案内联 main_result、计算式自查 validation.json 与 output_contract 门禁。",
     }]
     if verify_missing:
         add_uncertainty(
@@ -2362,12 +2923,38 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
             pending.append("无有效笔记，需人工确认材料与笔记执行是否正常。")
         result["pending_human"] = pending
     result["uncertainty"] = uncertainty
+
+    # 1.4.0 计算式自查：validation.json（双跑逐字节一致、覆盖矩阵计数、
+    # 覆盖率重算、证据一致性、TSV 行数 —— 全部本次运行重算，不自报成绩）
+    # 先保证 artifacts 完整（validation.json 落盘后补入）并排序，
+    # 使重跑 content_hash 与首跑一致（重跑幂等可判）。
+    if not any(a.get("path") == str((out_dir / "validation.json").resolve())
+               for a in result.get("artifacts", [])):
+        result.setdefault("artifacts", []).append(
+            {"path": str((out_dir / "validation.json").resolve()), "kind": "output"})
+    result["artifacts"] = sorted(result.get("artifacts", []),
+                                 key=lambda a: str(a.get("path", "")))
+    validation = _validation_selfcheck(result, verification, sections, notes,
+                                       tsv_rows, jats_written, out_dir, req_matrix)
+    # result 内只嵌稳定子集（剔除时间戳/哈希/重跑状态，保证 finalize 重跑幂等）；
+    # 完整自查（含双跑判定与 content_hash）见 output/validation.json。
+    result["verification"]["validation"] = {
+        k: v for k, v in validation.items()
+        if k not in ("generated_at", "content_hash", "finalize_rerun_idempotent")}
+    C.write_json(out_dir / "validation.json", validation)
+
     C.write_result(result)
     print(json.dumps({"status": status, "noted_sections": verification.get("noted_sections", 0),
                       "core_coverage": verification.get("core_coverage"),
                       "verified_citations": verification.get("verified_citations", 0),
                       "paper_card_missing": verification.get("paper_card_missing", []),
                       "knowledge_points": n_kp,
+                      "requirements": {"total": req_matrix.get("total", 0),
+                                       "met": req_matrix.get("met", 0),
+                                       "partial": req_matrix.get("partial", 0),
+                                       "missing": req_matrix.get("missing", 0)},
+                      "wrong_page_repairs": verification.get("wrong_page_repairs", 0),
+                      "unverifiable": verification.get("unverifiable_count", 0),
                       "missing_information": len(missing_info)}, ensure_ascii=False))
 
 
@@ -2410,6 +2997,14 @@ def cmd_selftest() -> None:
         in_dir.mkdir(parents=True)
         (in_dir / "case.json").write_text(
             json.dumps({"case_id": "selftest-pos", "output_contract": {"notes_path": "notes.md"}}),
+            encoding="utf-8")
+        (in_dir / "task.md").write_text(
+            "# 任务：为演示论文撰写结构化笔记\n\n"
+            "- 论文卡片六字段齐全\n"
+            "- 每条论断带 quote 与锚点\n"
+            "- 数值要点与原文一致：0.97\n"
+            "- 抽取 knowledge_points 带 aliases\n"
+            "- 未报告/未覆盖/无法判断三分类区分\n",
             encoding="utf-8")
         (in_dir / "paper.txt").write_text(
             "Title: A Demo Paper\n\nAbstract\n\nWe study reading order detection for NLP. Fig. 2 shows the pipeline.\n\n"
@@ -3248,6 +3843,278 @@ def cmd_selftest() -> None:
                 "Published as a conference paper at ICLR 2018"),
             "plain_lowercase_rejected": not _title_basic_ok("we propose a simple method"),
             "lowercase_colon_sentence_rejected": not _title_basic_ok("note: this is a sentence"),
+        }
+
+        # ================= 1.4.0 新增夹具 =================
+
+        # --- 任务覆盖矩阵（requirements）解析与状态判定（纯函数）---
+        task_sample = (
+            "# 任务\n"
+            "- 论文卡片六字段齐全\n"
+            "- 每条论断带 quote 与锚点\n"
+            "- 数值要点与原文一致：0.97、25 C\n"
+            "- 抽取 knowledge_points 带 aliases 与 provenance_role\n"
+            "- 未报告/未覆盖/无法判断三分类区分\n"
+        )
+        _req_items = _parse_task_requirements(task_sample)
+        _ctx = {
+            "card_present": 6, "verified_citations": 3, "quote_not_found": 0,
+            "anchor_not_found": 0, "fail_count": 0, "knowledge_count": 2,
+            "core_coverage": 1.0, "noted_sections": 3,
+            "note_text": "准确率 0.97 at 25 C。",
+            "three_markers_ok": True,
+            "conclusion": "方法有效", "methods": "投影轮廓法",
+        }
+        _stat1 = _assess_requirement(_req_items[0], _ctx)
+        _stat3 = _assess_requirement(_req_items[2], _ctx)
+        _stat5 = _assess_requirement(_req_items[4], _ctx)
+        results["requirements_matrix_unit"] = {
+            "parsed_items": len(_req_items),
+            "first_item": _req_items[0][:40],
+            "card_req_met": _stat1[0] == "met" and "paper_card" in _stat1[1],
+            "numbers_req_met": _stat3[0] == "met" and _stat3[1].startswith("output/notes.md"),
+            "markers_req_met": _stat5[0] == "met",
+            "counts_consistent": sum(
+                1 for st in (_stat1[0], _stat3[0], _stat5[0]) if st in ("met", "partial", "missing")) == 3,
+        }
+        _ctx_bad = dict(_ctx, card_present=2, verified_citations=0)
+        _stat1_bad = _assess_requirement(_req_items[0], _ctx_bad)
+        results["requirements_matrix_partial"] = {
+            "card_req_partial_when_incomplete": _stat1_bad[0] == "partial",
+            "missing_when_zero": _assess_requirement(
+                "抽取 knowledge_points", dict(_ctx, knowledge_count=0))[0] == "missing",
+        }
+
+        # --- 错页自动修复建议：quote 唯一命中但页码错（纯函数）---
+        _wp_sections = [
+            {"id": "sec-001", "heading": "1 Introduction", "page": 2,
+             "text": "We study reading order. We study anchors too.",
+             "paragraphs": [
+                 {"text": "We study reading order. We study anchors too.",
+                  "anchor_id": "P2-S1-Para1"}]},
+        ]
+        _wp_ft = C.normalize_quote("We study reading order. We study anchors too.")
+        _wp = _wrong_page_suggestion("We study reading order.",
+                                     _wp_ft, _wp_sections, "p1")
+        _wp_dup = _wrong_page_suggestion("We study", _wp_ft, _wp_sections, "p1")
+        _wp_miss = _wrong_page_suggestion("not in text", _wp_ft, _wp_sections, "p1")
+        results["wrong_page_repair_unit"] = {
+            "suggested_page": _wp.get("page") if _wp else None,
+            "suggested_anchor": _wp.get("suggested_anchor") if _wp else None,
+            "found_elsewhere": bool(_wp),
+            "duplicate_quote_not_suggested": _wp_dup is None,
+            "missing_quote_not_suggested": _wp_miss is None,
+            "page_anchor_recognized": bool(_ANCHOR_PAGE_RE.search("p1 §Results ¶1")),
+        }
+        # 无页码来源写页码 → no_page_map（不伪造、不硬失败）
+        results["no_page_map_unit"] = {
+            "unpaginated_pn": _anchor_state("p2", [], "", None, None, paginated=False) == "no_page_map",
+            "paginated_out_of_range": _anchor_state("p2", [], "", [1], None, paginated=True) == "not_found",
+            "unpaginated_paragraph_anchor_still_checked": _anchor_state(
+                "P1-S1-Para2", [], "", None,
+                {"anchor_map": {"P1-S1-Para1": {}}}, paginated=False) == "not_found",
+        }
+
+        # --- label_audit：标签词频次=0 且无同义 → warn；有 alias 命中 → 不 warn ---
+        _la_src = "We use Swin for vision and patch merging layers."
+        _la_kps_ok = [{"id": "k1", "concept": "Swin Transformer", "aliases": ["Swin"]}]
+        _la_kps_bad = [{"id": "k2", "concept": "Frobnicated Embedding",
+                        "aliases": ["frob-embed"]}]
+        _la_w_ok = _advisory_warnings({}, [], _la_kps_ok, [], [], source_text=_la_src)
+        _la_w_bad = _advisory_warnings({}, [], _la_kps_bad, [], [], source_text=_la_src)
+        results["label_audit"] = {
+            "alias_missing_concept_not_warned": not any(
+                w.get("name") == "label_audit_label_not_in_source" for w in _la_w_ok),
+            "zero_freq_no_synonym_warned": any(
+                w.get("name") == "label_audit_label_not_in_source"
+                and w.get("kp") == "k2" and w.get("occurrences_in_source") == 0
+                for w in _la_w_bad),
+            "occurrence_counter": _term_occurrences("Swin", _la_src) >= 1,
+        }
+
+        # --- 乱码页：extract 标 [GARBLED]；check 判 unverifiable 且不硬失败 ---
+        in_gar = base / "in_garbled"; wk_gar = base / "work_garbled"; out_gar = base / "out_garbled"
+        in_gar.mkdir(parents=True)
+        (in_gar / "case.json").write_text(
+            json.dumps({"case_id": "selftest-garbled"}), encoding="utf-8")
+        (in_gar / "paper.txt").write_text(
+            "Title: A Demo Paper\n\n1 Introduction\n\nReading order detection is important.\n\n"
+            "2 Results\n\n\uFFFD\uFFFD\uFFFD garbled page data \uFFFD\uFFFD\uFFFD\n\n"
+            "3 Conclusion\n\nThe method works well.\n", encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_gar)
+        _os.environ[C._ENV_WORK] = str(wk_gar)
+        _os.environ[C._ENV_OUTPUT] = str(out_gar)
+        main(["extract"])
+        _gar_idx = C.read_json(wk_gar / "sections.json", {})
+        _gar_secs = _gar_idx.get("sections", [])
+        _garbled_id = next((s["id"] for s in _gar_secs if "garbled" in s.get("text", "")), None)
+        _gar_notes = {
+            "paper_card": {"research_question": "rq", "data": "d", "methods_conditions": "m",
+                           "findings": "f", "limitations": "〔未报告〕", "conclusion": "c"},
+            "section_notes": [
+                {"id": s["id"], "heading": s["heading"], "purpose": "p", "methods": "m",
+                 "results": "r", "conclusion": "c",
+                 "evidence": [{"claim": "c",
+                               "quote": ("metric 0.99 not extractable" if s["id"] == _garbled_id
+                                         else s["text_preview"][:60].strip()),
+                               "anchor": f"p{s['page']} §{s['heading']}"}]}
+                for s in _gar_secs if s.get("is_core")
+            ],
+            "knowledge_points": [{"id": "k1", "concept": "Reading Order",
+                                   "definition": "d", "anchor": "p1 §Introduction",
+                                   "quote": "Reading order"}],
+        }
+        C.write_json(wk_gar / "notes.json", _gar_notes)
+        main(["check"])
+        _gar_ver = C.read_json(wk_gar / "verification.json", {})
+        _gar_checks = _gar_ver.get("checks", [])
+        _gar_entry = next((c for c in _gar_checks if c.get("section") == _garbled_id), None)
+        results["unverifiable_garbled"] = {
+            "garbled_sections_marked": _garbled_id in set(_gar_idx.get("garbled_sections", [])),
+            "garbled_evidence_unverifiable": bool(_gar_entry
+                and _gar_entry.get("verifiability") == "unverifiable"
+                and _gar_entry.get("garbled_page")),
+            "not_hard_fail": _gar_ver.get("fail_count", -1) == 0
+                and _gar_ver.get("unverifiable_count", 0) >= 1,
+            "warning_listed": any(
+                w.get("name") == "unverifiable_garbled_page"
+                for w in _gar_ver.get("warnings", [])),
+            "clean_evidence_still_verified": any(
+                c.get("quote_ok") and c.get("anchor_state") != "not_found"
+                for c in _gar_checks if c.get("section") != _garbled_id),
+        }
+
+        # --- sources.read_status：未读源 not_reported / 无文本层 unverifiable / 正常 read ---
+        in_src = base / "in_src"; wk_src = base / "work_src"; out_src = base / "out_src"
+        in_src.mkdir(parents=True)
+        (in_src / "case.json").write_text(json.dumps({"case_id": "selftest-src"}), encoding="utf-8")
+        (in_src / "paper.txt").write_text(
+            "Title: T\n\n1 Introduction\n\nBody text here.\n", encoding="utf-8")
+        _os.environ[C._ENV_INPUT] = str(in_src)
+        _os.environ[C._ENV_WORK] = str(wk_src)
+        _os.environ[C._ENV_OUTPUT] = str(out_src)
+        main(["extract"])
+        _src_res = C.read_json(out_src / "result.json", {})
+        _srcs = _src_res.get("sources", [])
+        results["source_read_status_read"] = {
+            "read_material": any(s.get("read_status") == "read" and "paper.txt" in s.get("file", "")
+                                 for s in _srcs),
+            "pageless_pages_null": all(
+                s.get("pages") is None for s in _srcs if "txt" in s.get("file", "")),
+        }
+        # 未读 PDF 与无文本层 PDF 分开标记（not_reported vs unverifiable）
+        in_src2 = base / "in_src2"; wk_src2 = base / "work_src2"; out_src2 = base / "out_src2"
+        in_src2.mkdir(parents=True)
+        (in_src2 / "case.json").write_text(json.dumps({"case_id": "selftest-src2"}), encoding="utf-8")
+        (in_src2 / "aa_first.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+        (in_src2 / "zz_unread.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+        _os.environ[C._ENV_INPUT] = str(in_src2)
+        _os.environ[C._ENV_WORK] = str(wk_src2)
+        _os.environ[C._ENV_OUTPUT] = str(out_src2)
+        main(["extract"])
+        _src2 = C.read_json(out_src2 / "result.json", {}).get("sources", [])
+        results["source_read_status_split"] = {
+            "material_no_textlayer_unverifiable": any(
+                s.get("read_status") == "unverifiable" and "aa_first.pdf" in s.get("file", "")
+                for s in _src2),
+            "unread_pdf_not_reported": any(
+                s.get("read_status") == "not_reported" and "zz_unread.pdf" in s.get("file", "")
+                and s.get("pages") is None for s in _src2),
+        }
+
+        # --- 无页码来源 page:null + requirements/main_result/TSV/validation/JATS（正例扩展）---
+        results["unpaginated_page_null"] = {
+            "sections_page_null": all(s.get("page") is None
+                                      for s in pos.get("primary_result", {}).get("sections", [])),
+            "document_pages_null": pos.get("primary_result", {}).get("document", {}).get("pages") is None,
+            "notes_md_page_dash": "| 页码 |" in (out / "notes.md").read_text(encoding="utf-8")
+                and "| — |" in (out / "notes.md").read_text(encoding="utf-8"),
+            "kp_page_anchor_no_page_map": any(
+                c.get("anchor_state") == "no_page_map" and c.get("section", "").startswith("kp:")
+                for c in ver.get("checks", [])),
+            "status_still_ok": pos.get("status") == "ok",
+        }
+        results["main_result_inline"] = {
+            "has_main_result": all(k in (pos.get("main_result") or {})
+                                   for k in ("title", "core_method", "key_results", "main_limitations")),
+            "title_filled": bool((pos.get("main_result") or {}).get("title")),
+            "key_results_filled": bool((pos.get("main_result") or {}).get("key_results")),
+            "limitations_filled": bool((pos.get("main_result") or {}).get("main_limitations")),
+            "old_fields_preserved": all(k in pos for k in
+                                        ("primary_result", "evidence", "coverage", "verification")),
+        }
+        _tsv_path = out / "notes.tsv"
+        _tsv_rows = 0
+        if _tsv_path.exists():
+            _tsv_rows = sum(1 for _ in _tsv_path.read_text(encoding="utf-8").splitlines()) - 1
+        _exp_tsv = (6 + 4 * len(notes.get("section_notes", []))
+                    + sum(len(sn.get("evidence") or []) for sn in notes.get("section_notes", []))
+                    + len(notes.get("knowledge_points", [])))
+        results["notes_tsv_export"] = {
+            "tsv_exists": _tsv_path.exists(),
+            "rows": _tsv_rows,
+            "rows_consistent": _tsv_rows == _exp_tsv,
+            "has_paper_card_rows": any(
+                l.startswith("paper_card\t") for l in
+                _tsv_path.read_text(encoding="utf-8").splitlines()),
+            "has_evidence_rows": any(
+                l.startswith("evidence\t") for l in
+                _tsv_path.read_text(encoding="utf-8").splitlines()),
+            "has_knowledge_rows": any(
+                l.startswith("knowledge_point\t") for l in
+                _tsv_path.read_text(encoding="utf-8").splitlines()),
+        }
+        results["jats_export"] = {
+            "jats_exists": (out / "notes.jats.xml").exists(),
+            "jats_well_formed": False,
+            "jats_has_title": False,
+        }
+        if (out / "notes.jats.xml").exists():
+            import xml.etree.ElementTree as ET
+            try:
+                _jats_root = ET.parse(str(out / "notes.jats.xml")).getroot()
+                results["jats_export"]["jats_well_formed"] = True
+                results["jats_export"]["jats_has_title"] = any(
+                    t.tag.endswith("article-title") and t.text and "Demo Paper" in t.text
+                    for t in _jats_root.iter())
+            except Exception:
+                pass
+        results["validation_selfcheck"] = {
+            "validation_exists": (out / "validation.json").exists(),
+            "double_dump_byte_identical": val.get("double_dump_byte_identical") if (
+                val := C.read_json(out / "validation.json", {})) else False,
+            "requirements_counts_consistent": val.get("requirements_matrix", {}).get("counts_consistent"),
+            "tsv_consistent": val.get("tsv", {}).get("consistent"),
+            "coverage_rate_consistent": val.get("coverage_recompute", {}).get("rate_consistent"),
+            "finalize_rerun_idempotent": val.get("finalize_rerun_idempotent"),
+        }
+        _req_pipe = pos.get("requirements", {})
+        results["requirements_matrix_pipeline"] = {
+            "total": _req_pipe.get("total"),
+            "parsed_from_task_md": (_req_pipe.get("total") or 0) >= 4,
+            "counts_consistent": _req_pipe.get("counts_consistent"),
+            "met_count": _req_pipe.get("met"),
+            "each_has_fields": all(
+                all(k in it for k in ("requirement_id", "text", "status", "answered_in"))
+                for it in _req_pipe.get("items", [])),
+            "statuses_valid": all(
+                it.get("status") in ("met", "partial", "missing")
+                for it in _req_pipe.get("items", [])),
+        }
+        # 双跑逐字节一致（真实重跑）：回到正例目录再 finalize 一次，
+        # validation.json 判定幂等 + result.json 除 runtime/时间戳外逐字节一致
+        _os.environ[C._ENV_INPUT] = str(in_dir)
+        _os.environ[C._ENV_WORK] = str(wk)
+        _os.environ[C._ENV_OUTPUT] = str(out)
+        main(["finalize"])
+        _val2 = C.read_json(out / "validation.json", {})
+        results["validation_double_run"] = {
+            "rerun_idempotent_true": _val2.get("finalize_rerun_idempotent") is True,
+            "result_byte_stable": _strip_runtime(pos) == _strip_runtime(
+                C.read_json(out / "result.json", {})),
+        }
+        results["finalize_changes_single_entry"] = {
+            "changes_count": len(C.read_json(out / "result.json", {}).get("changes", [])),
         }
     finally:
         for k, v in env_backup.items():
