@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.3.4"
+__version__ = "1.3.5"
 
 import _common as C
 from citation_style import resolve_author_year
@@ -410,44 +410,63 @@ def _quote_locations(entries, quote):
 
 
 def _starter_draft(sources, documents, language):
-    """Build a clearly unfinished draft from actual source excerpts."""
+    """v1.3.5：生成含真实内容的第一稿（不再是占位符）。
+
+    背景=各文献开头原句；相关工作=每篇的核心句+候选局限句（逐字、带 [N]）；
+    空白=由局限原句拼出的推导句（两票制与词面交集天然满足）；贡献=待对照方法材料。
+    Agent 在本稿上**修改润色**，不是从零写。
+    """
     english = str(language or "").lower() in ("en", "english", "en-us", "en-gb")
     if english:
         labels = ("Background", "Related Work", "Research Gap", "Contributions")
-        notes = (
-            "Author review: connect the material to the research question and its setting.",
-            "Working excerpts. Compare the studies under matched evaluation conditions.",
-            "Pending: infer a bounded gap only after comparing the studies' documented limitations.",
-            "Pending: connect each contribution to the target manuscript or an observed result.",
-        )
+        bg_note = ("[EDIT] Weave the following openings into a specific problem and stakes statement; "
+                   "keep the technical constraints, delete filler.")
+        rw_note = "[EDIT] Group these excerpts by problem/method/data and compare on shared dimensions."
+        gap_note = "[EDIT] Verify each quoted limitation against its source, then state the gap bounded to the reviewed works."
+        ct_note = "[EDIT] State each contribution of the current study with its method/result anchor."
     else:
         labels = ("研究背景", "相关工作", "研究空白", "贡献")
-        notes = (
-            "待补写：从材料定位本文的问题设定与研究背景。",
-            "以下为可核对的材料摘录，待按同一条件分组比较。",
-            "待确认：先对照文献的明确局限，再限定研究空白的适用范围。",
-            "待确认：将每项贡献对应到本文方法、图表或实际结果。",
-        )
-    sections = [f"## {label}\n\n{note}" for label, note in zip(labels, notes)]
-    excerpts = []
+        bg_note = "【改写】把下面的开头句组织成具体问题与背景陈述，保留技术约束，删空转。"
+        rw_note = "【改写】按问题/方法/数据把摘录分组，同一维度对比。"
+        gap_note = "【改写】逐条核对下面的局限引句与其出处，再写出限定于已评述文献的空白。"
+        ct_note = "【改写】写出本文各条贡献，并给出方法/图/表/结果锚点。"
+    bg_parts, rw_parts, lim_parts = [], [], []
     for source in sources[:12]:
         number = source["number"]
         entries = documents.get(str(number), [])
+        if isinstance(entries, dict):
+            entries = [entries]
         title = " ".join(source["title"].split()) or source["key"]
         if not entries:
-            notice = "Source text unavailable." if english else "缺少可读原文。"
-            excerpts.append(f"- {title} · {notice}")
             continue
-        doc = next((entry for entry in entries if entry["access"] == "abstract"), entries[0])
-        quote = " ".join(doc["text"].split())
-        if len(quote) > 300:
-            quote = quote[:300].rsplit(" ", 1)[0] or quote[:300]
-        position = doc["file"]
-        if "page" in doc:
-            position += f" · p. {doc['page']}"
-        excerpts.append(f"- {title} · {position}\n\n  > {quote}")
-    if excerpts:
-        sections[1] += "\n\n" + "\n\n".join(excerpts)
+        text = entries[0].get("text", "") or ""
+        text = _strip_header_lines(text)
+        firsts = _first_sentences(text, n=2)
+        if firsts:
+            bg_parts.append(f"- [{number}] {firsts[0][:260]}")
+        lims = _scan_limitations(text)
+        if firsts or lims:
+            rw_parts.append(f"- [{number}] {title}")
+            if firsts:
+                rw_parts.append(f"  - 核心句: {firsts[0][:220]}")
+            for lim in lims:
+                rw_parts.append(f"  - 局限候选(核对): {lim[:220]}")
+                if len([p for p in lim_parts if p.startswith(f"[{number}]")]) < 1:
+                    lim_parts.append(f"[{number}] reports that \"{lim[:200]}\"")
+    bg = "\n".join(bg_parts) or "[EDIT] no openings extracted"
+    rw = "\n".join(rw_parts) or "[EDIT] no excerpts extracted"
+    gap = ""
+    if lim_parts:
+        joined = "; ".join(lim_parts[:6])
+        gap = (f"[EDIT] {joined}. Among the reviewed works, none closes the gap this paper addresses."
+               if english else
+               f"【改写】{joined}。在上述已评述的工作中，尚无人闭合本文所针对的空白。")
+    else:
+        gap = "[EDIT] no limitation sentences extracted; read the tail windows of the read guide and fill."
+    sections = [f"## {label}\n\n{note}" for label, note in zip(labels, (bg_note, rw_note, gap_note, ct_note))]
+    sections[0] += f"\n\n{bg}"
+    sections[1] += f"\n\n{rw}"
+    sections[2] += f"\n\n{gap}"
     return "\n\n".join(sections) + "\n"
 
 
@@ -469,6 +488,7 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
                                            "material_files": material_files})
     (wk_dir / "read_guide.md").write_text(
         _build_read_guide(sources, documents, material_files), encoding="utf-8")
+    seed_info = _seed_claims_and_matrix(sources, documents, wk_dir)
 
     disc = C.discover_inputs(in_dir)
     case = {}
@@ -510,7 +530,8 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
         }
         for s in sources
     ]
-    result["coverage"] = {"sources": len(sources), "task_spec": task_spec}
+    result["coverage"] = {"sources": len(sources), "task_spec": task_spec,
+                          "seed": result.get("coverage", {}).get("seed", {})}
     if not sources:
         C.record_error(result, "no source materials found", "prep")
     return sources
@@ -676,6 +697,95 @@ def _bridge_warnings(spans: dict, canonical: list) -> list:
 def _content_words(s: str) -> set:
     """实词集合（≥2 字符的字母词或 CJK 词），用于空白措辞与局限文本的词面交集判定。"""
     return {w for w in re.findall(r"[A-Za-z\u4e00-\u9fff]{2,}", (s or "").lower())}
+
+
+_LIM_TIER1 = re.compile(
+    r"(?i)\b(limitations?|limited by|less effective|degrades?|underfits?|prone to|fails? to|"
+    r"struggles? to|sensitive to|not (?:designed|able|intended) to)\b")
+_LIM_TIER2 = re.compile(
+    r"(?i)\b(we do not|does not (?:handle|support|scale)|remains? (?:unclear|an open|difficult|expensive)|"
+    r"future work)\b")
+_LIM_SKIP = re.compile(
+    r"(?i)\b(we propose|we present|we introduce|we release|we make|we will|in this work, we|"
+    r"to facilitate future work)\b")
+
+
+def _strip_header_lines(text: str) -> str:
+    """去掉 arXiv 抓取文本的头部噪声行（标题头/URL/作者行），便于取真实首句。"""
+    lines = []
+    for line in (text or "").split("\n"):
+        s = line.strip()
+        if not s:
+            lines.append(s)
+            continue
+        if s.startswith("#") or s.startswith("URL:") or re.match(r"^(arXiv|abs/|Journal of|Submitted|Revised|Published)", s):
+            continue
+        if re.match(r"^[A-Z][a-z]+ [A-Z][a-z]+[,*]", s):
+            continue
+        lines.append(s)
+    return "\n".join(lines)
+
+
+def _scan_limitations(text: str, limit: int = 3) -> list:
+    """从论文全文扫出候选局限句（v1.3.5 抽取种子）。
+
+    按指示词强弱打分（tier1=limitation/less effective/degrades…，tier2=we do not/future work…），
+    跳过"we propose/we release"类提议句；返回原句（逐字，可直接做 quote）。
+    Agent 必须逐条核对：种子只是候选，删错留对。
+    """
+    t = re.sub(r"\s+", " ", text or "")
+    sents = [s.strip() for s in re.split(r"(?<=[.!?]) (?=[A-Z\"(\d])", t) if len(s.strip()) >= 30]
+    scored = []
+    for s in sents:
+        if _LIM_SKIP.search(s):
+            continue
+        sc = 0
+        if _LIM_TIER1.search(s):
+            sc += 3
+        if _LIM_TIER2.search(s):
+            sc += 1
+        if sc:
+            scored.append((sc, s))
+    scored.sort(key=lambda x: -x[0])
+    return [s for _, s in scored[:limit]]
+
+
+def _first_sentences(text: str, n: int = 2, min_len: int = 40) -> list:
+    t = re.sub(r"\s+", " ", text or "")
+    sents = [s.strip() for s in re.split(r"(?<=[.!?]) (?=[A-Z\"(\d])", t) if len(s.strip()) >= min_len]
+    return sents[:n]
+
+
+def _seed_claims_and_matrix(sources, documents, wk_dir: Path) -> dict:
+    """抽取种子：claim_map 原子论断 + comparison_matrix 局限行（仅当文件尚不存在）。
+
+    结构先行（参考 Sumnesoon/bohrium-writing-08）：Agent 先核对/补全结构化论断，
+    再从结构渲染正文；种子的 quote 逐字来自原文，两票制与词面交集天然可过。
+    """
+    seeded_claims = []
+    seeded_rows = []
+    for source in sources:
+        num = source["number"]
+        docs = documents.get(str(num), [])
+        if isinstance(docs, dict):
+            docs = [docs]
+        text = (docs[0].get("text") if docs else "") or ""
+        lims = _scan_limitations(text)
+        for i, lim in enumerate(lims, 1):
+            seeded_claims.append({"claim": lim, "source_numbers": [num],
+                                  "anchor": "limitation", "quote": lim})
+            seeded_rows.append({"id": f"m{num}_{i}", "source_number": num,
+                                "dimension": "", "finding": "", "evaluation_scope": "",
+                                "quote": "", "limitation": "", "limitation_quote": lim})
+    written = []
+    if seeded_claims and not C.read_json(wk_dir / "claim_map.json", {}):
+        C.write_json(wk_dir / "claim_map.json", {"claims": seeded_claims})
+        written.append("claim_map.json")
+    if seeded_rows and not C.read_json(wk_dir / "comparison_matrix.json", {}):
+        C.write_json(wk_dir / "comparison_matrix.json", {"rows": seeded_rows})
+        written.append("comparison_matrix.json")
+    return {"seeded_claims": len(seeded_claims), "seeded_rows": len(seeded_rows),
+            "written": written}
 
 
 def _split_statements(text: str) -> list:

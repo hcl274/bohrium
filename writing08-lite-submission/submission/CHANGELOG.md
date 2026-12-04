@@ -57,3 +57,9 @@
 - **禁语四组正则**（参考 bailu-redleave/evidence-grounded-introduction-skill writing_config.json）：vague（空转）/ gap_overclaim（空白夸大）/ contrib_overclaim（贡献夸大）/ placeholder（占位符），中英双语带容差，check 硬拦截。
 - SKILL.md 同步：两票制写法说明 + 贡献动词强度如实（propose≠improve）。
 - 注：quote 数值/否定极性守卫未移植——我方 quote 校验本来就是逐字命中（严格于 bailu 的 0.85 模糊阈值+守卫），无需额外拦截。
+
+## 1.3.5-lite (2026-12-04)
+
+- **结构先行 + 抽取种子**（参考 Sumnesoon/bohrium-writing-08 与 zxcv905）：prep 用局限指示词正则从每篇全文扫出候选局限句，预填 claim_map.json（原子论断，quote 逐字）与 comparison_matrix.json（limitation_quote 已填）；starter_draft 升级为含真实内容的四段第一稿（背景=开头原句、相关工作=核心句+局限候选、空白=由局限原句拼出的推导句）。
+- SKILL.md 改为四轮预算：读（read_guide+种子）→ 核对原子论断 → 从结构渲染正文 → check/finalize；引用编号机械附着，不再靠自觉。
+- 种子只写不覆盖（文件已存在则跳过），Agent 职责从「写」变「核对+润色+补全」。

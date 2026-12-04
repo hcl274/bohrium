@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
-description: 基于给定素材写出可直接进论文的英文引言与相关工作。交付优先：先按精读指南读摘要/引言/局限窗口（绝不倾倒全文），一次写出完整四段引言（Background/Related Work/Research Gap/Contributions，段落按 case.json required_sections），再跑一次机械核验；脚本只校验 claim 溯源、gap 两票制、禁语四组与结构，不代写正文。适用于引言写作、相关工作、研究空白、贡献表述。触发词：引言、相关工作、related work、introduction。
-version: 1.3.4-lite
+description: 基于给定素材写出可直接进论文的英文引言与相关工作。结构先行：prep 抽取每篇文献的核心句与局限句作为 claim/矩阵种子与第一稿，Agent 先核对原子论断结构、再从结构渲染四段正文（引用编号机械附着），最后跑一次机械核验；脚本只校验 claim 溯源、gap 两票制、禁语四组与结构。适用于引言写作、相关工作、研究空白、贡献表述。触发词：引言、相关工作、related work、introduction。
+version: 1.3.5-lite
 license: MIT
 ---
 
@@ -9,23 +9,22 @@ license: MIT
 
 **交付优先**：正文由 Agent 亲自写，脚本 `intro.py` 只做机械校验（claim 溯源、段落结构、编号）。预算（64 请求 / 900 秒）紧张时，优先保证三个案例的引言**四段齐全、逐句有据、无编造**，核验一轮即收尾。
 
-## 工作流（三步）
+## 工作流（四轮预算：读 → 结构 → 正文 → 核验）
 
-1. **读契约 + 精读指南**：`python3 <skill_root>/scripts/intro.py prep`。逐条读 `/input/case.json` 的 `output_contract`（确切文件名 / JSON key）与 `task.md`（体裁、受众、引用格式、必写章节）。然后**只读 `work/read_guide.md`**——每篇文献的摘要、开头窗口（引言）、结尾窗口（局限/未来工作）与任务节选，三篇合计约 12–18KB。**不要把 paper/*.md 全文（可达 300KB）读入上下文**，否则预算烧穿、引言写不完。
+1. **读契约 + 精读指南 + 拿种子**：`python3 <skill_root>/scripts/intro.py prep`。逐条读 `/input/case.json` 的 `output_contract`（确切文件名 / JSON key）与 `task.md`（体裁、受众、引用格式、必写章节）。然后**只读 `work/read_guide.md`**（每篇摘要/开头/结尾窗口/节选，三篇约 12–18KB），**不把 paper/*.md 全文读入上下文**。prep 已生成三样种子：`work/claim_map.json`（原子论断，局限 quote 逐字）、`work/comparison_matrix.json`（局限行，limitation_quote 已填）、`work/starter_draft.md`（含真实内容的四段第一稿）——**核对、删错、补全，不要推倒重写**。
 
-2. **一次写完全部产物**：
-   - `work/manuscript.json`（`{"text":"…"}`）：四段 = Background → Related Work → Research Gap → Contributions（按 case.json `required_sections`，英文案例用英文标题）。总 350–600 词，每段 3–6 句。
-   - `work/claim_map.json`：每条带引用论断一条 `{"claim","source_numbers":[N],"anchor","quote"}`；quote 从 read_guide 窗口**原位逐字摘抄**（无原文就留空，绝不编造）。
-   - 空白基于跨文献比较时：`work/comparison_matrix.json`（每行 quote / limitation_quote 逐字）与 `work/gap_response_map.json`（basis_ids 指向矩阵局限行，target_file 用我们的方法材料）。
+2. **先核对/补全结构化论断**（原子论断五类：背景 / 他人工作 / 局限 / 空白 / 贡献；每条 `{"claim","source_numbers":[N],"anchor","quote"}`）：
+   - quote 逐字来自原文（种子已给；自己新增的从 read_guide 窗口原位摘抄，无原文就留空不编造）；
+   - 局限论断是 gap 两票制的票源：至少 2 篇不同文献各 ≥1 条非空局限；
+   - 补全 comparison_matrix 各行的 dimension / finding / evaluation_scope / quote（finding 与 quote 要同源逐字）。
 
-   **四段写作规格**：
-   - Background：领域共性动机 → 具体问题（预训练表征/生成能力）→ 数据高效约束；**禁用空转开头**（"In recent years, ... has attracted increasing attention" 类直接删）。
-   - Related Work：按 **问题设定 / 方法路线 / 数据与评价** 三个维度分组比较（如降噪自编码、统一文本到文本、排列语言建模三条路线），每组 2–3 句，用 unlike / whereas / in contrast + ≥2 种比较词；**不是按年份逐篇摘要**。
-   - Research Gap：由已引文献的**明确局限**推出（跨文献共同的未覆盖场景），用 among the reviewed works 限定范围；**不写 no prior work has addressed 类绝对断言**。**两票制**：空白须引 ≥2 篇文献，且 comparison_matrix 中这两篇都要有非空 limitation_quote（原句摘抄），空白措辞与这些局限原文须共享 ≥1 个实词（如 data / pretraining / scale）——写不出来的空白会被 check 判 fail。
-   - Contributions：对应我们的方法材料的具体能力（数据高效预训练），每条带正文锚点（Section / Figure / Table / 实验 / 结果），不夸大范围；2–4 条。**动词强度如实**：propose≠improve，做了实验才写 achieve/report，只提出构想只写 propose/present。
-   - 相邻段共享关键词衔接；他人工作论断逐句带 `[N]`；本文自指用 this paper / we propose（小写，脚本只认小写）。
+3. **从结构渲染正文**：把论断按四段（Background → Related Work → Research Gap → Contributions，按 required_sections）组织进 `work/manuscript.json`（`{"text":"…"}`），引用编号从论断**机械附着**，不从记忆补写。总 350–600 词，每段 3–6 句。可在 starter_draft 上改：把 [EDIT] 段落改写成流畅正文，保留下面的真句素材与 [N]。
+   - Related Work：按 问题设定 / 方法路线 / 数据与评价 分组比较，用 unlike / whereas / in contrast；
+   - Research Gap：由 ≥2 篇的局限推出，用 among the reviewed works 限定；不写 no prior work has addressed；
+   - Contributions：对应方法材料能力，每条带锚点（Section / Figure / Table / 实验 / 结果），动词强度如实（propose≠improve）；
+   - 补 `work/gap_response_map.json`（basis_ids 指向矩阵局限行，target_file=方法材料）。
 
-3. **check + finalize**：`python3 <skill_root>/scripts/intro.py check` 读 `work/verification.json` 修 fail 项（挂空引用 / 缺段 / 无分组 / 空白无引用 / 贡献无锚点 / quote 未命中），fail_count=0 后 `python3 <skill_root>/scripts/intro.py finalize` 组装 `manuscript.md`、`sources_used.md`、`claim_source_map.md` 并回填 `result.json`（status=ok 需 fail_count=0 且 missing_information=[]）。删文献后 `renumber N` 重编号；每轮请求后 `tick <requests> <seconds>`。
+4. **check + finalize**：`python3 <skill_root>/scripts/intro.py check` 读 `work/verification.json` 修 fail 项（挂空引用 / 缺段 / 无分组 / 空白两票 / 贡献无锚点 / quote 未命中 / 禁语），fail_count=0 后 `python3 <skill_root>/scripts/intro.py finalize` 组装 `manuscript.md`、`sources_used.md`、`claim_source_map.md` 并回填 `result.json`（status=ok 需 fail_count=0 且 missing_information=[]）。删文献后 `renumber N`；每轮请求后 `tick <requests> <seconds>`。
 
 ## 铁律
 
