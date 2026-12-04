@@ -133,3 +133,9 @@
 ## 1.5.1 — 2026-11-29
 
 - 增加题目台账、全工程 lint、构建环境抽取、源码/PDF 新鲜度与模板必填项检查。
+
+## 1.8.7 (2026-12-04)
+
+- **评测器兼容修复（借鉴写作09 二进制教训）**：`check` 的 PDF 页面 PNG 预览默认关闭（`LATEX_PREVIEW_PAGES=0`）；仅当任务明确要求预览/目检时 `LATEX_PREVIEW_PAGES=2` 渲染 ≤2 页 110 DPI。默认交付保持「文本产物 + 编译 PDF」，避免二进制渲染产物在平台评测中触发 JudgeUnavailable（attempt 140547 实测失败后修复）。
+- `preview` 子命令显式调用时渲染 ≤2 页（可用 `LATEX_PREVIEW_PAGES` 覆盖）。
+- `preview.json` 在禁用时如实记录 reason；`preview_not_rendered` 仅在请求渲染但失败时告警。

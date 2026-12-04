@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.6）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.7）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -1459,9 +1459,14 @@ def cmd_cites(wk_dir: Path, result: dict) -> dict:
     return out
 
 
-def cmd_preview(wk_dir: Path, result: dict) -> dict:
+def cmd_preview(wk_dir: Path, result: dict, max_pages: int = 0) -> dict:
     """Render PDF pages to PNG previews for visual inspection; honest status.
 
+    Binary previews default OFF (max_pages=0): earlier platform evaluations
+    showed binary runtime artifacts can break the judge; text artifacts +
+    the compiled PDF remain the default deliverable. Render only when the
+    task explicitly requires preview/visual check, capped at 2 pages (110 DPI)
+    to keep the output light.
     The rubric's 改得对 requires that formulas/tables/citations/layout in the
     compiled artifact match intent — a visual pass over real rendered pages is
     the cheapest way to catch layout/template drift that no log check sees.
@@ -1476,6 +1481,12 @@ def cmd_preview(wk_dir: Path, result: dict) -> dict:
         "findings": list(prev.get("visual_check", {}).get("findings") or []),
     }
     out = {"pages": [], "rendered": 0, "visual_check": visual, "reason": ""}
+    if max_pages <= 0:
+        out["reason"] = ("preview disabled by default (LATEX_PREVIEW_PAGES=0); "
+                         "render only when the task explicitly requires preview/visual check")
+        C.write_json(wk_dir / "preview.json", out)
+        print(json.dumps(out, ensure_ascii=False))
+        return out
     if not pdf or not pdf.is_file():
         out["reason"] = "no pdf to preview (build not ok or no engine)"
         C.write_json(wk_dir / "preview.json", out)
@@ -1493,7 +1504,7 @@ def cmd_preview(wk_dir: Path, result: dict) -> dict:
             shutil.rmtree(pages_dir, ignore_errors=True)
         pages_dir.mkdir(parents=True, exist_ok=True)
         proc = subprocess.run(
-            [tool, "-png", "-r", "110", "-f", "1", "-l", "8", str(pdf), str(pages_dir / "page")],
+            [tool, "-png", "-r", "110", "-f", "1", "-l", str(min(max_pages, 8)), str(pdf), str(pages_dir / "page")],
             capture_output=True, text=True, timeout=120)
         if proc.returncode != 0:
             out["reason"] = f"pdftoppm failed: {(proc.stderr or '')[:200]}"
@@ -2293,14 +2304,20 @@ def cmd_check(wk_dir: Path, result: dict, require: bool = False) -> dict:
                 issues.append(f"task_evidence_missing={item.get('id')}")
         elif state not in ("noted", "addressed"):
             task_warnings.append(f"task_invalid_status={item.get('id')}:{state}")
-    # 编译成功时渲染 PDF 页面预览并记录 visual check 状态（渲染本身不阻塞交付，
+    # 编译成功时按需渲染 PDF 页面预览并记录 visual check 状态（默认关闭：
+    # 以往评测中二进制渲染产物曾导致评测器失败；仅当任务明确要求预览/目检
+    # 或 LATEX_PREVIEW_PAGES>0 时渲染 ≤2 页。渲染本身不阻塞交付，
     # 未目检如实标 not_inspected，由 Agent 目检后回填 findings）。
     preview_state = None
     if build.get("status") == "ok":
-        preview_state = cmd_preview(wk_dir, result)
+        try:
+            want_pages = max(0, int(os.environ.get("LATEX_PREVIEW_PAGES", "0") or "0"))
+        except ValueError:
+            want_pages = 0
+        preview_state = cmd_preview(wk_dir, result, max_pages=want_pages)
         if preview_state.get("rendered") and not preview_state.get("visual_check", {}).get("inspected"):
             task_warnings.append("visual_check_not_inspected：PDF 页面已渲染，尚未目检公式/表格/引用/版式")
-        elif not preview_state.get("rendered"):
+        elif want_pages > 0 and not preview_state.get("rendered"):
             task_warnings.append(f"preview_not_rendered：{preview_state.get('reason', '')[:120]}")
     verification_record = {"issues": issues, "fail_count": len(issues),
                            "warn_count": len(task_warnings), "warnings": task_warnings,
@@ -2515,7 +2532,7 @@ def _selftest_check_glyph_warning() -> dict:
             "tex_log_path": None, "pdf": None})
         C.write_json(tmp / "tasks.json", {"requirements": []})
         globals()["cmd_lint"] = lambda wkdir, result: {"issues": [], "fail_count": 0}
-        globals()["cmd_preview"] = lambda wkdir, result: {}
+        globals()["cmd_preview"] = lambda wkdir, result, max_pages=0: {}
         res = C.result_skeleton()
         # cmd_check 自身会 print 一行结果；redirect 到缓冲，保持 selftest 单行 JSON 输出。
         with contextlib.redirect_stdout(io.StringIO()):
@@ -3986,7 +4003,7 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
     # 版本，避免加载上一轮 result.json 后把旧版本号原样保留（版本升级后重跑 finalize
     # 仍会留下旧 version 的假证据）。
     _runtime = result.setdefault("runtime", {})
-    _runtime["script_versions"] = {"latex.py": "1.8.6", "_common.py": "1.6.0"}
+    _runtime["script_versions"] = {"latex.py": "1.8.7", "_common.py": "1.6.0"}
     C.write_result(result)
     print(json.dumps({"status": status, "build": build.get("status", "unknown"),
                       "root_causes": len(root_causes), "changes": len(records),
@@ -4338,7 +4355,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.8.6", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.8.7", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}
@@ -4394,7 +4411,11 @@ def main(argv=None):
         cmd_cites(wk_dir, result)
         return 0
     if cmd == "preview":
-        cmd_preview(wk_dir, result)
+        try:
+            want = max(0, int(os.environ.get("LATEX_PREVIEW_PAGES", "0") or "0"))
+        except ValueError:
+            want = 0
+        cmd_preview(wk_dir, result, max_pages=want if want > 0 else 2)
         return 0
     if cmd == "rollback":
         cmd_rollback(wk_dir)
