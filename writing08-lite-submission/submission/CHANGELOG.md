@@ -50,3 +50,10 @@
 - **预算杀手修复**：prep 新增 `work/read_guide.md` 精读指南——每篇文献只给摘要/开头窗口(2.2KB)/结尾窗口(2.6KB)/任务节选，三篇合计 12–18KB，替代把全文（T5 单篇 211KB）倒入上下文；这是评委 "Partial credit / more complete" 的直接对策。
 - SKILL.md 重写（35→68 行）：三步工作流不变，补回四段写作规格（分组比较维度、空白推导限定、贡献锚点、反模板禁用词），从 resources/prompts.md 提炼、不增加脚本步骤。
 - 版本 1.3.2-lite → 1.3.3-lite。
+
+## 1.3.4-lite (2026-12-04)
+
+- **gap 两票制**（参考 2168858778-code/paper-intro-skill）：空白须引 ≥2 篇文献；comparison_matrix 中支撑文献须有非空 limitation_quote；空白措辞与局限原文须共享 ≥1 实词，否则 `gap_supported_by=` / `gap_not_derived_from_limitations` fail。
+- **禁语四组正则**（参考 bailu-redleave/evidence-grounded-introduction-skill writing_config.json）：vague（空转）/ gap_overclaim（空白夸大）/ contrib_overclaim（贡献夸大）/ placeholder（占位符），中英双语带容差，check 硬拦截。
+- SKILL.md 同步：两票制写法说明 + 贡献动词强度如实（propose≠improve）。
+- 注：quote 数值/否定极性守卫未移植——我方 quote 校验本来就是逐字命中（严格于 bailu 的 0.85 模糊阈值+守卫），无需额外拦截。

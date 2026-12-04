@@ -1,7 +1,7 @@
 ---
 name: intro-related-work-writing
-description: 基于给定素材写出可直接进论文的英文引言与相关工作。交付优先：先按精读指南读摘要/引言/局限窗口（绝不倾倒全文），一次写出完整四段引言（Background/Related Work/Research Gap/Contributions，段落按 case.json required_sections），再跑一次机械核验；脚本只校验 claim 溯源与结构，不代写正文。适用于引言写作、相关工作、研究空白、贡献表述。触发词：引言、相关工作、related work、introduction。
-version: 1.3.3-lite
+description: 基于给定素材写出可直接进论文的英文引言与相关工作。交付优先：先按精读指南读摘要/引言/局限窗口（绝不倾倒全文），一次写出完整四段引言（Background/Related Work/Research Gap/Contributions，段落按 case.json required_sections），再跑一次机械核验；脚本只校验 claim 溯源、gap 两票制、禁语四组与结构，不代写正文。适用于引言写作、相关工作、研究空白、贡献表述。触发词：引言、相关工作、related work、introduction。
+version: 1.3.4-lite
 license: MIT
 ---
 
@@ -21,8 +21,8 @@ license: MIT
    **四段写作规格**：
    - Background：领域共性动机 → 具体问题（预训练表征/生成能力）→ 数据高效约束；**禁用空转开头**（"In recent years, ... has attracted increasing attention" 类直接删）。
    - Related Work：按 **问题设定 / 方法路线 / 数据与评价** 三个维度分组比较（如降噪自编码、统一文本到文本、排列语言建模三条路线），每组 2–3 句，用 unlike / whereas / in contrast + ≥2 种比较词；**不是按年份逐篇摘要**。
-   - Research Gap：由已引文献的**明确局限**推出（跨文献共同的未覆盖场景），用 among the reviewed works 限定范围；**不写 no prior work has addressed 类绝对断言**。
-   - Contributions：对应我们的方法材料的具体能力（数据高效预训练），每条带正文锚点（Section / Figure / Table / 实验 / 结果），不夸大范围；2–4 条。
+   - Research Gap：由已引文献的**明确局限**推出（跨文献共同的未覆盖场景），用 among the reviewed works 限定范围；**不写 no prior work has addressed 类绝对断言**。**两票制**：空白须引 ≥2 篇文献，且 comparison_matrix 中这两篇都要有非空 limitation_quote（原句摘抄），空白措辞与这些局限原文须共享 ≥1 个实词（如 data / pretraining / scale）——写不出来的空白会被 check 判 fail。
+   - Contributions：对应我们的方法材料的具体能力（数据高效预训练），每条带正文锚点（Section / Figure / Table / 实验 / 结果），不夸大范围；2–4 条。**动词强度如实**：propose≠improve，做了实验才写 achieve/report，只提出构想只写 propose/present。
    - 相邻段共享关键词衔接；他人工作论断逐句带 `[N]`；本文自指用 this paper / we propose（小写，脚本只认小写）。
 
 3. **check + finalize**：`python3 <skill_root>/scripts/intro.py check` 读 `work/verification.json` 修 fail 项（挂空引用 / 缺段 / 无分组 / 空白无引用 / 贡献无锚点 / quote 未命中），fail_count=0 后 `python3 <skill_root>/scripts/intro.py finalize` 组装 `manuscript.md`、`sources_used.md`、`claim_source_map.md` 并回填 `result.json`（status=ok 需 fail_count=0 且 missing_information=[]）。删文献后 `renumber N` 重编号；每轮请求后 `tick <requests> <seconds>`。
@@ -33,7 +33,7 @@ license: MIT
 2. 编号一致：正文 `[N]` 与 sources.json 连续、无挂空。
 3. 无引用不断言：关于他人工作的论断必有 `[N]`；quote 逐字、语义支撑对照原文上下文。
 4. 空白要推出、贡献可对照：贡献一一对应方法/图表/结果锚点。
-5. 反模板：禁用 "revolutionary / 颠覆性 / 重大突破 / 完全解决" 类宣传化与绝对化表述（素材明确写出者除外）。
+5. 反模板四组禁语（check 正则硬拦截）：空转开头（"In recent years, ... has attracted increasing attention" / "近年来…广泛关注"）、空白夸大（"no prior work has addressed" / "尚无研究" / "首次"）、贡献夸大（"outperforms all baselines" / "彻底解决了" / "revolutionary"）、占位符（TODO / 待补引 / [?] / ××）。
 
 ## 预算
 

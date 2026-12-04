@@ -30,17 +30,54 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.3.3"
+__version__ = "1.3.4"
 
 import _common as C
 from citation_style import resolve_author_year
 from comparison_matrix import audit_gap_basis, audit_matrix
 
-BANNED_PHRASES = [
-    "近年来受到广泛关注", "随着人工智能的发展", "众所周知", "越来越多的研究",
-    "近年来取得了长足进步", "近年来取得长足进步", "革命性", "颠覆性", "重大突破",
-    "完全解决", "彻底克服", "随着深度学习的发展", "随着大模型的发展",
-]
+# 四组禁语正则（v1.3.4，参考 bailu-redleave/evidence-grounded-introduction-skill 的
+# writing_config.json：空转铺垫 / 空白夸大 / 贡献夸大 / 占位符，中英双语带容差）。
+BANNED_PHRASE_GROUPS = {
+    "vague": [re.compile(p) for p in [
+        r"\bin recent years\b",
+        r"\bhas (?:attracted|received|gained) (?:wide|broad|increasing|extensive|growing|considerable) attention\b",
+        r"\bwith the rapid development of\b",
+        r"\bplays? (?:a|an) (?:crucial|vital|important|indispensable) role in\b",
+        r"近年来.{0,24}(?:广泛关注|研究热点|快速发展|蓬勃发展)",
+        r"随着.{0,20}(?:快速发展|飞速发展|不断进步)",
+        r"受到(?:了)?(?:国内外)?(?:学者)?广泛关注",
+        r"随着(?:人工智能|深度学习|大模型)的发展",
+        r"众所周知",
+        r"越来越多的研究",
+    ]],
+    "gap_overclaim": [re.compile(p) for p in [
+        r"\bno (?:prior |previous )?(?:study|work|method|approach) has\b",
+        r"\bnever been (?:studied|explored|addressed|investigated)\b",
+        r"\bfor the first time in (?:the )?(?:literature|history)\b",
+        r"尚无(?:任何)?研究",
+        r"从未被(?:研究|探讨|解决)",
+        r"首次在(?:全球|领域内|学术界)",
+    ]],
+    "contrib_overclaim": [re.compile(p) for p in [
+        r"\boutperforms? all (?:existing |prior )?(?:baselines|methods|models)\b",
+        r"\buniversally (?:superior|effective|applicable)\b",
+        r"\bproves? (?:that )?(?:our|the) method (?:is|achieves)\b",
+        r"\bcompletely (?:solves?|eliminates?)\b",
+        r"全面超越所有",
+        r"彻底解决了",
+        r"完全消除了",
+        r"革命性|颠覆性|重大突破",
+        r"完全解决|彻底克服",
+    ]],
+    "placeholder": [re.compile(p) for p in [
+        r"\b(?:TODO|TBD|FIXME|PLACEHOLDER|CITATION\s+NEEDED|INSERT\s+CITATION)\b",
+        r"待补(?:引|引用|文献|充)?",
+        r"待核(?:实|引文|对)?",
+        r"\[\?\]",
+        r"××+",
+    ]],
+}
 
 _PRIOR_WORK_HINT = re.compile(
     r"(20\d\d|19\d\d|等人|et al\.|提出|表明|发现|实现|报告|采用|改进|达到|"
@@ -636,6 +673,11 @@ def _bridge_warnings(spans: dict, canonical: list) -> list:
     return warnings
 
 
+def _content_words(s: str) -> set:
+    """实词集合（≥2 字符的字母词或 CJK 词），用于空白措辞与局限文本的词面交集判定。"""
+    return {w for w in re.findall(r"[A-Za-z\u4e00-\u9fff]{2,}", (s or "").lower())}
+
+
 def _split_statements(text: str) -> list:
     """按换行 + 句末标点切成论断级片段（用于逐条核对引用/空转）。
 
@@ -691,7 +733,8 @@ _BOUNDED_GAP = re.compile(
 # ---------------------------------------------------------------------------
 
 def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: str = "",
-                source_documents=None, citation_format="", required_sections=None) -> dict:
+                source_documents=None, citation_format="", required_sections=None,
+                comparison_matrix=None) -> dict:
     text = manuscript.get("text", "")
     style = str(citation_format or "").lower()
     author_year = bool(re.search(r"author|apa|harvard|著者|年份|authoryear", style))
@@ -737,10 +780,14 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
         if c < 1 or c > n_sources:
             issues.append(f"citation_without_source={c}")
 
-    # 3) 空转铺垫 / 无引用断言
+    # 3) 空转铺垫 / 夸大 / 占位符 / 无引用断言
     for st in _split_statements(text):
-        if any(b in st for b in BANNED_PHRASES):
-            issues.append(f"banned_phrase_in={st[:30]}")
+        for group, pats in BANNED_PHRASE_GROUPS.items():
+            for p in pats:
+                m = p.search(st)
+                if m:
+                    issues.append(f"banned_phrase_{group}_in={st[:30]}")
+                    break
         if re.search(_PRIOR_WORK_HINT, st) and not references(st) and not _AUTHOR_JUDGE_HINT.search(st):
             if re.search(r"(20\d\d|19\d\d|达到|实现|表明|发现|achieve|report|propose|show)", st):
                 issues.append(f"unsourced_claim_in={st[:40]}")
@@ -756,11 +803,32 @@ def _run_checks(sources: list, manuscript: dict, claim_map: dict, corpus_text: s
             else:
                 issues.append("related_work_no_grouping")
 
-    # 5) 研究空白必须由已引文献推出（题面"说得实"）——空白段至少含一条引用
+    # 5) 研究空白必须由已引文献推出（题面"说得实"）——空白段至少含一条引用；
+    # 两票制（v1.3.4，参考 2168858778-code/paper-intro-skill）：空白须由 ≥2 篇
+    # 带明确局限（comparison_matrix.limitation_quote 非空）的已引工作支撑，
+    # 且空白措辞与这些局限文本有词面交集（≥1 个实词），否则不算"推出来的"。
     if "gap" in spans:
         gap_cites = references(spans["gap"])
         if not gap_cites:
             issues.append("gap_without_citation")
+        if len(set(gap_cites)) < 2:
+            issues.append(f"gap_needs_two_sources={len(set(gap_cites))}")
+        matrix = comparison_matrix or {}
+        rows = matrix.get("rows", [])
+        lim_by_src = {}
+        for r in rows:
+            sn = r.get("source_number")
+            lq = (r.get("limitation_quote") or r.get("limitation") or "").strip()
+            if sn and lq:
+                lim_by_src.setdefault(sn, []).append(lq)
+        sup_lims = [" ".join(lim_by_src[n]) for n in set(gap_cites) if n in lim_by_src]
+        if rows and len(sup_lims) < 2:
+            issues.append(f"gap_supported_by={len(sup_lims)}_works_with_limitation")
+        elif not rows:
+            warnings.append("gap_matrix_missing_two_vote_deferred")
+        joined = " ".join(sup_lims)
+        if sup_lims and not (_content_words(spans["gap"]) & _content_words(joined)):
+            issues.append("gap_not_derived_from_limitations")
         for statement in _split_statements(spans["gap"]):
             if _ABSOLUTE_GAP.search(statement) and not _BOUNDED_GAP.search(statement):
                 issues.append(f"gap_overclaims_literature={statement[:80]}")
@@ -888,7 +956,8 @@ def cmd_check(wk_dir: Path, result: dict) -> dict:
     task_spec = C.read_json(wk_dir / "task_spec.json", {})
     verification = _run_checks(sources, manuscript, claim_map, corpus_text,
                                _documents_for_sources(sources_data), task_spec.get("citation_format", ""),
-                               task_spec.get("required_sections"))
+                               task_spec.get("required_sections"),
+                               C.read_json(wk_dir / "comparison_matrix.json", {}))
     _add_alignment_check(verification, manuscript.get("text", ""), wk_dir, sources_data,
                          task_spec.get("citation_format", ""))
     C.write_json(wk_dir / "verification.json", verification)
