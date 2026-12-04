@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.3.2"
+__version__ = "1.3.3"
 
 import _common as C
 from citation_style import resolve_author_year
@@ -430,6 +430,8 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
                                            "corpus_text": corpus_text,
                                            "source_documents": documents,
                                            "material_files": material_files})
+    (wk_dir / "read_guide.md").write_text(
+        _build_read_guide(sources, documents, material_files), encoding="utf-8")
 
     disc = C.discover_inputs(in_dir)
     case = {}
@@ -475,6 +477,53 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> list:
     if not sources:
         C.record_error(result, "no source materials found", "prep")
     return sources
+
+
+def _build_read_guide(sources, documents, material_files) -> str:
+    """精读指南：每篇文献只给摘要/引言窗口/局限窗口 + 节选，避免 Agent 倾倒全文。
+
+    Harness 预算 64 请求/900s：三篇全文（可达 300KB）读入上下文会把预算烧穿，
+    导致引言写不完（评委 partial credit 的主因）。本指南把每篇压缩到 ~4-6KB。
+    quote 仍须从来源原文窗口摘抄（check 按来源文件逐字核验）。
+    """
+    lines = ["# 精读指南（预算友好）", "",
+             "每篇文献只读本指南给出的窗口（三篇合计约 12-18KB）。",
+             "**不要把 paper/*.md 全文整篇读入上下文。**",
+             "claim_map 的 quote 必须从对应窗口文本中原位摘抄（check 按来源自己的原文逐字核验）。",
+             ""]
+    for s in sources:
+        num = s["number"]; key = s.get("key", "")
+        lines.append(f"## [{num}] {s.get('title', '')}（{s.get('venue') or 'venue unknown'}, {s.get('year') or 'unknown'}）")
+        lines.append(f"- 来源文件: {s.get('text_file')}")
+        ab = (s.get("abstract") or "").strip()
+        if ab:
+            lines.append(f"- 摘要（{len(ab)} 字符）:")
+            lines.append("")
+            lines.append(ab[:1800])
+            lines.append("")
+        docs = documents.get(str(num), [])
+        if isinstance(docs, dict):
+            docs = [docs]
+        text = (docs[0].get("text") if docs else "") or ""
+        if text:
+            t = re.sub(r"\n{3,}", "\n\n", text).strip()
+            intro_w = t[:2200]
+            tail_w = t[-2600:]
+            lines.append(f"- 开头窗口（前 {len(intro_w)} 字符，标题/摘要/引言）:")
+            lines.append("")
+            lines.append(intro_w)
+            lines.append("")
+            lines.append(f"- 结尾窗口（后 {len(tail_w)} 字符，结论/局限/未来工作）:")
+            lines.append("")
+            lines.append(tail_w)
+            lines.append("")
+        ev = material_files.get(f"evidence/{key}.md")
+        if ev:
+            lines.append(f"- 任务节选 evidence/{key}.md（{len(ev)} 字符；仅帮助理解，quote 仍须取自 paper/{key}.md）:")
+            lines.append("")
+            lines.append(ev[:1200])
+            lines.append("")
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------

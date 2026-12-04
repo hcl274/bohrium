@@ -44,3 +44,9 @@
 - 著者—年份引用解析（APA/Harvard 映射回来源编号，`citation_style.py`）。
 - 跨文献比较矩阵审计与空白回应对齐（`comparison_matrix.py`、`gap_response_alignment.json`）。
 - 空白过度断言拦截（`gap_overclaims_literature`）、`required_sections` 支持、output_contract 字段回填。
+
+## 1.3.3-lite (2026-12-04)
+
+- **预算杀手修复**：prep 新增 `work/read_guide.md` 精读指南——每篇文献只给摘要/开头窗口(2.2KB)/结尾窗口(2.6KB)/任务节选，三篇合计 12–18KB，替代把全文（T5 单篇 211KB）倒入上下文；这是评委 "Partial credit / more complete" 的直接对策。
+- SKILL.md 重写（35→68 行）：三步工作流不变，补回四段写作规格（分组比较维度、空白推导限定、贡献锚点、反模板禁用词），从 resources/prompts.md 提炼、不增加脚本步骤。
+- 版本 1.3.2-lite → 1.3.3-lite。
