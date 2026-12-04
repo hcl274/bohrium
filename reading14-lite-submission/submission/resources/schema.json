@@ -1,0 +1,39 @@
+{
+  "schema_version": "nanopub/v1",
+  "description": "三段式结构：assertions（断言+证据）、provenance（来源元数据）、publication（标识符/版本）。",
+  "assertions": {
+    "file": "assertions.json",
+    "required_fields": ["id", "subject", "predicate", "object", "evidence_ids", "locator"],
+    "fields": {
+      "id": "string，唯一（np-0001 起）",
+      "subject": "string，断言主体（方法/材料/指标/结论对象），非作者",
+      "predicate": "受控词表值（见 predicates.json）",
+      "object": "string，断言内容/取值",
+      "conditions": "string，条件与限定范围（可空字符串）",
+      "confidence": "high|medium|low（见 confidence_rubric.md）",
+      "confidence_basis": "direct_evidence|indirect_inference",
+      "evidence_ids": "string[]，指向 evidence[].id",
+      "locator": {"page": "int", "paragraph": "int", "section": "string"}
+    }
+  },
+  "evidence": {
+    "required_fields": ["id", "quote", "locator"],
+    "fields": {
+      "id": "string，唯一（ev-0001 起）",
+      "quote": "string，原文逐字片段",
+      "locator": {"page": "int", "paragraph": "int"},
+      "type": "direct|indirect"
+    }
+  },
+  "provenance": {
+    "file": "provenance.json",
+    "fields": {
+      "paper": {"title": "string|null", "authors": "string[]", "authors_note": "string（可选，作者无法可靠拆分时的诚实降级说明）", "year": "int|null", "venue": "string|null", "doi": "string|null", "url": "string|null"},
+      "extraction": {"tool": "string", "version": "string", "date": "string", "source_file": "string"}
+    }
+  },
+  "publication": {
+    "file": "publication.json",
+    "fields": {"id": "string", "version": "string", "license": "string", "generated_at": "string", "schema_version": "string"}
+  }
+}

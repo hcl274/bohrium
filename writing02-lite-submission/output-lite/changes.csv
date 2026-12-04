@@ -1,0 +1,10 @@
+position,original,revised,type,reason
+seg-003-s02,In this paper we propose,"In this paper, we propose",punctuation,句首状语后加逗号
+seg-003-s06,natural language understand,natural language understanding,grammar,understand 应为名词 understanding
+seg-003-s06,natural langauge generation,natural language generation,word_choice,拼写错误 langauge→language
+seg-003-s11,48 Transform layers,48 Transformer layers,terminology,与引言一致，模型名用 Transformer
+seg-005-s03,ERINE,ERNIE,word_choice,专名拼写错误 ERINE→ERNIE
+seg-005-s03,"(Sun et al., 2019) .","(Sun et al., 2019).",punctuation,句号前多余空格
+seg-007-s03,depends on not only their contents but their relative positions,depends not only on their contents but also on their relative positions,grammar,not only...but also 结构错位
+seg-008-s13,+2.3%(88.4% vs. 90.7%),+2.3% (88.4% vs. 90.7%),punctuation,% 与括号间缺空格
+seg-008-s18,0.6%(89.3% vs. 89.9%),0.6% (89.3% vs. 89.9%),punctuation,% 与括号间缺空格

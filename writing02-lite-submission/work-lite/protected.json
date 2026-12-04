@@ -1,0 +1,320 @@
+{
+  "protected": [
+    {
+      "segment": "seg-003",
+      "span": "Wang et al., 2019a",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-003",
+      "span": "v2.0",
+      "type": "number"
+    },
+    {
+      "segment": "seg-003",
+      "span": "0.9%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "90.2%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "91.1%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "2.3%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "88.4%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "90.7%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "3.6%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "83.2%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "86.8%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-003",
+      "span": "48",
+      "type": "number"
+    },
+    {
+      "segment": "seg-003",
+      "span": "1.5",
+      "type": "number"
+    },
+    {
+      "segment": "seg-003",
+      "span": "89.9",
+      "type": "number"
+    },
+    {
+      "segment": "seg-003",
+      "span": "89.8",
+      "type": "number"
+    },
+    {
+      "segment": "seg-003",
+      "span": "6",
+      "type": "number"
+    },
+    {
+      "segment": "seg-003",
+      "span": "2021",
+      "type": "number"
+    },
+    {
+      "segment": "seg-003",
+      "span": "90.3",
+      "type": "number"
+    },
+    {
+      "segment": "seg-004",
+      "span": "1",
+      "type": "number"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Vaswani et al., 2017",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Radford et al., 2019",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Brown et al., 2020",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Devlin et al., 2019",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Liu et al., 2019c",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Yang et al., 2019",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Dong et al., 2019",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Clark et al., 2020",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Raffel et al., 2020",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Liu et al., 2020",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Wang et al., 2019c",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Sun et al., 2019",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Liu et al., 2019b",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Minaee et al., 2020",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Jiang et al., 2020",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "He et al., 2019a",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "Shen et al., 2020",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-005",
+      "span": "2018",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "Wang et al., 2019a",
+      "type": "citation"
+    },
+    {
+      "segment": "seg-008",
+      "span": "v2.0",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "0.9%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "90.2%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "91.1%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "2.3%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "88.4%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "90.7%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "3.6%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "83.2%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "86.8%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "1.5B",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "0.6%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "89.3%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "89.9%",
+      "type": "number_unit"
+    },
+    {
+      "segment": "seg-008",
+      "span": "21.6",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "19.5",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "103",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "48",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "1.5",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "11",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "89.9",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "89.8",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "6",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "2021",
+      "type": "number"
+    },
+    {
+      "segment": "seg-008",
+      "span": "90.3",
+      "type": "number"
+    }
+  ],
+  "count": 63
+}

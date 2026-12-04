@@ -1,0 +1,11 @@
+{
+  "segments": [
+    {
+      "id": "seg-001",
+      "polished": "The model has 175B parameters, uses 350GB of memory, reads 35MB of data, writes 1.2TB to disk, achieves 10,000× speedup, and runs on 12,288 cores.",
+      "reverted_sentences": [
+        "seg-001-s01"
+      ]
+    }
+  ]
+}

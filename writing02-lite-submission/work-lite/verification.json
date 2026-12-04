@@ -1,0 +1,150 @@
+{
+  "checks": [
+    {
+      "id": "seg-001",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-002",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-003",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-004",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-005",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-006",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-007",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-008",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-003-s02",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-003-s06",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-003-s06",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-003-s11",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-005-s03",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-005-s03",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-007-s03",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-008-s13",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "seg-008-s18",
+      "pass": true,
+      "problems": []
+    }
+  ],
+  "fail_count": 0,
+  "warn_count": 0,
+  "segments_total": 8,
+  "segments_polished": 8,
+  "changes_count": 9,
+  "glossary_terms": 16,
+  "issues": [],
+  "warnings": [],
+  "selftest": {
+    "cases": 21,
+    "caught": [
+      "number_tampering",
+      "unit_change",
+      "hedge_strengthening",
+      "hedge_weakening",
+      "citation_deletion",
+      "figure_ref_change",
+      "math_change",
+      "negation_removal",
+      "cjk_hedge_strengthening",
+      "cjk_hedge_weakening",
+      "cjk_negation_removal",
+      "cjk_number_tampering",
+      "percent_tampering",
+      "slash_pair_tampering",
+      "version_tampering",
+      "storage_unit_tampering_b",
+      "storage_unit_tampering_gb",
+      "storage_unit_tampering_mb",
+      "storage_unit_tampering_tb",
+      "thousands_comma_tampering",
+      "comma_multiplier_tampering"
+    ],
+    "missed": [],
+    "caught_count": 21,
+    "detection_cases": 8,
+    "detection_ok": [
+      "number_unit_percent",
+      "number_unit_suffix",
+      "slash_pair_units",
+      "slash_pair_versions",
+      "version_standalone",
+      "year_letter_in_citation",
+      "number_unit_storage",
+      "number_thousands_comma"
+    ],
+    "detection_failed": [],
+    "genre_cases": 3,
+    "genre_ok": [
+      "genre_journal_outranks_abstract",
+      "genre_abstract_task",
+      "genre_abstract_title_word"
+    ],
+    "genre_failed": [],
+    "repair_cases": 1,
+    "repair_ok": [
+      "storage_and_commas_verify_repair"
+    ],
+    "repair_failed": [],
+    "all_passed": true
+  }
+}

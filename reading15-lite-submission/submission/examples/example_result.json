@@ -1,0 +1,47 @@
+{
+  "_note": "示意输出（最小截断示例，仅说明接口与字段，非任何正式案例结果；节点/边/查询数量为截断值，不满足 status=ok 的完整条件）。",
+  "case_id": "demo",
+  "status": "partial",
+  "summary": "知识图谱（截断示例）：1 节点，1 边，1 查询，结构校验 fail 0，覆盖率 6/6，缺必填字段 0 项。",
+  "artifacts": [
+    {"path": "outputs/graph.json", "kind": "output", "description": "节点/边/对齐/查询"},
+    {"path": "outputs/annotations.jsonl", "kind": "output", "description": "一行一条节点/边/对齐证据"},
+    {"path": "outputs/corpus.json", "kind": "output", "description": "统一段落库"}
+  ],
+  "primary_result": {
+    "nodes": [
+      {"id": "n-0001", "name": "projection-profile method", "type": "method", "source_id": "paper-1", "paragraph_id": "para-0002", "quote": "projection-profile method"}
+    ],
+    "edges": [
+      {"id": "e-0001", "source": "n-0001", "target": "n-0002", "relation": "uses", "direction": "n-0001 -> n-0002", "conditions": "", "source_id": "paper-1", "paragraph_id": "para-0002", "quote": "uses the projection-profile method", "evidence_strength": "direct"}
+    ],
+    "alignments": [
+      {"node_a": "n-0001", "node_b": "n-0010", "kind": "distinct", "basis": "两文数据集不同，不可合并", "evidence": ""}
+    ],
+    "queries": [
+      {"id": "q1", "question": "哪些方法使用了 projection-profile method", "results": ["n-0001"], "evidence": [{"quote": "uses the projection-profile method", "source_id": "paper-1", "paragraph_id": "para-0002"}]}
+    ],
+    "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "1 节点 / 1 边 / 1 对齐 / 1 查询；结构校验 fail 0。（截断示例）"}
+  },
+  "evidence": [
+    {"id": "n-0001", "claim": "节点 n-0001 (method)", "quote": "projection-profile method",
+     "locator": "paper-1 para-0002", "kind": "direct", "verified": true}
+  ],
+  "sources": [
+    {"id": "S1", "file": "primary-material.json", "kind": "jats_text", "doi": "paper-1",
+     "title": null, "authors": [], "license": null, "paragraph_count": 10, "readable": true}
+  ],
+  "coverage": {"required": 6, "done": 6, "rate": 1.0, "missing": [], "notes": "1 节点 / 1 边 / 1 对齐 / 1 查询；结构校验 fail 0。（截断示例）"},
+  "verification": {"checks": [
+    {"id": "n-0001", "name": "node", "checked": 1, "passed": 1, "failed": 0, "problems": []},
+    {"id": "e-0001", "name": "edge", "checked": 1, "passed": 1, "failed": 0, "problems": []}
+  ], "fail_count": 0, "warn_count": 0, "warnings": []},
+  "uncertainty": [],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [{"where": "sources", "message": "每节点/边独立绑定 source_id + paragraph_id（JATS 段落 ID，非 PDF 页码）"}],
+  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {"graph.py": "1.1.0"}},
+  "output_contract": {},
+  "missing_information": []
+}

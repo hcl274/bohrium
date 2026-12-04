@@ -1,0 +1,146 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "academic-language-polish result.json contract (17 top-level fields)",
+  "type": "object",
+  "required": [
+    "case_id", "status", "summary", "artifacts", "primary_result",
+    "evidence", "sources", "coverage", "verification", "uncertainty",
+    "pending_human", "errors", "degradations", "changes", "runtime",
+    "output_contract", "missing_information"
+  ],
+  "properties": {
+    "case_id": {"type": "string"},
+    "status": {"type": "string", "enum": ["ok", "partial", "failed"]},
+    "summary": {"type": "string"},
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind"],
+        "properties": {
+          "path": {"type": "string"},
+          "kind": {"type": "string"},
+          "description": {"type": "string"}
+        }
+      }
+    },
+    "primary_result": {
+      "type": "object",
+      "properties": {
+        "document": {"type": "object"},
+        "edits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "unit", "type", "before", "after", "reason"]
+          }
+        },
+        "protected_spans": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["segment", "span", "type"]
+          }
+        },
+        "term_table": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["source", "target", "status", "hits_original", "hits_polished", "consistent"]
+          }
+        },
+        "coverage": {"type": "object"}
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "claim", "quote", "source", "locator", "kind", "verified"],
+        "properties": {
+          "id": {"type": "string"},
+          "claim": {"type": "string"},
+          "quote": {"type": "string"},
+          "source": {"type": "string"},
+          "locator": {"type": "object"},
+          "kind": {"type": "string", "enum": ["direct", "derived"]},
+          "verified": {"type": "boolean"}
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "file", "kind", "segments", "protected_spans", "readable"]
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "segments_total": {"type": "integer"},
+        "segments_polished": {"type": "integer"},
+        "changes": {"type": "integer"},
+        "fail_count": {"type": "integer"},
+        "glossary_terms": {"type": "integer"},
+        "warnings": {"type": "integer"},
+        "reverted": {"type": "integer"}
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["checks", "fail_count", "warn_count"],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "pass", "problems"],
+            "properties": {
+              "id": {"type": "string"},
+              "pass": {"type": "boolean"},
+              "problems": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
+        "fail_count": {"type": "integer"},
+        "warn_count": {"type": "integer"},
+        "selftest": {
+          "type": "object",
+          "properties": {
+            "cases": {"type": "integer"},
+            "caught": {"type": "array", "items": {"type": "string"}},
+            "missed": {"type": "array", "items": {"type": "string"}},
+            "caught_count": {"type": "integer"}
+          }
+        }
+      }
+    },
+    "uncertainty": {"type": "array"},
+    "pending_human": {"type": "array"},
+    "errors": {"type": "array"},
+    "degradations": {"type": "array"},
+    "changes": {"type": "array"},
+    "runtime": {
+      "type": "object",
+      "required": ["requests", "elapsed_seconds", "script_versions"],
+      "properties": {
+        "requests": {"type": "integer"},
+        "elapsed_seconds": {"type": "number"},
+        "script_versions": {"type": "object"}
+      }
+    },
+    "output_contract": {"type": "object"},
+    "missing_information": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["field", "reason"],
+        "properties": {
+          "field": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  }
+}

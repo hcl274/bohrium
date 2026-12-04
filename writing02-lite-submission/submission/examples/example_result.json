@@ -1,0 +1,41 @@
+{
+  "_note": "示意输出（最小示例，仅说明接口与字段，非任何正式案例结果）",
+  "case_id": "demo",
+  "status": "partial",
+  "summary": "学术润色：2/3 段完成，1 处修改，术语 1 条，校验 fail 1、warn 0。",
+  "artifacts": [
+    {"path": "/app/output/polished.md", "kind": "output", "description": "改后全文"},
+    {"path": "/app/output/changes.csv", "kind": "output", "description": "逐处修改记录"},
+    {"path": "/app/output/before_after.md", "kind": "output", "description": "原文-改文对照"}
+  ],
+  "primary_result": {
+    "document": {"source": "/input/draft.md", "segments": 3},
+    "edits": [
+      {"id": "E1", "unit": "seg-001-s1", "type": "grammar", "before": "The result are shown", "after": "The results are shown", "reason": "主谓一致"}
+    ],
+    "protected_spans": [
+      {"segment": "seg-001", "span": "95.3%", "type": "number"},
+      {"segment": "seg-001", "span": "Figure 3", "type": "figure_ref"}
+    ],
+    "term_table": [
+      {"source": ["模型"], "target": ["model"], "domain": "ML", "first_use": "引言", "status": "locked", "hits_original": 1, "hits_polished": 1, "consistent": true}
+    ],
+    "coverage": {"segments_total": 3, "segments_polished": 2, "changes": 1, "fail_count": 1, "glossary_terms": 1, "warnings": 0}
+  },
+  "evidence": [
+    {"id": "E1", "claim": "修改 seg-001-s1（grammar）", "quote": "The result are shown", "source": "material", "locator": {"position": "seg-001-s1"}, "kind": "direct", "verified": true}
+  ],
+  "sources": [
+    {"id": "S1", "file": "/input/draft.md", "kind": "file", "segments": 3, "sentences": 4, "protected_spans": 5, "readable": true}
+  ],
+  "coverage": {"segments_total": 3, "segments_polished": 2, "changes": 1, "fail_count": 1, "glossary_terms": 1, "warnings": 0},
+  "verification": {"checks": [{"id": "seg-003", "pass": false, "problems": ["no_polish"]}], "fail_count": 1, "warn_count": 0},
+  "uncertainty": ["存在未完成段落，详见 verification.json"],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [],
+  "runtime": {"requests": 0, "elapsed_seconds": 0, "script_versions": {}},
+  "output_contract": {},
+  "missing_information": []
+}

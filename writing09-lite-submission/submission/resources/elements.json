@@ -1,0 +1,15 @@
+{
+  "_note": "六类要素 + 十节 blueprint：check 按此核对 coverage 六键。",
+  "six_elements": {
+    "steps": "方法步骤：有序可执行步骤序列（每步输入/操作/输出/判断条件）",
+    "setup": "实验设置：训练/验证/测试流程、硬件、软件版本、环境、随机种子、重复次数",
+    "parameters": "参数：名称/取值/单位/作用对象/来源（配置文件/日志/作者确认）",
+    "dataset": "数据集：名称、版本、规模、预处理、划分比例与随机方式、子集用途",
+    "baseline": "对照实验：基线对象及版本、同预算对照、评价指标与统计方式",
+    "reproducibility": "复现与限制：代码版本、环境、命令、数据获取；限制落到具体失效场景"
+  },
+  "ten_sections": [
+    "数据", "步骤", "设置", "参数", "基线", "评价指标", "复现清单", "限制", "缺口", "冲突"
+  ],
+  "evidence_matrix_rows": ["steps", "setup", "parameters", "dataset", "baseline", "reproducibility"]
+}

@@ -1,0 +1,1632 @@
+{
+  "case_id": "reading15-self-built-corpus",
+  "status": "ok",
+  "summary": "知识图谱：17 节点，9 边，3 查询，结构校验 fail 0，覆盖率 6/6，缺必填字段 0 项。",
+  "artifacts": [
+    {
+      "path": "outputs/graph.json",
+      "kind": "output",
+      "description": "节点/边/对齐/查询"
+    },
+    {
+      "path": "outputs/annotations.jsonl",
+      "kind": "output",
+      "description": "一行一条节点/边/对齐证据"
+    },
+    {
+      "path": "outputs/corpus.json",
+      "kind": "output",
+      "description": "统一段落库"
+    },
+    {
+      "path": "outputs/extracted_text.md",
+      "kind": "output",
+      "description": "抽取正文"
+    }
+  ],
+  "primary_result": {
+    "nodes": [
+      {
+        "id": "n-1001",
+        "name": "SimCLR",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "# A Simple Framework for Contrastive Learning of Visual Representations URL: https://arxiv.org/pdf/2002.05709 # A Simple Framework for Contrastive Learning of Visual Representations Ting Chen 1 Simon Kornblith 1 Mohammad Norouzi 1 Geoffrey Hinton 1 ## Abstract This paper presents SimCLR : a simple framework for contrastive learning of visual representations."
+      },
+      {
+        "id": "n-1002",
+        "name": "contrastive learning",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "# A Simple Framework for Contrastive Learning of Visual Representations URL: https://arxiv.org/pdf/2002.05709 # A Simple Framework for Contrastive Learning of Visual Representations Ting Chen 1 Simon Kornblith 1 Mohammad Norouzi 1 Geoffrey Hinton 1 ## Abstract This paper presents SimCLR : a simple framework for contrastive learning of visual representations."
+      },
+      {
+        "id": "n-1003",
+        "name": "data augmentation",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "We show that (1) composition of data augmentations plays a critical role in defining effective predictive tasks, (2) introducing a learn-able nonlinear transformation between the repre-sentation and the contrastive loss substantially im-proves the quality of the learned representations, and (3) contrastive learning benefits from larger batch sizes and more training steps compared to supervised learning."
+      },
+      {
+        "id": "n-1004",
+        "name": "linear classifier",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1005",
+        "name": "ImageNet",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet."
+      },
+      {
+        "id": "n-1006",
+        "name": "top-1 accuracy",
+        "type": "metric",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1007",
+        "name": "ResNet-50",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1008",
+        "name": "NT-Xent",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-7",
+        "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss)."
+      },
+      {
+        "id": "n-2001",
+        "name": "BYOL",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning."
+      },
+      {
+        "id": "n-2002",
+        "name": "online and target networks",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL relies on two neural networks, referred to as online and target networks, that interact and learn from each other."
+      },
+      {
+        "id": "n-2003",
+        "name": "slow-moving average",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "At the same time, we update the target network with a slow-moving average of the online network."
+      },
+      {
+        "id": "n-2004",
+        "name": "self-supervised image representation learning",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning."
+      },
+      {
+        "id": "n-2005",
+        "name": "ImageNet",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2006",
+        "name": "top-1 classification accuracy",
+        "type": "metric",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2007",
+        "name": "linear evaluation",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2008",
+        "name": "ResNet-50",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2009",
+        "name": "SimCLR",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-28",
+        "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-1001",
+        "source": "n-1001",
+        "target": "n-1003",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1003",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "We show that (1) composition of data augmentations plays a critical role in defining effective predictive tasks, (2) introducing a learn-able nonlinear transformation between the repre-sentation and the contrastive loss substantially im-proves the quality of the learned representations, and (3) contrastive learning benefits from larger batch sizes and more training steps compared to supervised learning.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1002",
+        "source": "n-1001",
+        "target": "n-1008",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1008",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-7",
+        "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss).",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1003",
+        "source": "n-1001",
+        "target": "n-1007",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1007",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1004",
+        "source": "n-1004",
+        "target": "n-1006",
+        "relation": "applies_to",
+        "direction": "n-1004 -> n-1006",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2001",
+        "source": "n-2001",
+        "target": "n-2002",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2002",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL relies on two neural networks, referred to as online and target networks, that interact and learn from each other.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2002",
+        "source": "n-2001",
+        "target": "n-2004",
+        "relation": "applies_to",
+        "direction": "n-2001 -> n-2004",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2003",
+        "source": "n-2001",
+        "target": "n-2007",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2007",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2004",
+        "source": "n-2001",
+        "target": "n-2003",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2003",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "At the same time, we update the target network with a slow-moving average of the online network.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2005",
+        "source": "n-2001",
+        "target": "n-2009",
+        "relation": "outperforms",
+        "direction": "n-2001 -> n-2009",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-28",
+        "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+        "evidence_strength": "direct",
+        "conditions": "BYOL 论文 ImageNet 对比表：BYOL 74.3% 高于 SimCLR 69.3%"
+      }
+    ],
+    "alignments": [
+      {
+        "node_a": "n-1001",
+        "node_b": "n-2009",
+        "kind": "same_as",
+        "basis": "两篇论文中 SimCLR 指同一对比学习框架（BYOL 论文将其作为对比基线引用）",
+        "merge_rationale": "两篇论文中 SimCLR 指同一对比学习框架（BYOL 论文将其作为对比基线引用）",
+        "evidence": {
+          "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+          "source_id": "10.48550/arXiv.2006.07733",
+          "paragraph_id": "p2-28"
+        }
+      },
+      {
+        "node_a": "n-1007",
+        "node_b": "n-2008",
+        "kind": "same_as",
+        "basis": "ResNet-50 指同一深度残差网络编码器架构（两篇论文均用它做骨干）",
+        "merge_rationale": "ResNet-50 指同一深度残差网络编码器架构（两篇论文均用它做骨干）",
+        "evidence": {
+          "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+          "source_id": "10.48550/arXiv.2006.07733",
+          "paragraph_id": "p2-1"
+        }
+      },
+      {
+        "node_a": "n-1005",
+        "node_b": "n-2005",
+        "kind": "same_as",
+        "basis": "ImageNet 指同一图像分类基准数据集",
+        "merge_rationale": "ImageNet 指同一图像分类基准数据集",
+        "evidence": {
+          "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet.",
+          "source_id": "10.48550/arXiv.2002.05709",
+          "paragraph_id": "p1-1"
+        }
+      }
+    ],
+    "queries": [
+      {
+        "id": "q1",
+        "question": "SimCLR 使用的对比损失函数是什么？",
+        "results": [
+          "n-1008"
+        ],
+        "evidence": [
+          {
+            "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss).",
+            "source_id": "10.48550/arXiv.2002.05709",
+            "paragraph_id": "p1-7",
+            "covers": [
+              "n-1008"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "q2",
+        "question": "BYOL 相对 SimCLR 的表现如何？",
+        "results": [
+          "n-2001",
+          "n-2009",
+          "e-2005"
+        ],
+        "evidence": [
+          {
+            "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+            "source_id": "10.48550/arXiv.2006.07733",
+            "paragraph_id": "p2-28",
+            "covers": [
+              "n-2001",
+              "n-2009",
+              "e-2005"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "q3",
+        "question": "两篇论文用什么数据集评估表示学习？",
+        "results": [
+          "n-1005",
+          "n-2005"
+        ],
+        "evidence": [
+          {
+            "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet.",
+            "source_id": "10.48550/arXiv.2002.05709",
+            "paragraph_id": "p1-1",
+            "covers": [
+              "n-1005"
+            ]
+          },
+          {
+            "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+            "source_id": "10.48550/arXiv.2006.07733",
+            "paragraph_id": "p2-1",
+            "covers": [
+              "n-2005"
+            ]
+          }
+        ]
+      }
+    ],
+    "coverage": {
+      "required": 6,
+      "done": 6,
+      "rate": 1.0,
+      "missing": [],
+      "notes": "17 节点 / 9 边 / 3 对齐 / 3 查询；结构校验 fail 0。"
+    }
+  },
+  "evidence": [
+    {
+      "id": "n-1001",
+      "claim": "节点 n-1001 (method)",
+      "quote": "# A Simple Framework for Contrastive Learning of Visual Representations URL: https://arxiv.org/pdf/2002.05709 # A Simple Framework for Contrastive Learning of Visual Representations Ting Chen 1 Simon ",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-1002",
+      "claim": "节点 n-1002 (method)",
+      "quote": "# A Simple Framework for Contrastive Learning of Visual Representations URL: https://arxiv.org/pdf/2002.05709 # A Simple Framework for Contrastive Learning of Visual Representations Ting Chen 1 Simon ",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-1003",
+      "claim": "节点 n-1003 (method)",
+      "quote": "We show that (1) composition of data augmentations plays a critical role in defining effective predictive tasks, (2) introducing a learn-able nonlinear transformation between the repre-sentation and t",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-1004",
+      "claim": "节点 n-1004 (method)",
+      "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the perform",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-1005",
+      "claim": "节点 n-1005 (task)",
+      "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet.",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-1006",
+      "claim": "节点 n-1006 (metric)",
+      "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the perform",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-1007",
+      "claim": "节点 n-1007 (method)",
+      "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the perform",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-1008",
+      "claim": "节点 n-1008 (method)",
+      "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss).",
+      "locator": "10.48550/arXiv.2002.05709 p1-7",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2001",
+      "claim": "节点 n-2001 (method)",
+      "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperia",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2002",
+      "claim": "节点 n-2002 (method)",
+      "quote": "BYOL relies on two neural networks, referred to as online and target networks, that interact and learn from each other.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2003",
+      "claim": "节点 n-2003 (method)",
+      "quote": "At the same time, we update the target network with a slow-moving average of the online network.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2004",
+      "claim": "节点 n-2004 (task)",
+      "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperia",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2005",
+      "claim": "节点 n-2005 (task)",
+      "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2006",
+      "claim": "节点 n-2006 (metric)",
+      "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2007",
+      "claim": "节点 n-2007 (method)",
+      "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2008",
+      "claim": "节点 n-2008 (method)",
+      "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "n-2009",
+      "claim": "节点 n-2009 (method)",
+      "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+      "locator": "10.48550/arXiv.2006.07733 p2-28",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-1001",
+      "claim": "边 e-1001 (uses)",
+      "quote": "We show that (1) composition of data augmentations plays a critical role in defining effective predictive tasks, (2) introducing a learn-able nonlinear transformation between the repre-sentation and t",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-1002",
+      "claim": "边 e-1002 (uses)",
+      "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss).",
+      "locator": "10.48550/arXiv.2002.05709 p1-7",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-1003",
+      "claim": "边 e-1003 (uses)",
+      "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the perform",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-1004",
+      "claim": "边 e-1004 (applies_to)",
+      "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the perform",
+      "locator": "10.48550/arXiv.2002.05709 p1-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-2001",
+      "claim": "边 e-2001 (uses)",
+      "quote": "BYOL relies on two neural networks, referred to as online and target networks, that interact and learn from each other.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-2002",
+      "claim": "边 e-2002 (applies_to)",
+      "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperia",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-2003",
+      "claim": "边 e-2003 (uses)",
+      "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-2004",
+      "claim": "边 e-2004 (uses)",
+      "quote": "At the same time, we update the target network with a slow-moving average of the online network.",
+      "locator": "10.48550/arXiv.2006.07733 p2-1",
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "e-2005",
+      "claim": "边 e-2005 (outperforms)",
+      "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+      "locator": "10.48550/arXiv.2006.07733 p2-28",
+      "kind": "direct",
+      "verified": true
+    }
+  ],
+  "sources": [
+    {
+      "id": "S1",
+      "file": "primary-material.json",
+      "kind": "jats_text",
+      "doi": "10.48550/arXiv.2002.05709",
+      "title": "A Simple Framework for Contrastive Learning of Visual Representations",
+      "authors": [
+        "Ting Chen",
+        "Simon Kornblith",
+        "Mohammad Norouzi",
+        "Geoffrey Hinton"
+      ],
+      "license": "",
+      "paragraph_count": 101,
+      "readable": true
+    },
+    {
+      "id": "S2",
+      "file": "secondary-material.json",
+      "kind": "jats_text",
+      "doi": "10.48550/arXiv.2006.07733",
+      "title": "Bootstrap Your Own Latent: A New Approach to Self-Supervised Learning",
+      "authors": [
+        "Jean-Bastien Grill",
+        "Florian Strub",
+        "Florent Altché",
+        "Corentin Tallec",
+        "Pierre H. Richemond",
+        "Elena Buchatskaya",
+        "Carl Doersch",
+        "Bernardo Avila Pires",
+        "Zhaohan Daniel Guo",
+        "Mohammad Gheshlaghi Azar",
+        "Bilal Piot",
+        "Koray Kavukcuoglu",
+        "Rémi Munos",
+        "Michal Valko"
+      ],
+      "license": "",
+      "paragraph_count": 174,
+      "readable": true
+    }
+  ],
+  "coverage": {
+    "required": 6,
+    "done": 6,
+    "rate": 1.0,
+    "missing": [],
+    "notes": "17 节点 / 9 边 / 3 对齐 / 3 查询；结构校验 fail 0。"
+  },
+  "verification": {
+    "checks": [
+      {
+        "id": "n-1001",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1002",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1003",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1004",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1005",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1006",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1007",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1008",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2001",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2002",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2003",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2004",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2005",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2006",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2007",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2008",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-2009",
+        "name": "node",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-1001",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-1002",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-1003",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-1004",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-2001",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-2002",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-2003",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-2004",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "e-2005",
+        "name": "edge",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1001|n-2009",
+        "name": "alignment",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1007|n-2008",
+        "name": "alignment",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "n-1005|n-2005",
+        "name": "alignment",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "q1",
+        "name": "query",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "q2",
+        "name": "query",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      },
+      {
+        "id": "q3",
+        "name": "query",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0,
+        "problems": []
+      }
+    ],
+    "fail_count": 0,
+    "warn_count": 0,
+    "warnings": []
+  },
+  "uncertainty": [],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [
+    {
+      "where": "sources",
+      "message": "每节点/边独立绑定 source_id + paragraph_id（JATS 段落 ID，非 PDF 页码）"
+    },
+    {
+      "where": "alignments",
+      "message": "跨篇 same_as 合并必须携带 merge_rationale + 可核实 quote 证据（v1.1.2）"
+    }
+  ],
+  "runtime": {
+    "requests": 0,
+    "elapsed_seconds": 0.5,
+    "script_versions": {
+      "graph.py": "1.1.2"
+    }
+  },
+  "output_contract": {
+    "properties": {
+      "graph": {
+        "type": "object"
+      },
+      "knowledge_graph": {
+        "type": "object"
+      }
+    },
+    "required": [
+      "graph",
+      "knowledge_graph"
+    ]
+  },
+  "missing_information": [],
+  "graph": {
+    "nodes": [
+      {
+        "id": "n-1001",
+        "name": "SimCLR",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "# A Simple Framework for Contrastive Learning of Visual Representations URL: https://arxiv.org/pdf/2002.05709 # A Simple Framework for Contrastive Learning of Visual Representations Ting Chen 1 Simon Kornblith 1 Mohammad Norouzi 1 Geoffrey Hinton 1 ## Abstract This paper presents SimCLR : a simple framework for contrastive learning of visual representations."
+      },
+      {
+        "id": "n-1002",
+        "name": "contrastive learning",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "# A Simple Framework for Contrastive Learning of Visual Representations URL: https://arxiv.org/pdf/2002.05709 # A Simple Framework for Contrastive Learning of Visual Representations Ting Chen 1 Simon Kornblith 1 Mohammad Norouzi 1 Geoffrey Hinton 1 ## Abstract This paper presents SimCLR : a simple framework for contrastive learning of visual representations."
+      },
+      {
+        "id": "n-1003",
+        "name": "data augmentation",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "We show that (1) composition of data augmentations plays a critical role in defining effective predictive tasks, (2) introducing a learn-able nonlinear transformation between the repre-sentation and the contrastive loss substantially im-proves the quality of the learned representations, and (3) contrastive learning benefits from larger batch sizes and more training steps compared to supervised learning."
+      },
+      {
+        "id": "n-1004",
+        "name": "linear classifier",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1005",
+        "name": "ImageNet",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet."
+      },
+      {
+        "id": "n-1006",
+        "name": "top-1 accuracy",
+        "type": "metric",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1007",
+        "name": "ResNet-50",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1008",
+        "name": "NT-Xent",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-7",
+        "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss)."
+      },
+      {
+        "id": "n-2001",
+        "name": "BYOL",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning."
+      },
+      {
+        "id": "n-2002",
+        "name": "online and target networks",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL relies on two neural networks, referred to as online and target networks, that interact and learn from each other."
+      },
+      {
+        "id": "n-2003",
+        "name": "slow-moving average",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "At the same time, we update the target network with a slow-moving average of the online network."
+      },
+      {
+        "id": "n-2004",
+        "name": "self-supervised image representation learning",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning."
+      },
+      {
+        "id": "n-2005",
+        "name": "ImageNet",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2006",
+        "name": "top-1 classification accuracy",
+        "type": "metric",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2007",
+        "name": "linear evaluation",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2008",
+        "name": "ResNet-50",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2009",
+        "name": "SimCLR",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-28",
+        "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-1001",
+        "source": "n-1001",
+        "target": "n-1003",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1003",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "We show that (1) composition of data augmentations plays a critical role in defining effective predictive tasks, (2) introducing a learn-able nonlinear transformation between the repre-sentation and the contrastive loss substantially im-proves the quality of the learned representations, and (3) contrastive learning benefits from larger batch sizes and more training steps compared to supervised learning.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1002",
+        "source": "n-1001",
+        "target": "n-1008",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1008",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-7",
+        "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss).",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1003",
+        "source": "n-1001",
+        "target": "n-1007",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1007",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1004",
+        "source": "n-1004",
+        "target": "n-1006",
+        "relation": "applies_to",
+        "direction": "n-1004 -> n-1006",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2001",
+        "source": "n-2001",
+        "target": "n-2002",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2002",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL relies on two neural networks, referred to as online and target networks, that interact and learn from each other.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2002",
+        "source": "n-2001",
+        "target": "n-2004",
+        "relation": "applies_to",
+        "direction": "n-2001 -> n-2004",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2003",
+        "source": "n-2001",
+        "target": "n-2007",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2007",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2004",
+        "source": "n-2001",
+        "target": "n-2003",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2003",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "At the same time, we update the target network with a slow-moving average of the online network.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2005",
+        "source": "n-2001",
+        "target": "n-2009",
+        "relation": "outperforms",
+        "direction": "n-2001 -> n-2009",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-28",
+        "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+        "evidence_strength": "direct",
+        "conditions": "BYOL 论文 ImageNet 对比表：BYOL 74.3% 高于 SimCLR 69.3%"
+      }
+    ],
+    "alignments": [
+      {
+        "node_a": "n-1001",
+        "node_b": "n-2009",
+        "kind": "same_as",
+        "basis": "两篇论文中 SimCLR 指同一对比学习框架（BYOL 论文将其作为对比基线引用）",
+        "merge_rationale": "两篇论文中 SimCLR 指同一对比学习框架（BYOL 论文将其作为对比基线引用）",
+        "evidence": {
+          "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+          "source_id": "10.48550/arXiv.2006.07733",
+          "paragraph_id": "p2-28"
+        }
+      },
+      {
+        "node_a": "n-1007",
+        "node_b": "n-2008",
+        "kind": "same_as",
+        "basis": "ResNet-50 指同一深度残差网络编码器架构（两篇论文均用它做骨干）",
+        "merge_rationale": "ResNet-50 指同一深度残差网络编码器架构（两篇论文均用它做骨干）",
+        "evidence": {
+          "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+          "source_id": "10.48550/arXiv.2006.07733",
+          "paragraph_id": "p2-1"
+        }
+      },
+      {
+        "node_a": "n-1005",
+        "node_b": "n-2005",
+        "kind": "same_as",
+        "basis": "ImageNet 指同一图像分类基准数据集",
+        "merge_rationale": "ImageNet 指同一图像分类基准数据集",
+        "evidence": {
+          "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet.",
+          "source_id": "10.48550/arXiv.2002.05709",
+          "paragraph_id": "p1-1"
+        }
+      }
+    ],
+    "queries": [
+      {
+        "id": "q1",
+        "question": "SimCLR 使用的对比损失函数是什么？",
+        "results": [
+          "n-1008"
+        ],
+        "evidence": [
+          {
+            "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss).",
+            "source_id": "10.48550/arXiv.2002.05709",
+            "paragraph_id": "p1-7",
+            "covers": [
+              "n-1008"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "q2",
+        "question": "BYOL 相对 SimCLR 的表现如何？",
+        "results": [
+          "n-2001",
+          "n-2009",
+          "e-2005"
+        ],
+        "evidence": [
+          {
+            "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+            "source_id": "10.48550/arXiv.2006.07733",
+            "paragraph_id": "p2-28",
+            "covers": [
+              "n-2001",
+              "n-2009",
+              "e-2005"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "q3",
+        "question": "两篇论文用什么数据集评估表示学习？",
+        "results": [
+          "n-1005",
+          "n-2005"
+        ],
+        "evidence": [
+          {
+            "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet.",
+            "source_id": "10.48550/arXiv.2002.05709",
+            "paragraph_id": "p1-1",
+            "covers": [
+              "n-1005"
+            ]
+          },
+          {
+            "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+            "source_id": "10.48550/arXiv.2006.07733",
+            "paragraph_id": "p2-1",
+            "covers": [
+              "n-2005"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "knowledge_graph": {
+    "nodes": [
+      {
+        "id": "n-1001",
+        "name": "SimCLR",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "# A Simple Framework for Contrastive Learning of Visual Representations URL: https://arxiv.org/pdf/2002.05709 # A Simple Framework for Contrastive Learning of Visual Representations Ting Chen 1 Simon Kornblith 1 Mohammad Norouzi 1 Geoffrey Hinton 1 ## Abstract This paper presents SimCLR : a simple framework for contrastive learning of visual representations."
+      },
+      {
+        "id": "n-1002",
+        "name": "contrastive learning",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "# A Simple Framework for Contrastive Learning of Visual Representations URL: https://arxiv.org/pdf/2002.05709 # A Simple Framework for Contrastive Learning of Visual Representations Ting Chen 1 Simon Kornblith 1 Mohammad Norouzi 1 Geoffrey Hinton 1 ## Abstract This paper presents SimCLR : a simple framework for contrastive learning of visual representations."
+      },
+      {
+        "id": "n-1003",
+        "name": "data augmentation",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "We show that (1) composition of data augmentations plays a critical role in defining effective predictive tasks, (2) introducing a learn-able nonlinear transformation between the repre-sentation and the contrastive loss substantially im-proves the quality of the learned representations, and (3) contrastive learning benefits from larger batch sizes and more training steps compared to supervised learning."
+      },
+      {
+        "id": "n-1004",
+        "name": "linear classifier",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1005",
+        "name": "ImageNet",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet."
+      },
+      {
+        "id": "n-1006",
+        "name": "top-1 accuracy",
+        "type": "metric",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1007",
+        "name": "ResNet-50",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50."
+      },
+      {
+        "id": "n-1008",
+        "name": "NT-Xent",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-7",
+        "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss)."
+      },
+      {
+        "id": "n-2001",
+        "name": "BYOL",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning."
+      },
+      {
+        "id": "n-2002",
+        "name": "online and target networks",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL relies on two neural networks, referred to as online and target networks, that interact and learn from each other."
+      },
+      {
+        "id": "n-2003",
+        "name": "slow-moving average",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "At the same time, we update the target network with a slow-moving average of the online network."
+      },
+      {
+        "id": "n-2004",
+        "name": "self-supervised image representation learning",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning."
+      },
+      {
+        "id": "n-2005",
+        "name": "ImageNet",
+        "type": "task",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2006",
+        "name": "top-1 classification accuracy",
+        "type": "metric",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2007",
+        "name": "linear evaluation",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2008",
+        "name": "ResNet-50",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet."
+      },
+      {
+        "id": "n-2009",
+        "name": "SimCLR",
+        "type": "method",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-28",
+        "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-1001",
+        "source": "n-1001",
+        "target": "n-1003",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1003",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "We show that (1) composition of data augmentations plays a critical role in defining effective predictive tasks, (2) introducing a learn-able nonlinear transformation between the repre-sentation and the contrastive loss substantially im-proves the quality of the learned representations, and (3) contrastive learning benefits from larger batch sizes and more training steps compared to supervised learning.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1002",
+        "source": "n-1001",
+        "target": "n-1008",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1008",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-7",
+        "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss).",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1003",
+        "source": "n-1001",
+        "target": "n-1007",
+        "relation": "uses",
+        "direction": "n-1001 -> n-1007",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-1004",
+        "source": "n-1004",
+        "target": "n-1006",
+        "relation": "applies_to",
+        "direction": "n-1004 -> n-1006",
+        "source_id": "10.48550/arXiv.2002.05709",
+        "paragraph_id": "p1-1",
+        "quote": "A linear classifier trained on self-supervised representations learned by Sim-CLR achieves 76.5% top-1 accuracy, which is a 7% relative improvement over previous state-of-the-art, matching the performance of a supervised ResNet-50.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2001",
+        "source": "n-2001",
+        "target": "n-2002",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2002",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL relies on two neural networks, referred to as online and target networks, that interact and learn from each other.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2002",
+        "source": "n-2001",
+        "target": "n-2004",
+        "relation": "applies_to",
+        "direction": "n-2001 -> n-2004",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "Richemond ∗,1,2 Elena Buchatskaya 1 Carl Doersch 1 Bernardo Avila Pires 1 Zhaohan Daniel Guo 1 Mohammad Gheshlaghi Azar 1 Bilal Piot 1 Koray Kavukcuoglu 1 Rémi Munos 1 Michal Valko 11DeepMind 2Imperial College [jbgrill,fstrub,altche,corentint,richemond]@google.com ## Abstract We introduce Bootstrap Your Own Latent ( BYOL ), a new approach to self-supervised image representation learning.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2003",
+        "source": "n-2001",
+        "target": "n-2007",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2007",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2004",
+        "source": "n-2001",
+        "target": "n-2003",
+        "relation": "uses",
+        "direction": "n-2001 -> n-2003",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-1",
+        "quote": "At the same time, we update the target network with a slow-moving average of the online network.",
+        "evidence_strength": "direct"
+      },
+      {
+        "id": "e-2005",
+        "source": "n-2001",
+        "target": "n-2009",
+        "relation": "outperforms",
+        "direction": "n-2001 -> n-2009",
+        "source_id": "10.48550/arXiv.2006.07733",
+        "paragraph_id": "p2-28",
+        "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+        "evidence_strength": "direct",
+        "conditions": "BYOL 论文 ImageNet 对比表：BYOL 74.3% 高于 SimCLR 69.3%"
+      }
+    ],
+    "alignments": [
+      {
+        "node_a": "n-1001",
+        "node_b": "n-2009",
+        "kind": "same_as",
+        "basis": "两篇论文中 SimCLR 指同一对比学习框架（BYOL 论文将其作为对比基线引用）",
+        "merge_rationale": "两篇论文中 SimCLR 指同一对比学习框架（BYOL 论文将其作为对比基线引用）",
+        "evidence": {
+          "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+          "source_id": "10.48550/arXiv.2006.07733",
+          "paragraph_id": "p2-28"
+        }
+      },
+      {
+        "node_a": "n-1007",
+        "node_b": "n-2008",
+        "kind": "same_as",
+        "basis": "ResNet-50 指同一深度残差网络编码器架构（两篇论文均用它做骨干）",
+        "merge_rationale": "ResNet-50 指同一深度残差网络编码器架构（两篇论文均用它做骨干）",
+        "evidence": {
+          "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+          "source_id": "10.48550/arXiv.2006.07733",
+          "paragraph_id": "p2-1"
+        }
+      },
+      {
+        "node_a": "n-1005",
+        "node_b": "n-2005",
+        "kind": "same_as",
+        "basis": "ImageNet 指同一图像分类基准数据集",
+        "merge_rationale": "ImageNet 指同一图像分类基准数据集",
+        "evidence": {
+          "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet.",
+          "source_id": "10.48550/arXiv.2002.05709",
+          "paragraph_id": "p1-1"
+        }
+      }
+    ],
+    "queries": [
+      {
+        "id": "q1",
+        "question": "SimCLR 使用的对比损失函数是什么？",
+        "results": [
+          "n-1008"
+        ],
+        "evidence": [
+          {
+            "quote": "This loss has been used in previous work (Sohn, 2016; Wu et al., 2018; Oord et al., 2018); for convenience, we term it NT-Xent (the normalized temperature-scaled cross entropy loss).",
+            "source_id": "10.48550/arXiv.2002.05709",
+            "paragraph_id": "p1-7",
+            "covers": [
+              "n-1008"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "q2",
+        "question": "BYOL 相对 SimCLR 的表现如何？",
+        "results": [
+          "n-2001",
+          "n-2009",
+          "e-2005"
+        ],
+        "evidence": [
+          {
+            "quote": "> CMC [11] 66 .287 .0 > SimCLR [8] 69 .389 .0",
+            "source_id": "10.48550/arXiv.2006.07733",
+            "paragraph_id": "p2-28",
+            "covers": [
+              "n-2001",
+              "n-2009",
+              "e-2005"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "q3",
+        "question": "两篇论文用什么数据集评估表示学习？",
+        "results": [
+          "n-1005",
+          "n-2005"
+        ],
+        "evidence": [
+          {
+            "quote": "By combining these findings, we are able to considerably outperform previous methods for self-supervised and semi-supervised learning on ImageNet.",
+            "source_id": "10.48550/arXiv.2002.05709",
+            "paragraph_id": "p1-1",
+            "covers": [
+              "n-1005"
+            ]
+          },
+          {
+            "quote": "BYOL reaches 74 .3% top-1 classification accuracy on ImageNet using a linear evaluation with a ResNet-50 architecture and 79 .6% with a larger ResNet.",
+            "source_id": "10.48550/arXiv.2006.07733",
+            "paragraph_id": "p2-1",
+            "covers": [
+              "n-2005"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

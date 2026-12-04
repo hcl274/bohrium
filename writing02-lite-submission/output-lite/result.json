@@ -1,0 +1,903 @@
+{
+  "case_id": "w02-deberta-abstract-intro-001",
+  "status": "ok",
+  "summary": "学术润色：8/8 段完成，9 处修改，术语 14 条，校验 fail 0、warn 0；目标文体：期刊论文。",
+  "artifacts": [
+    {
+      "path": "/bohr-workspace/session-files/c8a3af82-e684-4d6a-9e2f-9ba4ef7aa2b4/github-push/writing02-lite-submission/output-lite/polished.md",
+      "kind": "output",
+      "description": "改后全文（可继续编辑）"
+    },
+    {
+      "path": "/bohr-workspace/session-files/c8a3af82-e684-4d6a-9e2f-9ba4ef7aa2b4/github-push/writing02-lite-submission/output-lite/changes.csv",
+      "kind": "output",
+      "description": "逐处修改记录（位置/原文/改文/类型/理由）"
+    },
+    {
+      "path": "/bohr-workspace/session-files/c8a3af82-e684-4d6a-9e2f-9ba4ef7aa2b4/github-push/writing02-lite-submission/output-lite/before_after.md",
+      "kind": "output",
+      "description": "原文-改文逐条对照（可复核）"
+    }
+  ],
+  "primary_result": {
+    "document": {
+      "source": "/bohr-workspace/session-files/c8a3af82-e684-4d6a-9e2f-9ba4ef7aa2b4/skill-tests3/writing02/input-r7/draft.md",
+      "segments": 8,
+      "register": "期刊论文",
+      "register_explicit": true
+    },
+    "edits": [
+      {
+        "id": "E1",
+        "unit": "seg-003-s02",
+        "type": "punctuation",
+        "before": "In this paper we propose",
+        "after": "In this paper, we propose",
+        "reason": "句首状语后加逗号"
+      },
+      {
+        "id": "E2",
+        "unit": "seg-003-s06",
+        "type": "grammar",
+        "before": "natural language understand",
+        "after": "natural language understanding",
+        "reason": "understand 应为名词 understanding"
+      },
+      {
+        "id": "E3",
+        "unit": "seg-003-s06",
+        "type": "word_choice",
+        "before": "natural langauge generation",
+        "after": "natural language generation",
+        "reason": "拼写错误 langauge→language"
+      },
+      {
+        "id": "E4",
+        "unit": "seg-003-s11",
+        "type": "terminology",
+        "before": "48 Transform layers",
+        "after": "48 Transformer layers",
+        "reason": "与引言一致，模型名用 Transformer"
+      },
+      {
+        "id": "E5",
+        "unit": "seg-005-s03",
+        "type": "word_choice",
+        "before": "ERINE",
+        "after": "ERNIE",
+        "reason": "专名拼写错误 ERINE→ERNIE"
+      },
+      {
+        "id": "E6",
+        "unit": "seg-005-s03",
+        "type": "punctuation",
+        "before": "(Sun et al., 2019) .",
+        "after": "(Sun et al., 2019).",
+        "reason": "句号前多余空格"
+      },
+      {
+        "id": "E7",
+        "unit": "seg-007-s03",
+        "type": "grammar",
+        "before": "depends on not only their contents but their relative positions",
+        "after": "depends not only on their contents but also on their relative positions",
+        "reason": "not only...but also 结构错位"
+      },
+      {
+        "id": "E8",
+        "unit": "seg-008-s13",
+        "type": "punctuation",
+        "before": "+2.3%(88.4% vs. 90.7%)",
+        "after": "+2.3% (88.4% vs. 90.7%)",
+        "reason": "% 与括号间缺空格"
+      },
+      {
+        "id": "E9",
+        "unit": "seg-008-s18",
+        "type": "punctuation",
+        "before": "0.6%(89.3% vs. 89.9%)",
+        "after": "0.6% (89.3% vs. 89.9%)",
+        "reason": "% 与括号间缺空格"
+      }
+    ],
+    "protected_spans": [
+      {
+        "segment": "seg-003",
+        "span": "Wang et al., 2019a",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-003",
+        "span": "v2.0",
+        "type": "number"
+      },
+      {
+        "segment": "seg-003",
+        "span": "0.9%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "90.2%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "91.1%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "2.3%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "88.4%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "90.7%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "3.6%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "83.2%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "86.8%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-003",
+        "span": "48",
+        "type": "number"
+      },
+      {
+        "segment": "seg-003",
+        "span": "1.5",
+        "type": "number"
+      },
+      {
+        "segment": "seg-003",
+        "span": "89.9",
+        "type": "number"
+      },
+      {
+        "segment": "seg-003",
+        "span": "89.8",
+        "type": "number"
+      },
+      {
+        "segment": "seg-003",
+        "span": "6",
+        "type": "number"
+      },
+      {
+        "segment": "seg-003",
+        "span": "2021",
+        "type": "number"
+      },
+      {
+        "segment": "seg-003",
+        "span": "90.3",
+        "type": "number"
+      },
+      {
+        "segment": "seg-004",
+        "span": "1",
+        "type": "number"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Vaswani et al., 2017",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Radford et al., 2019",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Brown et al., 2020",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Devlin et al., 2019",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Liu et al., 2019c",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Yang et al., 2019",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Dong et al., 2019",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Clark et al., 2020",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Raffel et al., 2020",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Liu et al., 2020",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Wang et al., 2019c",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Sun et al., 2019",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Liu et al., 2019b",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Minaee et al., 2020",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Jiang et al., 2020",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "He et al., 2019a",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "Shen et al., 2020",
+        "type": "citation"
+      },
+      {
+        "segment": "seg-005",
+        "span": "2018",
+        "type": "number"
+      },
+      {
+        "segment": "seg-008",
+        "span": "1.5B",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-008",
+        "span": "0.6%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-008",
+        "span": "89.3%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-008",
+        "span": "89.9%",
+        "type": "number_unit"
+      },
+      {
+        "segment": "seg-008",
+        "span": "21.6",
+        "type": "number"
+      },
+      {
+        "segment": "seg-008",
+        "span": "19.5",
+        "type": "number"
+      },
+      {
+        "segment": "seg-008",
+        "span": "103",
+        "type": "number"
+      },
+      {
+        "segment": "seg-008",
+        "span": "11",
+        "type": "number"
+      }
+    ],
+    "term_table": [
+      {
+        "source": [
+          "DeBERTa"
+        ],
+        "target": [
+          "DeBERTa"
+        ],
+        "domain": "model",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 18,
+        "hits_polished": 18,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "BERT"
+        ],
+        "target": [
+          "BERT"
+        ],
+        "domain": "model",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 7,
+        "hits_polished": 7,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "RoBERTa"
+        ],
+        "target": [
+          "RoBERTa"
+        ],
+        "domain": "model",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 4,
+        "hits_polished": 4,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "Transformer"
+        ],
+        "target": [
+          "Transformer"
+        ],
+        "domain": "architecture",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 4,
+        "hits_polished": 5,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "GPT"
+        ],
+        "target": [
+          "GPT"
+        ],
+        "domain": "model",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 1,
+        "hits_polished": 1,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "XLNet"
+        ],
+        "target": [
+          "XLNet"
+        ],
+        "domain": "model",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 1,
+        "hits_polished": 1,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "ELECTRA"
+        ],
+        "target": [
+          "ELECTRA"
+        ],
+        "domain": "model",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 1,
+        "hits_polished": 1,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "T5"
+        ],
+        "target": [
+          "T5"
+        ],
+        "domain": "model",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 2,
+        "hits_polished": 2,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "SuperGLUE"
+        ],
+        "target": [
+          "SuperGLUE"
+        ],
+        "domain": "benchmark",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 4,
+        "hits_polished": 4,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "MNLI"
+        ],
+        "target": [
+          "MNLI"
+        ],
+        "domain": "benchmark",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 2,
+        "hits_polished": 2,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "SQuAD"
+        ],
+        "target": [
+          "SQuAD"
+        ],
+        "domain": "benchmark",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 2,
+        "hits_polished": 2,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "RACE"
+        ],
+        "target": [
+          "RACE"
+        ],
+        "domain": "benchmark",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 2,
+        "hits_polished": 2,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "NLP"
+        ],
+        "target": [
+          "NLP"
+        ],
+        "domain": "field",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 5,
+        "hits_polished": 5,
+        "consistent": true,
+        "default": false
+      },
+      {
+        "source": [
+          "MLM"
+        ],
+        "target": [
+          "MLM"
+        ],
+        "domain": "method",
+        "first_use": "",
+        "status": "locked",
+        "hits_original": 3,
+        "hits_polished": 3,
+        "consistent": true,
+        "default": false
+      }
+    ],
+    "coverage": {
+      "segments_total": 8,
+      "segments_polished": 8,
+      "changes": 9,
+      "fail_count": 0,
+      "glossary_terms": 16,
+      "warnings": 0
+    }
+  },
+  "evidence": [
+    {
+      "id": "E1",
+      "claim": "修改 seg-003-s02（punctuation）",
+      "quote": "In this paper we propose",
+      "source": "material",
+      "locator": {
+        "position": "seg-003-s02"
+      },
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "E2",
+      "claim": "修改 seg-003-s06（grammar）",
+      "quote": "natural language understand",
+      "source": "material",
+      "locator": {
+        "position": "seg-003-s06"
+      },
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "E3",
+      "claim": "修改 seg-003-s06（word_choice）",
+      "quote": "natural langauge generation",
+      "source": "material",
+      "locator": {
+        "position": "seg-003-s06"
+      },
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "E4",
+      "claim": "修改 seg-003-s11（terminology）",
+      "quote": "48 Transform layers",
+      "source": "material",
+      "locator": {
+        "position": "seg-003-s11"
+      },
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "E5",
+      "claim": "修改 seg-005-s03（word_choice）",
+      "quote": "ERINE",
+      "source": "material",
+      "locator": {
+        "position": "seg-005-s03"
+      },
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "E6",
+      "claim": "修改 seg-005-s03（punctuation）",
+      "quote": "(Sun et al., 2019) .",
+      "source": "material",
+      "locator": {
+        "position": "seg-005-s03"
+      },
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "E7",
+      "claim": "修改 seg-007-s03（grammar）",
+      "quote": "depends on not only their contents but their relative positions",
+      "source": "material",
+      "locator": {
+        "position": "seg-007-s03"
+      },
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "E8",
+      "claim": "修改 seg-008-s13（punctuation）",
+      "quote": "+2.3%(88.4% vs. 90.7%)",
+      "source": "material",
+      "locator": {
+        "position": "seg-008-s13"
+      },
+      "kind": "direct",
+      "verified": true
+    },
+    {
+      "id": "E9",
+      "claim": "修改 seg-008-s18（punctuation）",
+      "quote": "0.6%(89.3% vs. 89.9%)",
+      "source": "material",
+      "locator": {
+        "position": "seg-008-s18"
+      },
+      "kind": "direct",
+      "verified": true
+    }
+  ],
+  "sources": [
+    {
+      "id": "S1",
+      "file": "/bohr-workspace/session-files/c8a3af82-e684-4d6a-9e2f-9ba4ef7aa2b4/skill-tests3/writing02/input-r7/draft.md",
+      "kind": "file",
+      "segments": 8,
+      "sentences": 46,
+      "protected_spans": 63,
+      "readable": true
+    }
+  ],
+  "coverage": {
+    "segments_total": 8,
+    "segments_polished": 8,
+    "changes": 9,
+    "fail_count": 0,
+    "glossary_terms": 16,
+    "warnings": 0
+  },
+  "verification": {
+    "checks": [
+      {
+        "id": "seg-001",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-002",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-003",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-004",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-005",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-006",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-007",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-008",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-003-s02",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-003-s06",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-003-s06",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-003-s11",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-005-s03",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-005-s03",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-007-s03",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-008-s13",
+        "pass": true,
+        "problems": []
+      },
+      {
+        "id": "seg-008-s18",
+        "pass": true,
+        "problems": []
+      }
+    ],
+    "fail_count": 0,
+    "warn_count": 0,
+    "selftest": {
+      "cases": 21,
+      "caught": [
+        "number_tampering",
+        "unit_change",
+        "hedge_strengthening",
+        "hedge_weakening",
+        "citation_deletion",
+        "figure_ref_change",
+        "math_change",
+        "negation_removal",
+        "cjk_hedge_strengthening",
+        "cjk_hedge_weakening",
+        "cjk_negation_removal",
+        "cjk_number_tampering",
+        "percent_tampering",
+        "slash_pair_tampering",
+        "version_tampering",
+        "storage_unit_tampering_b",
+        "storage_unit_tampering_gb",
+        "storage_unit_tampering_mb",
+        "storage_unit_tampering_tb",
+        "thousands_comma_tampering",
+        "comma_multiplier_tampering"
+      ],
+      "missed": [],
+      "caught_count": 21,
+      "detection_cases": 8,
+      "detection_ok": [
+        "number_unit_percent",
+        "number_unit_suffix",
+        "slash_pair_units",
+        "slash_pair_versions",
+        "version_standalone",
+        "year_letter_in_citation",
+        "number_unit_storage",
+        "number_thousands_comma"
+      ],
+      "detection_failed": [],
+      "genre_cases": 3,
+      "genre_ok": [
+        "genre_journal_outranks_abstract",
+        "genre_abstract_task",
+        "genre_abstract_title_word"
+      ],
+      "genre_failed": [],
+      "repair_cases": 1,
+      "repair_ok": [
+        "storage_and_commas_verify_repair"
+      ],
+      "repair_failed": [],
+      "all_passed": true
+    }
+  },
+  "uncertainty": [],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [
+    {
+      "position": "seg-003-s02",
+      "original": "In this paper we propose",
+      "revised": "In this paper, we propose",
+      "type": "punctuation",
+      "reason": "句首状语后加逗号"
+    },
+    {
+      "position": "seg-003-s06",
+      "original": "natural language understand",
+      "revised": "natural language understanding",
+      "type": "grammar",
+      "reason": "understand 应为名词 understanding"
+    },
+    {
+      "position": "seg-003-s06",
+      "original": "natural langauge generation",
+      "revised": "natural language generation",
+      "type": "word_choice",
+      "reason": "拼写错误 langauge→language"
+    },
+    {
+      "position": "seg-003-s11",
+      "original": "48 Transform layers",
+      "revised": "48 Transformer layers",
+      "type": "terminology",
+      "reason": "与引言一致，模型名用 Transformer"
+    },
+    {
+      "position": "seg-005-s03",
+      "original": "ERINE",
+      "revised": "ERNIE",
+      "type": "word_choice",
+      "reason": "专名拼写错误 ERINE→ERNIE"
+    },
+    {
+      "position": "seg-005-s03",
+      "original": "(Sun et al., 2019) .",
+      "revised": "(Sun et al., 2019).",
+      "type": "punctuation",
+      "reason": "句号前多余空格"
+    },
+    {
+      "position": "seg-007-s03",
+      "original": "depends on not only their contents but their relative positions",
+      "revised": "depends not only on their contents but also on their relative positions",
+      "type": "grammar",
+      "reason": "not only...but also 结构错位"
+    },
+    {
+      "position": "seg-008-s13",
+      "original": "+2.3%(88.4% vs. 90.7%)",
+      "revised": "+2.3% (88.4% vs. 90.7%)",
+      "type": "punctuation",
+      "reason": "% 与括号间缺空格"
+    },
+    {
+      "position": "seg-008-s18",
+      "original": "0.6%(89.3% vs. 89.9%)",
+      "revised": "0.6% (89.3% vs. 89.9%)",
+      "type": "punctuation",
+      "reason": "% 与括号间缺空格"
+    }
+  ],
+  "runtime": {
+    "requests": 0,
+    "elapsed_seconds": 0.8,
+    "script_versions": {
+      "polish": "1.3.3",
+      "checks": "1.3.3",
+      "common": "1.3.3"
+    }
+  },
+  "output_contract": {
+    "case_id": "string",
+    "status": "string",
+    "summary": "string",
+    "artifacts": "array",
+    "primary_result": "object",
+    "verification": "object",
+    "coverage": "object"
+  },
+  "missing_information": []
+}

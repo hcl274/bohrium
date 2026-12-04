@@ -1,0 +1,8 @@
+{
+  "_note": "术语表示例：运行时优先读 case.json 内嵌的 glossary/terms/term_table；本文件为无内嵌术语表时的兜底。status=locked 的 target 全篇回扫一致；full/abbr 用于缩写首次出现检查。",
+  "glossary": [
+    {"source": "阅读顺序", "target": "reading order", "domain": "文档分析", "first_use": "引言", "status": "locked"},
+    {"source": ["reading order", "reading-order"], "target": "reading order", "domain": "文档分析", "status": "locked"},
+    {"full": "reading order", "abbr": "RO", "domain": "文档分析", "status": "open"}
+  ]
+}

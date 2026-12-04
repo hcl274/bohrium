@@ -1,0 +1,21 @@
+{
+  "checks": [
+    {
+      "id": "seg-001",
+      "pass": true,
+      "problems": []
+    }
+  ],
+  "fail_count": 0,
+  "warn_count": 0,
+  "segments_total": 1,
+  "segments_polished": 1,
+  "changes_count": 0,
+  "glossary_terms": 16,
+  "issues": [],
+  "warnings": [],
+  "reverted_segments": [],
+  "reverted_sentences": [
+    "seg-001-s01"
+  ]
+}

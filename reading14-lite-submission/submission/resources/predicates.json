@@ -1,0 +1,21 @@
+{
+  "_note": "受控关系词表：断言 predicate 只能取下列值，保证关系判定可复核。",
+  "predicates": {
+    "proposes": "提出方法/框架/假设",
+    "reports": "报告结果/数据/观察",
+    "achieves": "取得性能/指标",
+    "outperforms": "优于（基准/对照）",
+    "improves": "改进（相对）",
+    "reduces": "降低（误差/成本）",
+    "uses": "使用（方法/数据）",
+    "consists_of": "由...组成/包含",
+    "demonstrates": "证明/表明",
+    "finds": "发现",
+    "measures": "测量/评估",
+    "compares": "比较",
+    "causes": "导致/引起",
+    "requires": "需要/依赖",
+    "is_limited_by": "受限于",
+    "generalizes_to": "泛化到"
+  }
+}

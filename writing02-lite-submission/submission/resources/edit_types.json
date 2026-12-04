@@ -1,0 +1,14 @@
+{
+  "_note": "修改类型受控词表：changes[].type 只能取下列值，保证修改记录可复核。",
+  "edit_types": {
+    "grammar": "语法（主谓一致/时态/语态/冠词/介词/单复数）",
+    "punctuation": "标点",
+    "word_choice": "用词/搭配",
+    "sentence_structure": "句式/长句切分/悬垂修饰",
+    "terminology": "术语统一",
+    "register": "语域/语气（口语化/宣传化/绝对化）",
+    "redundancy": "冗余/名词化/直译腔",
+    "logic_connector": "逻辑连接词",
+    "format": "格式（大小写/连字符/编号样式）"
+  }
+}

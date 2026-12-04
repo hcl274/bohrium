@@ -1,0 +1,823 @@
+{
+  "source": "/bohr-workspace/session-files/c8a3af82-e684-4d6a-9e2f-9ba4ef7aa2b4/skill-tests3/writing02/input-r7/draft.md",
+  "segments": [
+    {
+      "id": "seg-001",
+      "text": "# DeBERTa: Decoding-enhanced BERT with Disentangled Attention",
+      "sentences": [
+        {
+          "id": "seg-001-s01",
+          "text": "# DeBERTa: Decoding-enhanced BERT with Disentangled Attention",
+          "protected": []
+        }
+      ],
+      "protected": []
+    },
+    {
+      "id": "seg-002",
+      "text": "## Abstract",
+      "sentences": [
+        {
+          "id": "seg-002-s01",
+          "text": "## Abstract",
+          "protected": []
+        }
+      ],
+      "protected": []
+    },
+    {
+      "id": "seg-003",
+      "text": "Recent progress in pre-trained neural language models has significantly improved the performance of many natural language processing (NLP) tasks. In this paper we propose a new model architecture DeBERTa (Decoding-enhanced BERT with disentangled attention) that improves the BERT and RoBERTa models using two novel techniques. The first is the disentangled attention mechanism, where each word is represented using two vectors that encode its content and position, respectively, and the attention weights among words are computed using disentangled matrices on their contents and relative positions, respectively. Second, an enhanced mask decoder is used to incorporate absolute positions in the decoding layer to predict the masked tokens in model pre-training. In addition, a new virtual adversarial training method is used for fine-tuning to improve models' generalization. We show that these techniques significantly improve the efficiency of model pre-training and the performance of both natural language understand (NLU) and natural langauge generation (NLG) downstream tasks. Compared to RoBERTa-Large, a DeBERTa model trained on half of the training data performs consistently better on a wide range of NLP tasks, achieving improvements on MNLI by +0.9% (90.2% vs. 91.1%), on SQuAD v2.0 by +2.3% (88.4% vs. 90.7%) and RACE by +3.6% (83.2% vs. 86.8%). Notably, we scale up DeBERTa by training a larger version that consists of 48 Transform layers with 1.5 billion parameters. The significant performance boost makes the single DeBERTa model surpass the human performance on the SuperGLUE benchmark (Wang et al., 2019a) for the first time in terms of macro-average score (89.9 versus 89.8), and the ensemble DeBERTa model sits atop the SuperGLUE leaderboard as of January 6, 2021, outperforming the human baseline by a decent margin (90.3 versus 89.8). The pre-trained DeBERTa models and the source code were released at https://github.com/microsoft/DeBERTa.",
+      "sentences": [
+        {
+          "id": "seg-003-s01",
+          "text": "Recent progress in pre-trained neural language models has significantly improved the performance of many natural language processing (NLP) tasks.",
+          "protected": []
+        },
+        {
+          "id": "seg-003-s02",
+          "text": "In this paper we propose a new model architecture DeBERTa (Decoding-enhanced BERT with disentangled attention) that improves the BERT and RoBERTa models using two novel techniques.",
+          "protected": []
+        },
+        {
+          "id": "seg-003-s03",
+          "text": "The first is the disentangled attention mechanism, where each word is represented using two vectors that encode its content and position, respectively, and the attention weights among words are computed using disentangled matrices on their contents and relative positions, respectively.",
+          "protected": []
+        },
+        {
+          "id": "seg-003-s04",
+          "text": "Second, an enhanced mask decoder is used to incorporate absolute positions in the decoding layer to predict the masked tokens in model pre-training.",
+          "protected": []
+        },
+        {
+          "id": "seg-003-s05",
+          "text": "In addition, a new virtual adversarial training method is used for fine-tuning to improve models' generalization.",
+          "protected": []
+        },
+        {
+          "id": "seg-003-s06",
+          "text": "We show that these techniques significantly improve the efficiency of model pre-training and the performance of both natural language understand (NLU) and natural langauge generation (NLG) downstream tasks.",
+          "protected": []
+        },
+        {
+          "id": "seg-003-s07",
+          "text": "Compared to RoBERTa-Large, a DeBERTa model trained on half of the training data performs consistently better on a wide range of NLP tasks, achieving improvements on MNLI by +0.9% (90.2% vs.",
+          "protected": [
+            {
+              "span": "0.9%",
+              "type": "number_unit"
+            },
+            {
+              "span": "90.2%",
+              "type": "number_unit"
+            }
+          ]
+        },
+        {
+          "id": "seg-003-s08",
+          "text": "91.1%), on SQuAD v2.0 by +2.3% (88.4% vs.",
+          "protected": [
+            {
+              "span": "v2.0",
+              "type": "number"
+            },
+            {
+              "span": "91.1%",
+              "type": "number_unit"
+            },
+            {
+              "span": "2.3%",
+              "type": "number_unit"
+            },
+            {
+              "span": "88.4%",
+              "type": "number_unit"
+            }
+          ]
+        },
+        {
+          "id": "seg-003-s09",
+          "text": "90.7%) and RACE by +3.6% (83.2% vs.",
+          "protected": [
+            {
+              "span": "90.7%",
+              "type": "number_unit"
+            },
+            {
+              "span": "3.6%",
+              "type": "number_unit"
+            },
+            {
+              "span": "83.2%",
+              "type": "number_unit"
+            }
+          ]
+        },
+        {
+          "id": "seg-003-s10",
+          "text": "86.8%).",
+          "protected": [
+            {
+              "span": "86.8%",
+              "type": "number_unit"
+            }
+          ]
+        },
+        {
+          "id": "seg-003-s11",
+          "text": "Notably, we scale up DeBERTa by training a larger version that consists of 48 Transform layers with 1.5 billion parameters.",
+          "protected": [
+            {
+              "span": "48",
+              "type": "number"
+            },
+            {
+              "span": "1.5",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "id": "seg-003-s12",
+          "text": "The significant performance boost makes the single DeBERTa model surpass the human performance on the SuperGLUE benchmark (Wang et al., 2019a) for the first time in terms of macro-average score (89.9 versus 89.8), and the ensemble DeBERTa model sits atop the SuperGLUE leaderboard as of January 6, 2021, outperforming the human baseline by a decent margin (90.3 versus 89.8).",
+          "protected": [
+            {
+              "span": "Wang et al., 2019a",
+              "type": "citation"
+            },
+            {
+              "span": "89.9",
+              "type": "number"
+            },
+            {
+              "span": "89.8",
+              "type": "number"
+            },
+            {
+              "span": "6",
+              "type": "number"
+            },
+            {
+              "span": "2021",
+              "type": "number"
+            },
+            {
+              "span": "90.3",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "id": "seg-003-s13",
+          "text": "The pre-trained DeBERTa models and the source code were released at https://github.com/microsoft/DeBERTa.",
+          "protected": []
+        }
+      ],
+      "protected": [
+        {
+          "span": "Wang et al., 2019a",
+          "type": "citation"
+        },
+        {
+          "span": "v2.0",
+          "type": "number"
+        },
+        {
+          "span": "0.9%",
+          "type": "number_unit"
+        },
+        {
+          "span": "90.2%",
+          "type": "number_unit"
+        },
+        {
+          "span": "91.1%",
+          "type": "number_unit"
+        },
+        {
+          "span": "2.3%",
+          "type": "number_unit"
+        },
+        {
+          "span": "88.4%",
+          "type": "number_unit"
+        },
+        {
+          "span": "90.7%",
+          "type": "number_unit"
+        },
+        {
+          "span": "3.6%",
+          "type": "number_unit"
+        },
+        {
+          "span": "83.2%",
+          "type": "number_unit"
+        },
+        {
+          "span": "86.8%",
+          "type": "number_unit"
+        },
+        {
+          "span": "48",
+          "type": "number"
+        },
+        {
+          "span": "1.5",
+          "type": "number"
+        },
+        {
+          "span": "89.9",
+          "type": "number"
+        },
+        {
+          "span": "89.8",
+          "type": "number"
+        },
+        {
+          "span": "6",
+          "type": "number"
+        },
+        {
+          "span": "2021",
+          "type": "number"
+        },
+        {
+          "span": "90.3",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "id": "seg-004",
+      "text": "## 1 Introduction",
+      "sentences": [
+        {
+          "id": "seg-004-s01",
+          "text": "## 1 Introduction",
+          "protected": [
+            {
+              "span": "1",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "protected": [
+        {
+          "span": "1",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "id": "seg-005",
+      "text": "The Transformer has become the most effective neural network architecture for neural language modeling. Unlike recurrent neural networks (RNNs) that process text in sequence, Transformers apply self-attention to compute in parallel every word from the input text an attention weight that gauges the influence each word has on another, thus allowing for much more parallelization than RNNs for large-scale model training (Vaswani et al., 2017). Since 2018, we have seen the rise of a set of large-scale Transformer-based Pre-trained Language Models (PLMs), such as GPT (Radford et al., 2019; Brown et al., 2020), BERT (Devlin et al., 2019), RoBERTa (Liu et al., 2019c), XLNet (Yang et al., 2019), UniLM (Dong et al., 2019), ELECTRA (Clark et al., 2020), T5 (Raffel et al., 2020), ALUM (Liu et al., 2020), StructBERT (Wang et al., 2019c) and ERINE (Sun et al., 2019) . These PLMs have been fine-tuned using task-specific labels and created new state of the art in many downstream natural language processing (NLP) tasks (Liu et al., 2019b; Minaee et al., 2020; Jiang et al., 2020; He et al., 2019a;b; Shen et al., 2020).",
+      "sentences": [
+        {
+          "id": "seg-005-s01",
+          "text": "The Transformer has become the most effective neural network architecture for neural language modeling.",
+          "protected": []
+        },
+        {
+          "id": "seg-005-s02",
+          "text": "Unlike recurrent neural networks (RNNs) that process text in sequence, Transformers apply self-attention to compute in parallel every word from the input text an attention weight that gauges the influence each word has on another, thus allowing for much more parallelization than RNNs for large-scale model training (Vaswani et al., 2017).",
+          "protected": [
+            {
+              "span": "Vaswani et al., 2017",
+              "type": "citation"
+            }
+          ]
+        },
+        {
+          "id": "seg-005-s03",
+          "text": "Since 2018, we have seen the rise of a set of large-scale Transformer-based Pre-trained Language Models (PLMs), such as GPT (Radford et al., 2019; Brown et al., 2020), BERT (Devlin et al., 2019), RoBERTa (Liu et al., 2019c), XLNet (Yang et al., 2019), UniLM (Dong et al., 2019), ELECTRA (Clark et al., 2020), T5 (Raffel et al., 2020), ALUM (Liu et al., 2020), StructBERT (Wang et al., 2019c) and ERINE (Sun et al., 2019) .",
+          "protected": [
+            {
+              "span": "Radford et al., 2019",
+              "type": "citation"
+            },
+            {
+              "span": "Brown et al., 2020",
+              "type": "citation"
+            },
+            {
+              "span": "Devlin et al., 2019",
+              "type": "citation"
+            },
+            {
+              "span": "Liu et al., 2019c",
+              "type": "citation"
+            },
+            {
+              "span": "Yang et al., 2019",
+              "type": "citation"
+            },
+            {
+              "span": "Dong et al., 2019",
+              "type": "citation"
+            },
+            {
+              "span": "Clark et al., 2020",
+              "type": "citation"
+            },
+            {
+              "span": "Raffel et al., 2020",
+              "type": "citation"
+            },
+            {
+              "span": "Liu et al., 2020",
+              "type": "citation"
+            },
+            {
+              "span": "Wang et al., 2019c",
+              "type": "citation"
+            },
+            {
+              "span": "Sun et al., 2019",
+              "type": "citation"
+            },
+            {
+              "span": "2018",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "id": "seg-005-s04",
+          "text": "These PLMs have been fine-tuned using task-specific labels and created new state of the art in many downstream natural language processing (NLP) tasks (Liu et al., 2019b; Minaee et al., 2020; Jiang et al., 2020; He et al., 2019a;b; Shen et al., 2020).",
+          "protected": [
+            {
+              "span": "Liu et al., 2019b",
+              "type": "citation"
+            },
+            {
+              "span": "Minaee et al., 2020",
+              "type": "citation"
+            },
+            {
+              "span": "Jiang et al., 2020",
+              "type": "citation"
+            },
+            {
+              "span": "He et al., 2019a",
+              "type": "citation"
+            },
+            {
+              "span": "Shen et al., 2020",
+              "type": "citation"
+            }
+          ]
+        }
+      ],
+      "protected": [
+        {
+          "span": "Vaswani et al., 2017",
+          "type": "citation"
+        },
+        {
+          "span": "Radford et al., 2019",
+          "type": "citation"
+        },
+        {
+          "span": "Brown et al., 2020",
+          "type": "citation"
+        },
+        {
+          "span": "Devlin et al., 2019",
+          "type": "citation"
+        },
+        {
+          "span": "Liu et al., 2019c",
+          "type": "citation"
+        },
+        {
+          "span": "Yang et al., 2019",
+          "type": "citation"
+        },
+        {
+          "span": "Dong et al., 2019",
+          "type": "citation"
+        },
+        {
+          "span": "Clark et al., 2020",
+          "type": "citation"
+        },
+        {
+          "span": "Raffel et al., 2020",
+          "type": "citation"
+        },
+        {
+          "span": "Liu et al., 2020",
+          "type": "citation"
+        },
+        {
+          "span": "Wang et al., 2019c",
+          "type": "citation"
+        },
+        {
+          "span": "Sun et al., 2019",
+          "type": "citation"
+        },
+        {
+          "span": "Liu et al., 2019b",
+          "type": "citation"
+        },
+        {
+          "span": "Minaee et al., 2020",
+          "type": "citation"
+        },
+        {
+          "span": "Jiang et al., 2020",
+          "type": "citation"
+        },
+        {
+          "span": "He et al., 2019a",
+          "type": "citation"
+        },
+        {
+          "span": "Shen et al., 2020",
+          "type": "citation"
+        },
+        {
+          "span": "2018",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "id": "seg-006",
+      "text": "In this paper, we propose a new Transformer-based neural language model DeBERTa (Decoding-enhanced BERT with disentangled attention), which improves previous state-of-the-art PLMs using two novel techniques: a disentangled attention mechanism, and an enhanced mask decoder.",
+      "sentences": [
+        {
+          "id": "seg-006-s01",
+          "text": "In this paper, we propose a new Transformer-based neural language model DeBERTa (Decoding-enhanced BERT with disentangled attention), which improves previous state-of-the-art PLMs using two novel techniques: a disentangled attention mechanism, and an enhanced mask decoder.",
+          "protected": []
+        }
+      ],
+      "protected": []
+    },
+    {
+      "id": "seg-007",
+      "text": "Disentangled attention. Unlike BERT where each word in the input layer is represented using a vector which is the sum of its word (content) embedding and position embedding, each word in DeBERTa is represented using two vectors that encode its content and position, respectively, and the attention weights among words are computed using disentangled matrices based on their contents and relative positions, respectively. This is motivated by the observation that the attention weight of a word pair depends on not only their contents but their relative positions. For example, the dependency between the words \"deep\" and \"learning\" is much stronger when they occur next to each other than when they occur in different sentences.",
+      "sentences": [
+        {
+          "id": "seg-007-s01",
+          "text": "Disentangled attention.",
+          "protected": []
+        },
+        {
+          "id": "seg-007-s02",
+          "text": "Unlike BERT where each word in the input layer is represented using a vector which is the sum of its word (content) embedding and position embedding, each word in DeBERTa is represented using two vectors that encode its content and position, respectively, and the attention weights among words are computed using disentangled matrices based on their contents and relative positions, respectively.",
+          "protected": []
+        },
+        {
+          "id": "seg-007-s03",
+          "text": "This is motivated by the observation that the attention weight of a word pair depends on not only their contents but their relative positions.",
+          "protected": []
+        },
+        {
+          "id": "seg-007-s04",
+          "text": "For example, the dependency between the words \"deep\" and \"learning\" is much stronger when they occur next to each other than when they occur in different sentences.",
+          "protected": []
+        }
+      ],
+      "protected": []
+    },
+    {
+      "id": "seg-008",
+      "text": "Enhanced mask decoder. Like BERT, DeBERTa is pre-trained using masked language modeling (MLM). MLM is a fill-in-the-blank task, where a model is taught to use the words surrounding a mask token to predict what the masked word should be. DeBERTa uses the content and position information of the context words for MLM. The disentangled attention mechanism already considers the contents and relative positions of the context words, but not the absolute positions of these words, which in many cases are crucial for the prediction. Consider the sentence \"a new store opened beside the new mall\" with the italicized words \"store\" and \"mall\" masked for prediction. Although the local contexts of the two words are similar, they play different syntactic roles in the sentence. (Here, the subject of the sentence is \"store\" not \"mall,\" for example.) These syntactical nuances depend, to a large degree, upon the words' absolute positions in the sentence, and so it is important to account for a word's absolute position in the language modeling process. DeBERTa incorporates absolute word position embeddings right before the softmax layer where the model decodes the masked words based on the aggregated contextual embeddings of word contents and positions. In addition, we propose a new virtual adversarial training method for fine-tuning PLMs to downstream NLP tasks. The method is effective in improving models' generalization. We show through a comprehensive empirical study that these techniques substantially improve the efficiency of pre-training and the performance of downstream tasks. In the NLU tasks, compared to RoBERTa-Large, a DeBERTa model trained on half the training data performs consistently better on a wide range of NLP tasks, achieving improvements on MNLI by +0.9% (90.2% vs. 91.1%), on SQuAD v2.0 by +2.3%(88.4% vs. 90.7%), and RACE by +3.6% (83.2% vs. 86.8%). In the NLG tasks, DeBERTa reduces the perplexity from 21.6 to 19.5 on the Wikitext-103 dataset. We further scale up DeBERTa by pre-training a larger model that consists of 48 Transformer layers with 1.5 billion parameters. The single 1.5B-parameter DeBERTa model substantially outperforms T5 with 11 billion parameters on the SuperGLUE benchmark (Wang et al., 2019a) by 0.6%(89.3% vs. 89.9%), and surpasses the human baseline (89.9 vs. 89.8) for the first time. The ensemble DeBERTa model sits atop the SuperGLUE leaderboard as of January 6, 2021, outperforming the human baseline by a decent margin (90.3 versus 89.8).",
+      "sentences": [
+        {
+          "id": "seg-008-s01",
+          "text": "Enhanced mask decoder.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s02",
+          "text": "Like BERT, DeBERTa is pre-trained using masked language modeling (MLM).",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s03",
+          "text": "MLM is a fill-in-the-blank task, where a model is taught to use the words surrounding a mask token to predict what the masked word should be.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s04",
+          "text": "DeBERTa uses the content and position information of the context words for MLM.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s05",
+          "text": "The disentangled attention mechanism already considers the contents and relative positions of the context words, but not the absolute positions of these words, which in many cases are crucial for the prediction.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s06",
+          "text": "Consider the sentence \"a new store opened beside the new mall\" with the italicized words \"store\" and \"mall\" masked for prediction.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s07",
+          "text": "Although the local contexts of the two words are similar, they play different syntactic roles in the sentence. (Here, the subject of the sentence is \"store\" not \"mall,\" for example.) These syntactical nuances depend, to a large degree, upon the words' absolute positions in the sentence, and so it is important to account for a word's absolute position in the language modeling process.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s08",
+          "text": "DeBERTa incorporates absolute word position embeddings right before the softmax layer where the model decodes the masked words based on the aggregated contextual embeddings of word contents and positions.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s09",
+          "text": "In addition, we propose a new virtual adversarial training method for fine-tuning PLMs to downstream NLP tasks.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s10",
+          "text": "The method is effective in improving models' generalization.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s11",
+          "text": "We show through a comprehensive empirical study that these techniques substantially improve the efficiency of pre-training and the performance of downstream tasks.",
+          "protected": []
+        },
+        {
+          "id": "seg-008-s12",
+          "text": "In the NLU tasks, compared to RoBERTa-Large, a DeBERTa model trained on half the training data performs consistently better on a wide range of NLP tasks, achieving improvements on MNLI by +0.9% (90.2% vs.",
+          "protected": [
+            {
+              "span": "0.9%",
+              "type": "number_unit"
+            },
+            {
+              "span": "90.2%",
+              "type": "number_unit"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s13",
+          "text": "91.1%), on SQuAD v2.0 by +2.3%(88.4% vs.",
+          "protected": [
+            {
+              "span": "v2.0",
+              "type": "number"
+            },
+            {
+              "span": "91.1%",
+              "type": "number_unit"
+            },
+            {
+              "span": "2.3%",
+              "type": "number_unit"
+            },
+            {
+              "span": "88.4%",
+              "type": "number_unit"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s14",
+          "text": "90.7%), and RACE by +3.6% (83.2% vs.",
+          "protected": [
+            {
+              "span": "90.7%",
+              "type": "number_unit"
+            },
+            {
+              "span": "3.6%",
+              "type": "number_unit"
+            },
+            {
+              "span": "83.2%",
+              "type": "number_unit"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s15",
+          "text": "86.8%).",
+          "protected": [
+            {
+              "span": "86.8%",
+              "type": "number_unit"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s16",
+          "text": "In the NLG tasks, DeBERTa reduces the perplexity from 21.6 to 19.5 on the Wikitext-103 dataset.",
+          "protected": [
+            {
+              "span": "21.6",
+              "type": "number"
+            },
+            {
+              "span": "19.5",
+              "type": "number"
+            },
+            {
+              "span": "103",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s17",
+          "text": "We further scale up DeBERTa by pre-training a larger model that consists of 48 Transformer layers with 1.5 billion parameters.",
+          "protected": [
+            {
+              "span": "48",
+              "type": "number"
+            },
+            {
+              "span": "1.5",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s18",
+          "text": "The single 1.5B-parameter DeBERTa model substantially outperforms T5 with 11 billion parameters on the SuperGLUE benchmark (Wang et al., 2019a) by 0.6%(89.3% vs.",
+          "protected": [
+            {
+              "span": "Wang et al., 2019a",
+              "type": "citation"
+            },
+            {
+              "span": "1.5B",
+              "type": "number_unit"
+            },
+            {
+              "span": "0.6%",
+              "type": "number_unit"
+            },
+            {
+              "span": "89.3%",
+              "type": "number_unit"
+            },
+            {
+              "span": "11",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s19",
+          "text": "89.9%), and surpasses the human baseline (89.9 vs.",
+          "protected": [
+            {
+              "span": "89.9%",
+              "type": "number_unit"
+            },
+            {
+              "span": "89.9",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s20",
+          "text": "89.8) for the first time.",
+          "protected": [
+            {
+              "span": "89.8",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "id": "seg-008-s21",
+          "text": "The ensemble DeBERTa model sits atop the SuperGLUE leaderboard as of January 6, 2021, outperforming the human baseline by a decent margin (90.3 versus 89.8).",
+          "protected": [
+            {
+              "span": "6",
+              "type": "number"
+            },
+            {
+              "span": "2021",
+              "type": "number"
+            },
+            {
+              "span": "90.3",
+              "type": "number"
+            },
+            {
+              "span": "89.8",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "protected": [
+        {
+          "span": "Wang et al., 2019a",
+          "type": "citation"
+        },
+        {
+          "span": "v2.0",
+          "type": "number"
+        },
+        {
+          "span": "0.9%",
+          "type": "number_unit"
+        },
+        {
+          "span": "90.2%",
+          "type": "number_unit"
+        },
+        {
+          "span": "91.1%",
+          "type": "number_unit"
+        },
+        {
+          "span": "2.3%",
+          "type": "number_unit"
+        },
+        {
+          "span": "88.4%",
+          "type": "number_unit"
+        },
+        {
+          "span": "90.7%",
+          "type": "number_unit"
+        },
+        {
+          "span": "3.6%",
+          "type": "number_unit"
+        },
+        {
+          "span": "83.2%",
+          "type": "number_unit"
+        },
+        {
+          "span": "86.8%",
+          "type": "number_unit"
+        },
+        {
+          "span": "1.5B",
+          "type": "number_unit"
+        },
+        {
+          "span": "0.6%",
+          "type": "number_unit"
+        },
+        {
+          "span": "89.3%",
+          "type": "number_unit"
+        },
+        {
+          "span": "89.9%",
+          "type": "number_unit"
+        },
+        {
+          "span": "21.6",
+          "type": "number"
+        },
+        {
+          "span": "19.5",
+          "type": "number"
+        },
+        {
+          "span": "103",
+          "type": "number"
+        },
+        {
+          "span": "48",
+          "type": "number"
+        },
+        {
+          "span": "1.5",
+          "type": "number"
+        },
+        {
+          "span": "11",
+          "type": "number"
+        },
+        {
+          "span": "89.9",
+          "type": "number"
+        },
+        {
+          "span": "89.8",
+          "type": "number"
+        },
+        {
+          "span": "6",
+          "type": "number"
+        },
+        {
+          "span": "2021",
+          "type": "number"
+        },
+        {
+          "span": "90.3",
+          "type": "number"
+        }
+      ]
+    }
+  ]
+}

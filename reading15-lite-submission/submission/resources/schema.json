@@ -1,0 +1,50 @@
+{
+  "schema_version": "kg/v1",
+  "description": "文献知识图谱：nodes / edges / alignments / queries，均带 source_id + paragraph_id + 逐字 quote。",
+  "node": {
+    "required_fields": ["id", "name", "type", "source_id", "paragraph_id", "quote"],
+    "fields": {
+      "id": "string 唯一（n-0001 起）",
+      "name": "string，论文中真实出现的表述（原文），非模型常识补全",
+      "type": "researcher|material|method|task|metric|conclusion（见 vocab.json）",
+      "source_id": "string，所属论文标识（来自 corpus-manifest.json 的 doi/标识）",
+      "paragraph_id": "string，JATS 段落 ID（组织方提供，非 PDF 页码）",
+      "quote": "string，原文逐字片段"
+    }
+  },
+  "edge": {
+    "required_fields": ["id", "source", "target", "relation", "direction", "source_id", "paragraph_id", "quote", "evidence_strength"],
+    "fields": {
+      "id": "string 唯一（e-0001 起）",
+      "source": "node id（关系起点）",
+      "target": "node id（关系终点）",
+      "relation": "uses|compares|outperforms|supports|contradicts|derives_from|applies_to",
+      "direction": "source -> target（方向必须与原文一致）",
+      "conditions": "string，适用条件/限定（可空）",
+      "source_id": "string，证据所在论文",
+      "paragraph_id": "string，证据所在 JATS 段落",
+      "quote": "string，支撑该边的原文逐字片段",
+      "evidence_strength": "direct|indirect（共现/综述转述/推测只能 indirect 且须标注）"
+    }
+  },
+  "alignment": {
+    "fields": {
+      "node_a": "node id",
+      "node_b": "node id",
+      "kind": "same_as|conflict|distinct",
+      "basis": "string，合并/不合并依据",
+      "evidence": "string 或 {quote, source_id, paragraph_id}，支持该判定的证据",
+      "merge_rationale": "string，跨篇 same_as 合并必填：显式记录为何两处实体是同一对象（check 对跨篇 same_as 强制要求本字段 + 可核实的 quote 证据，缺一记 missing_merge_rationale / missing_merge_evidence）"
+    },
+    "cross_paper_same_as_requirements": "kind=same_as 且 node_a/node_b 属于不同 source_id 时，merge_rationale 与 evidence{quote,source_id,paragraph_id} 均为必填，且 quote 必须逐字通过段落级校验"
+  },
+  "query": {
+    "required_fields": ["id", "question", "results"],
+    "fields": {
+      "id": "string（q1 起）",
+      "question": "string，真实可执行的查询",
+      "results": "node/edge id 列表",
+      "evidence": "支撑结果的证据列表；每条 {quote, source_id, paragraph_id[, covers]}；covers 声明该证据实际支撑的结果 id，声明后必须覆盖全部 results（否则判 query_evidence_partial_coverage）"
+    }
+  }
+}

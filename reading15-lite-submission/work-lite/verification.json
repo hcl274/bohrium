@@ -1,0 +1,205 @@
+{
+  "checks": [
+    {
+      "id": "n-1001",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1002",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1003",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1004",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1005",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1006",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1007",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1008",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2001",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2002",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2003",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2004",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2005",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2006",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2007",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2008",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-2009",
+      "kind": "node",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-1001",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-1002",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-1003",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-1004",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-2001",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-2002",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-2003",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-2004",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "e-2005",
+      "kind": "edge",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1001|n-2009",
+      "kind": "alignment",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1007|n-2008",
+      "kind": "alignment",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "n-1005|n-2005",
+      "kind": "alignment",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "q1",
+      "kind": "query",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "q2",
+      "kind": "query",
+      "pass": true,
+      "problems": []
+    },
+    {
+      "id": "q3",
+      "kind": "query",
+      "pass": true,
+      "problems": []
+    }
+  ],
+  "warnings": [],
+  "node_count": 17,
+  "edge_count": 9,
+  "alignment_count": 3,
+  "query_count": 3,
+  "source_count": 2,
+  "fail_count": 0,
+  "warn_count": 0,
+  "issues": []
+}

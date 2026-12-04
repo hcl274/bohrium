@@ -1,0 +1,67 @@
+{
+  "source": "selftest fixture",
+  "segments": [
+    {
+      "id": "seg-001",
+      "text": "The model has 175B parameters, uses 350GB of memory, reads 35MB of data, writes 1.2TB to disk, achieves 10,000× speedup, and runs on 12,288 cores.",
+      "sentences": [
+        {
+          "id": "seg-001-s01",
+          "text": "The model has 175B parameters, uses 350GB of memory, reads 35MB of data, writes 1.2TB to disk, achieves 10,000× speedup, and runs on 12,288 cores.",
+          "protected": [
+            {
+              "span": "175B",
+              "type": "number_unit"
+            },
+            {
+              "span": "350GB",
+              "type": "number_unit"
+            },
+            {
+              "span": "35MB",
+              "type": "number_unit"
+            },
+            {
+              "span": "1.2TB",
+              "type": "number_unit"
+            },
+            {
+              "span": "10,000",
+              "type": "number"
+            },
+            {
+              "span": "12,288",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "protected": [
+        {
+          "span": "175B",
+          "type": "number_unit"
+        },
+        {
+          "span": "350GB",
+          "type": "number_unit"
+        },
+        {
+          "span": "35MB",
+          "type": "number_unit"
+        },
+        {
+          "span": "1.2TB",
+          "type": "number_unit"
+        },
+        {
+          "span": "10,000",
+          "type": "number"
+        },
+        {
+          "span": "12,288",
+          "type": "number"
+        }
+      ]
+    }
+  ]
+}
