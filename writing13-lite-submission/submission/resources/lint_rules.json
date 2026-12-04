@@ -1,0 +1,12 @@
+{
+  "_note": "静态 lint 规则的文档镜像；实现位于 scripts/latex.py 的 _lint_text/cmd_lint，不在运行时读取本文件。检查前剔除未转义注释与 verbatim/lstlisting/minted/comment，递归跟随 \\input/\\include。",
+  "rules": [
+    {"id": "brace_balance", "check": "花括号 { } 数量配对（排除转义 \\{ \\}）", "fail": "brace_imbalance", "fix": "补齐/删除多余花括号"},
+    {"id": "math_inline", "check": "行内数学 $ 成对出现", "fail": "math_inline_unpaired", "fix": "补 $ 或改用 \\( \\)"},
+    {"id": "math_display", "check": "\\[ 与 \\] 数量相等", "fail": "math_display_unpaired", "fix": "配对 \\[ \\]"},
+    {"id": "undefined_ref", "check": "全工程 \\ref/\\eqref/\\pageref/\\autoref/\\nameref/\\vref/\\cref/\\Cref 均命中 \\label", "fail": "undefined_ref", "fix": "补 \\label 或改引用"},
+    {"id": "undefined_cite", "check": "常见 cite 变体按逗号拆键，逐键命中 .bib 或 \\bibitem", "fail": "undefined_cite", "fix": "补 \\bibitem 或 .bib 条目"},
+    {"id": "duplicate_label", "check": "\\label 键名全工程唯一", "fail": "duplicate_label", "fix": "改重名 label"},
+    {"id": "env_pair", "check": "\\begin{X} 与 \\end{X} 配对且不交叉", "fail": "env_mismatch/env_unclosed", "fix": "配对或补 \\end{X}"}
+  ]
+}

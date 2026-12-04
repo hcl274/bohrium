@@ -1,0 +1,40 @@
+# scientific-pdf-evidence-extractor
+
+面向“阅读01｜文献文档解析”的科研 PDF 解析 Skill。核心交付是**答完题的 `result.json`**、可回查的全文/页边侧车和带页码的结构清单；PPTX 仅为可选演示。本包不含官方案例、答案、得分或反馈。
+
+## 安装与依赖
+
+主路径只需 Python 3 标准库与 Poppler（`pdfinfo`、`pdftotext`、`pdftoppm`）。`pdftotext -bbox` 是默认后端；PyMuPDF、pdfplumber 仅在 Poppler 无文本时后备。扫描件 OCR 需要 tesseract 和相应语言包，PPT/预览才需要 python-pptx 与 LibreOffice。
+
+```bash
+export SKILL_ROOT=/skills/weekly-skill
+python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" run
+# Agent 读取 task.md、extracted_text.md 和 parsed.json，写合同答案与证据。
+python3 -B "$SKILL_ROOT/scripts/finalize.py"
+```
+
+Harbor 默认目录为 `/input`、`/app/work`、`/app/output`；本地可用 `WEEKLY_INPUT_DIR`、`WEEKLY_WORK_DIR`、`WEEKLY_OUTPUT_DIR` 隔离。只有题面要求演示时才运行 `build_deck.py`、`render_preview.py`，随后再次运行 `finalize.py`。
+
+## 输出
+
+- `result.json`：保留 17 个基础字段，并增加 `parse`、`case_status`；合同答案在 `primary_result` 和结果根各有一份，系统字段不被覆盖。
+- `primary_result.document_structure`：标题、作者、单位、摘要、章节、表、图、公式、参考文献、脚注、页眉页脚及页码的紧凑清单，直接对应“完整性”检查。
+- `primary_result.document`：完整块序列、阅读顺序、栏号与 bbox、表格网格、图注、公式片段、参考文献和 chrome 计数；正文不按节截断。
+- `extracted_text.md` / `extracted_chrome.md`：视觉顺序正文，以及页眉、页脚、页码和脚注侧车。
+- 表格保留 caption、等长 rows、跨页续表页码与关系；公式保留编号、主表达式 `text/normalized_text`、全部原片段 `raw_text` 和逐片段 `components`。多块公式不再清空主表达式，也不把拼接结果冒充完整 LaTeX。
+- `evidence`：每条答案有 `field/page/quote/locator/kind`；`finalize.py` 回查原 block、数字来源、派生算术和表格单元格。未报告答案使用显式 `absence` 证据，不用空值冒充完成。
+- `verification`：C1–C7 逐项报告 quote/页码、核心产物、合同与根镜像、结构诊断、答案证据、数字溯源、表格一致性。
+- 状态分离：`parse.status` 表示文档是否读出；`case_status` 表示合同是否答完且证据是否通过；顶层 `status` 是二者的保守组合。通用 14 类结构缺口只是诊断，不因原文没有公式或表格而误判整题失败。
+
+## 方法
+
+Poppler bbox 提供词坐标；脚本检测双栏 gutter 并按视觉顺序重排，隔离全宽前置内容和重复页边文本，识别章节、表格网格、图注、独立公式编号、脚注与参考文献续行。v1.8 起，参考文献只在 `References`/`参考文献` 章节之后抽取；正文中的 `[16]` 引用不再误判为参考文献条目。作者-年份格式按悬挂缩进拆分；小字号 `R EFERENCES` 也能识别。表格必须有 `Table N`/`表 N` 题注，或至少三个数值单元组成的网格；`Figure` 题注、作者栏和正文段落不再当作表格。扫描页在无文字层时走 300 dpi OCR，逐页记录失败。复杂嵌套表头、图片表、三栏以上版式和混合扫描页仍需渲染复核，不保证完全恢复。
+
+## 自检
+
+```bash
+python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
+R01_FORCE_PDFTOTEXT=1 python3 -B "$SKILL_ROOT/scripts/parse_pdf.py" selftest
+```
+
+`GITHUB_URL.txt` 原样保留；许可证 MIT。

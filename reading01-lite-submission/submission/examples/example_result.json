@@ -1,0 +1,291 @@
+{
+  "_note": "接口示例，非正式案例结果；所有论文文本与数值均为虚构，仅说明字段形状。",
+  "case_id": "demo-case-01",
+  "status": "ok",
+  "parse": {
+    "status": "ok",
+    "pages": 1,
+    "blocks": 2
+  },
+  "case_status": "complete",
+  "summary": "示例：单页短文已完成解析，合同答案具有直接证据；未检出结构只作为诊断警告。",
+  "artifacts": [
+    {
+      "path": "/app/output/result.json",
+      "kind": "json"
+    },
+    {
+      "path": "/app/output/extracted_text.md",
+      "kind": "markdown"
+    },
+    {
+      "path": "/app/output/extracted_chrome.md",
+      "kind": "markdown"
+    }
+  ],
+  "primary_result": {
+    "document": {
+      "title": "示例论文标题",
+      "authors": "",
+      "affiliations": "",
+      "abstract": "",
+      "metadata_locators": {
+        "title": {
+          "page": 1,
+          "blocks": [
+            "B1"
+          ]
+        },
+        "authors": {
+          "page": null,
+          "blocks": []
+        },
+        "affiliations": {
+          "page": null,
+          "blocks": []
+        },
+        "abstract": {
+          "page": null,
+          "blocks": []
+        }
+      },
+      "pages": 1,
+      "sections": [
+        {
+          "heading": "Introduction",
+          "page": 1,
+          "level": 1,
+          "block": "B1",
+          "synthetic": false,
+          "paragraphs": [
+            {
+              "text": "Ours achieves 0.97.",
+              "page": 1,
+              "block": "B2",
+              "col": 0,
+              "bbox": [
+                60,
+                100,
+                300,
+                120
+              ]
+            }
+          ]
+        }
+      ],
+      "block_count": 2,
+      "blocks": [
+        {
+          "id": "B1",
+          "page": 1,
+          "type": "heading",
+          "col": 0,
+          "text": "Introduction",
+          "bbox": [
+            60,
+            60,
+            300,
+            80
+          ],
+          "chrome": false,
+          "ocr": false
+        },
+        {
+          "id": "B2",
+          "page": 1,
+          "type": "text",
+          "col": 0,
+          "text": "Ours achieves 0.97.",
+          "bbox": [
+            60,
+            100,
+            300,
+            120
+          ],
+          "chrome": false,
+          "ocr": false
+        }
+      ],
+      "tables": [],
+      "figures": [],
+      "formulas": [],
+      "footnotes": [],
+      "references": [],
+      "chrome_counts": {
+        "header": 0,
+        "footer": 0,
+        "page_number": 0,
+        "footnote": 0
+      }
+    },
+    "document_structure": {
+      "pages": 1,
+      "title": {
+        "value": "示例论文标题",
+        "page": 1,
+        "blocks": [
+          "B1"
+        ]
+      },
+      "authors": {
+        "value": "",
+        "page": null,
+        "blocks": []
+      },
+      "affiliations": {
+        "value": "",
+        "page": null,
+        "blocks": []
+      },
+      "abstract": {
+        "value": "",
+        "page": null,
+        "blocks": []
+      },
+      "sections": [
+        {
+          "heading": "Introduction",
+          "page": 1,
+          "level": 1,
+          "block": "B1"
+        }
+      ],
+      "tables": [],
+      "figures": [],
+      "formulas": [],
+      "references": [],
+      "footnotes": [],
+      "headers_footers": {}
+    },
+    "extracted_text_path": "/app/output/extracted_text.md",
+    "extracted_chrome_path": "/app/output/extracted_chrome.md",
+    "answer": 0.97
+  },
+  "answer": 0.97,
+  "evidence": [
+    {
+      "id": "E1",
+      "claim": "示例方法取得 0.97",
+      "quote": "Ours achieves 0.97.",
+      "locator": "paper p.1 [B2]",
+      "kind": "direct",
+      "verified": true,
+      "field": "answer",
+      "page": 1,
+      "blocks": [
+        "B2"
+      ],
+      "value": 0.97,
+      "answer_numbers_verified": true
+    }
+  ],
+  "sources": [
+    {
+      "id": "S1",
+      "file": "paper.pdf",
+      "kind": "pdf",
+      "pages": 1,
+      "readable": true,
+      "text_layer": true,
+      "ocr": false,
+      "text_backend": "pdftotext-bbox"
+    }
+  ],
+  "coverage": {
+    "required": 14,
+    "done": 3,
+    "rate": 0.214,
+    "missing": [
+      "作者",
+      "单位",
+      "摘要",
+      "表格",
+      "图表位置",
+      "图表题注",
+      "公式",
+      "公式编号",
+      "参考文献",
+      "页眉页脚处理",
+      "脚注"
+    ],
+    "notes": "必填字段与契约产物全部齐备；通用结构缺口仅为诊断。"
+  },
+  "missing_information": [],
+  "verification": {
+    "checks": [
+      {
+        "id": "C1",
+        "name": "quote 逐字匹配与物理页码范围",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0
+      },
+      {
+        "id": "C2",
+        "name": "核心解析产物存在",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "C3",
+        "name": "基础字段、合同回填与根镜像",
+        "checked": 3,
+        "passed": 3,
+        "failed": 0
+      },
+      {
+        "id": "C4",
+        "name": "结构覆盖诊断",
+        "checked": 14,
+        "passed": 3,
+        "failed": 0,
+        "warnings": 11
+      },
+      {
+        "id": "C5",
+        "name": "Agent 契约字段与文件产物履行",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0
+      },
+      {
+        "id": "C6",
+        "name": "必填答案证据关联与数字溯源",
+        "checked": 1,
+        "passed": 1,
+        "failed": 0
+      },
+      {
+        "id": "C7",
+        "name": "表格答案一致性",
+        "checked": 0,
+        "passed": 0,
+        "failed": 0
+      }
+    ],
+    "fail_count": 0,
+    "warn_count": 11
+  },
+  "uncertainty": [],
+  "pending_human": [],
+  "errors": [],
+  "degradations": [],
+  "changes": [],
+  "runtime": {
+    "requests": 0,
+    "elapsed_seconds": 0,
+    "script_versions": {
+      "_common": "1.8",
+      "parse_pdf": "1.8",
+      "build_deck": "1.1",
+      "render_preview": "1.1",
+      "finalize": "1.8"
+    }
+  },
+  "output_contract": {
+    "required_keys": [
+      "answer"
+    ]
+  }
+}

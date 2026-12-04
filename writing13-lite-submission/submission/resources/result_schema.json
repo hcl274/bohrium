@@ -1,0 +1,275 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LaTeX result.json：17 个标准字段 + output_contract 动态字段 + evidence/sources",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "summary",
+    "artifacts",
+    "primary_result",
+    "evidence",
+    "sources",
+    "coverage",
+    "verification",
+    "uncertainty",
+    "pending_human",
+    "errors",
+    "degradations",
+    "changes",
+    "runtime",
+    "output_contract",
+    "missing_information"
+  ],
+  "properties": {
+    "case_id": {
+      "type": [
+        "string",
+        "integer"
+      ],
+      "description": "保留输入 case_id 原始值与类型"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "partial",
+        "failed"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "kind"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "相对 /app/output 的真实路径"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "primary_result": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "object",
+          "description": "main_tex、bib_files、template、constraints"
+        },
+        "build": {
+          "type": "object",
+          "description": "引擎、步骤、日志、环境版本、PDF、最终收敛状态"
+        },
+        "root_causes": {
+          "type": "array"
+        },
+        "source_stale": {
+          "type": "boolean"
+        },
+        "source_manifest": {
+          "type": "object",
+          "description": "交付时源码树 SHA-256 清单"
+        },
+        "verification": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requirements": {
+          "type": "array",
+          "description": "题目要求 target/action/evidence/status 台账"
+        },
+        "changes": {
+          "type": "array"
+        },
+        "fact_guard": {
+          "type": "object"
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "description": "可复核证据：changes.diff、src 文件、build.json、verification.json 的相对路径与哈希"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "tex": {
+            "type": "integer"
+          },
+          "bib": {
+            "type": "integer"
+          },
+          "template": {
+            "type": "integer"
+          },
+          "manuscript": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "build": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "error",
+            "unverified"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "delivered",
+            "missing"
+          ]
+        },
+        "verification": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        },
+        "contract": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "incomplete"
+          ]
+        },
+        "requirements": {
+          "type": "string",
+          "enum": [
+            "noted",
+            "tracked"
+          ]
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": [
+        "checks",
+        "fail_count",
+        "warn_count"
+      ],
+      "properties": {
+        "checks": {
+          "type": "array"
+        },
+        "fail_count": {
+          "type": "integer"
+        },
+        "warn_count": {
+          "type": "integer"
+        },
+        "waived_required_fields": {
+          "type": "array",
+          "description": "case.json/task.md 显式声明不要求的模板必填字段（explicit waiver only）；无声明不豁免"
+        }
+      }
+    },
+    "uncertainty": {
+      "type": "array"
+    },
+    "pending_human": {
+      "type": "array"
+    },
+    "errors": {
+      "type": "array"
+    },
+    "degradations": {
+      "type": "array"
+    },
+    "changes": {
+      "type": "array",
+      "description": "源码树文本与二进制改动记录"
+    },
+    "runtime": {
+      "type": "object",
+      "required": [
+        "requests",
+        "elapsed_seconds",
+        "script_versions"
+      ],
+      "properties": {
+        "requests": {
+          "type": "integer"
+        },
+        "elapsed_seconds": {
+          "type": "number"
+        },
+        "script_versions": {
+          "type": "object"
+        }
+      }
+    },
+    "output_contract": {
+      "type": [
+        "object",
+        "array"
+      ],
+      "description": "按 case.json 契约原结构回填的实际产物值（主稿路径、PDF、编译状态、artifacts 真实路径等）；确实无法回填的键保持 null 并记入 missing_information（字段+原因）。契约字段 required:false 或 case/task 显式声明的可选字段不因空值降级"
+    },
+    "missing_information": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "field",
+          "reason"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "contract_validation": {
+      "type": "object",
+      "description": "finalize 写盘后重读契约与产物路径的复核结果"
+    },
+    "visual_check": {
+      "type": "object",
+      "description": "PDF 页面渲染与目检状态（preview 子命令产出）：inspected/rendered/preview/findings；未目检时 inspected=false"
+    },
+    "citation_audit": {
+      "type": "object",
+      "description": "句级引用审计摘要（cites 子命令产出）：keys 数量与 unresolved_keys；键存在 ≠ 引用支持该句"
+    }
+  }
+}

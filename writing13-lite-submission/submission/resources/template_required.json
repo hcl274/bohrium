@@ -1,0 +1,11 @@
+{
+  "_note": "模板必填项：check 按此核对作者/单位/摘要/关键词/参考文献。严格模板模式由 .cls、非 article 文档类或 case 的 template/venue 约束触发；单独提供 .sty 不触发。普通 article 不强制摘要/关键词；只有出现 \\maketitle 才核对标题作者。", 
+  "required_fields": {
+    "author": {"pattern": "\\\\author\\{", "desc": "作者"},
+    "title": {"pattern": "\\\\title\\{", "desc": "标题"},
+    "institution": {"pattern": "\\\\institute\\{|\\\\affiliation\\{|\\\\address\\{|\\\\thanks\\{|\\\\author\\{[^}]*\\\\\\\\", "desc": "单位/地址"},
+    "abstract": {"pattern": "\\\\begin\\{abstract\\}", "desc": "摘要"},
+    "keywords": {"pattern": "keywords|\\\\keywords|关键词", "desc": "关键词"},
+    "bibliography": {"pattern": "\\\\bibliography\\{|\\\\bibliographystyle\\{|thebibliography", "desc": "参考文献"}
+  }
+}
