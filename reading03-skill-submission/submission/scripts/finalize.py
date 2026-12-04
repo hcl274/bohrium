@@ -41,10 +41,10 @@ from pathlib import Path
 import _common as C
 
 _SCRIPT_VERSIONS = {
-    "_common": "1.4.0",
-    "prepare": "1.4.0",
-    "verify": "1.4.0",
-    "finalize": "1.4.0",
+    "_common": "1.4.1",
+    "prepare": "1.4.1",
+    "verify": "1.4.1",
+    "finalize": "1.4.1",
 }
 
 

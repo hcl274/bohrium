@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 
 import _common as C
 from citation_style import resolve_author_year

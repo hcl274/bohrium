@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.11.1 (2026-12-03)
+
+第 7 轮新论文自测（rcnn.pdf，R-CNN，arXiv:1311.2524v5，21 页双栏、含公式/图/表/参考文献）：
+
+- **编号公式 (5) 漏检**：`classify_blocks` 的 formula_group 分支只拿合并文本（编号被拼到碎片后）判公式，argmin 多行公式 (5) 因编号不在行尾、碎片把 token 数顶到 18 以上而漏检。现同时用主行文本再判一次 `_looks_like_formula`，嵌入编号的公式（"…k ŵ k 2 . (5)"）恢复；`_extract_formulas` 对有编号公式的 `text`/`normalized_text` 改用干净主行（碎片仍在 raw_text/components），rcnn formulas 8→9（编号 (1)–(9) 全量）。
+- **页首作者/单位污染**：`_extract_title_meta` 把 "Tech report (v5)" 横幅与 "UC Berkeley" 误入 authors、且花括号邮箱行在回退段误入 affiliations。现跳过 Tech/Technical report 横幅、`_AFFIL_KEYWORDS` 增加 Berkeley、回退段排除含 `@` 的 `{...}` 联系方式，rcnn authors 精确为 4 名、affiliations="UC Berkeley"。
+- **图内检测标签冒充表注/表**：`table 0.53`/`person 0.85` 等 Figure 10/11 检测标签被 `_CAPTION_RE`（`\d+` 命中 "0"）当成 Table 0 表注，重建出 3 张伪表。`_CAPTION_RE`/`_TABLE_CAPTION_RE`/`_caption_line_start`/`_attach_caption`/`_mark_figure_labels`/`_extract_figures` 的图/表编号改为 `[1-9]\d*`（真表注无 Table 0），rcnn tables 11→8（Table 1–8 全量、伪表清零）。
+- **章节标题与 run-in 子标题粘连**：`_heading_continuation` 把 "Supervised pre-training. We discriminatively pre-trained…" 整块当标题续行。现拒绝句中标点+空格再接文本的续行（真标题续行无句内断句），"2.3. Training"、"3.2. Ablation studies" 恢复干净。
+- **单级章节标题被句流守卫误拒**：`_is_heading_text` 的 `N. `（数字+点）分支用 >50% 小写词首把 "3. Visualization, ablation, and modes of error"（arXiv 句首大小写标题）误判为脚注。现数字+点分支改用从句提示（有限动词/从句连词）+URL+句末标点判定，名词短语标题保留、faster-rcnn "N. " 脚注（Since/Considering/"Region" is/http）仍拒绝。
+
+验证：rcnn.pdf 全量重跑 title/4 作者/UC Berkeley/摘要/9 编号公式（无编号展示公式原文即无）/43 参考文献/12 图/8 表逐项对照 rcnn.txt；双栏阅读顺序（第 1/3 页左栏→右栏）正确；页眉 0/页脚 0/页码 21 页/page-1 arXiv 侧栏 5 块入侧车；`--pages 1-3` 冒烟通过（page_scope=[1,2,3]、total_pages=21）。gpt3.pdf 回归 title/authors(31)/22 表/89 图/143 refs 不变；faster-rcnn.pdf 回归 sections 14、无 "N. " 脚注冒充标题；selftest 双模式 pass。遗留：Figure 1 步骤标签（"1. Input 2. Extract region"等）与 Figure 6 图例（"20 Oth"）仍误入 sections（图内标签识别既有限制）；宽表 bbox 重建列聚类把多列合并为较少列（Table 1 21 列→6 列，数值保留、列边界为几何推断）。
+
 ## 1.11.0 (2026-12-03)
 
 四项结构性修复 + selftest 对应夹具（合成 PDF 含无编号展示公式、右栏内联表与左栏散文同基线、双栏参考文献）：

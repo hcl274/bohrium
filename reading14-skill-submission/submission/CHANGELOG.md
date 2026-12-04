@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.1（2026-12-03）
+
+修复（ELECTRA arXiv:2003.10555 全文 md 第 7 轮自测发现）：
+
+- **quote 收缩不再丢掉谓词与条件**：`contract` 的 `_required_tokens` 此前只把 `subject`/`object` 的关键 token 与否定/情态/条件/比较/因果标记词作为必需词，`predicate`（如 `outperforms`/`causes`）与 `conditions`（如 `when using the same amount of compute`、`given the same model size, data, and compute`）不参与，导致收缩会把真正支撑断言方向与成立范围的子句截掉——ELECTRA 的 np-0006（`outperforms … when using the same amount of compute`）被收缩成只剩 `performs comparably … less than 1/4 of their compute`，np-0003 的 `given the same model size, data, and compute` 被截成 `given the same model size`。现在 `_required_tokens` 把 `predicate`/`conditions` 一并纳入关键 token 与标记词扫描（数字同样覆盖四字段），收缩结果保持逐字且不短于支持断言所需子句。
+- 版本 1.2.0 → 1.2.1（SKILL.md frontmatter、脚本 docstring/VERSION、README、example_result.json）。
+
+验证：ELECTRA 全文 md 端到端（extract 256 段 + 10 候选句 → 8 断言/8 证据 → check fail 0/warn 0 → contract --apply（ev-0001/ev-0003/ev-0008 收缩，np-0006 与 np-0003 的条件/谓词子句完整保留，其余 already_minimal）→ 重跑 check fail 0 → finalize status=ok、覆盖率 6/6、T01–T10 全过、8 条 quote 字节区间齐全、版本 1.2.1）；语义保真探针（去否定→negation_lost、去情态→modality_lost、去条件→conditional_lost、去比较→comparison_lost、相关句写因果→causal_from_correlational、无标记写因果→consider_weak_relation）与原子性六项探针（compound_predicate/contrast_bundled/claim_too_long/many_numbers/number_not_in_any_quote/duplicate_claim）全部按预期上报；selftest 23/23 夹具 + 20 条样例回归 + v1.2.0 quote 收缩回归组全部 ok。
+
 ## 1.2.0（2026-12-03）
 
 增强（对照公开解法 Sumnesoon/wrunze325/mekiann 的原子性质检、V14–V18 语义保真、弱关系优先与 TriG/JSON-LD 导出）：

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.4.0）。
+"""notes.py — 文献总结与结构化笔记：单脚本多子命令（v1.4.1）。
 
 把一篇论文变成"与论文自身章节对齐、字段齐备、可回链复核、可继续复用"的笔记。
 
@@ -51,7 +51,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.4.0"
+_VERSION = "1.4.1"
 _COMMON_VERSION = "1.3.0"
 
 # 图表/公式引用与数值 token（用于锚点核验与数值保真检查）
@@ -468,14 +468,15 @@ def _is_numbered_appendix_heading(text: str) -> bool:
     `_is_appendix_letter_heading` 匹配不到，导致 `_CORE_HEADING` 命中
     "Architecture"/"Experimental"/"Experiments" 后被误判为核心章节（回归 1.3.11）。
     单个大写字母紧跟小节编号即视为附录标题；后缀标题词只做弱校验
-    （有则须 Title Case 词，无则也放行裸 "A1."）。"""
+    （有则须 Title Case 词，无则放行带句点/右括号的裸编号 "A1."/"A1)"，
+    但不放行无后缀标点的裸 "T5"/"A1"——模型名 "T5" 会被误判成附录，回归 1.4.1）。"""
     t = (text or "").strip()
     m = _APPENDIX_NUMBERED_RE.match(t)
     if not m:
         return False
     rest = t[m.end():].strip()
     if not rest:
-        return True
+        return bool(m.group(3))
     if ":" in rest:
         return False
     words = rest.split()
@@ -567,6 +568,11 @@ def _is_plain_heading(t: str, c: str) -> bool:
         if not (first[0].isupper() or re.search(r"[\u4e00-\u9fff]", first)):
             return False
         rest_words = rest.split()
+        # 运行页眉守卫：裸整数页码（≥2 位，无小数点/句点）+ 长标题（≥5 词）是
+        # "20 Exploring the Limits of Transfer Learning" 这类页眉，不是章节
+        # （回归 1.4.1，T5 JMLR 转写每页页眉被转换器残留成裸行）。
+        if re.match(r"^\d{2,}\s", c) and len(rest_words) >= 5:
+            return False
         # 表格表头守卫：编号后全是短数字/单位/单字母 token 的行
         # （"1 N 1 M"、"1.7 M 60.6 88.0"）不是标题
         if all(_short_table_token(w) for w in rest_words):
@@ -1058,16 +1064,33 @@ def _find_embedded(node, depth=0):
     return ""
 
 
+def _figure_captionish(text: str) -> bool:
+    """ATX 标题行紧随的下一段是否像图/表内部标签（用于降级 "# T5"、"
+    "# Prefix LM" 这类转换器把图内大字号标签写成 `#` 标题的产物）。
+
+    判据：下一段首行是块引用（`>`）或以 "Figure N:"/"Table N:"/"Fig. N:"
+    开头。真实章节标题后面跟的是正文句子，不命中。
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    first = t.split("\n", 1)[0].strip()
+    if first.startswith(">"):
+        return True
+    return bool(re.match(r"^(?:Figure|Table|Fig\.)\s*\d+\s*:", first, re.IGNORECASE))
+
+
 def _sections_from_text(text: str) -> list:
     """Fallback: split plain text by blank lines; detect heading lines.
 
-    Markdown ATX 标题行（行首 `#`）前后可能没有空行（转换器产出的 MD 常见），
-    先在其两侧补空行再按空行分段，避免无空行全文坍缩为单节（回归 1.3.8）。
+    Markdown ATX 标题行（行首 `#`）与普通编号/关键词标题行前后都可能没有空行
+    （转换器产出的 MD 常见），先在其两侧补空行再按空行分段，避免无空行全文
+    坍缩为单节（ATX 回归 1.3.8；普通标题行回归 1.4.1）。
     """
     _atx = re.compile(r"^#{1,6}[ \t]+\S")
     _lines = []
     for _ln in text.split("\n"):
-        if _atx.match(_ln):
+        if _atx.match(_ln) or _is_heading(_ln):
             if _lines and _lines[-1].strip():
                 _lines.append("")
             _lines.append(_ln)
@@ -1080,11 +1103,16 @@ def _sections_from_text(text: str) -> list:
     seen_uncertain = set()
     cur = None
     seen_real_section = False
-    for p in paras:
+    for idx, p in enumerate(paras):
         p = p.strip()
         if not p:
             continue
         is_md, is_real = _md_heading_kind(p)
+        if is_md:
+            stripped = re.sub(r"^#{1,6}[ \t]+", "", _collapse_letterspacing(p)).strip()
+            # A1/A2 这类「字母+数字」附录标题也按真实章节处理（回归 1.3.11），
+            # 但不能只靠 _is_plain_heading（它不覆盖编号附录）。
+            is_real = is_real or _is_numbered_appendix_heading(stripped)
         if is_md and not is_real and not seen_real_section:
             # 首个真实章节标题之前的 markdown 元数据/论文标题行（转换器常给
             # `# <文件名>.pdf`、`# 论文标题`、`# 作者/邮箱` 也加 `#`）留在
@@ -1096,7 +1124,23 @@ def _sections_from_text(text: str) -> list:
             cur["text"] += p + "\n"
             cur["char_count"] += len(p) + 1
             continue
-        if _is_heading(p):
+        if is_md:
+            # `#` 行在首个真实章节之后：剥 `#` 后是编号/关键词/附录标题 → 章节；
+            # 自由文本标题仅在下一段不是图/表题注或块引用时信任（防 "# T5"/
+            # "# Prefix LM" 图内标签被当成章节），否则降级为正文。
+            if is_real:
+                heading_ok = True
+            else:
+                nxt = ""
+                for q in paras[idx + 1:]:
+                    q = q.strip()
+                    if q:
+                        nxt = q
+                        break
+                heading_ok = not _figure_captionish(nxt)
+        else:
+            heading_ok = _is_heading(p)
+        if heading_ok:
             seen_real_section = True
             if cur:
                 sections.append(cur)
@@ -3288,6 +3332,44 @@ def cmd_selftest() -> None:
                 "3.1. Overall Architecture"),
             "letter_space_not_numbered": not _is_numbered_appendix_heading(
                 "A        Details of Common Crawl Filtering"),
+        }
+        # --- 无空行普通标题切章 + 图内 `#` 标签降级 + 运行页眉守卫（回归 1.4.1，T5）---
+        _t5_md = (
+            "# 1910.10683v4.pdf\n"
+            "URL: https://arxiv.org/pdf/1910.10683\n"
+            "# Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer\n"
+            "Colin Raffel craffel@gmail.com\n"
+            "Abstract\n"
+            "Transfer learning has emerged as a powerful technique in NLP.\n"
+            "1. Introduction\n"
+            "Training a machine learning model to perform NLP tasks.\n"
+            "# T5\n"
+            "> \"Das ist gut.\"\n"
+            "2. Setup\n"
+            "We refer to our model and framework as T5.\n"
+            "20 Exploring the Limits of Transfer Learning\n"
+            "3. Experiments\n"
+            "Recent advances in transfer learning.\n"
+            "# A1. Detailed Architectures\n"
+            "Architecture body.\n"
+        )
+        _t5_secs, _t5_unc = _sections_from_text(_t5_md)
+        _t5_heads = [s["heading"] for s in _t5_secs]
+        results["plain_heading_no_blank_line"] = {
+            "headings": _t5_heads,
+            "abstract_section": "Abstract" in _t5_heads,
+            "intro_section": "1. Introduction" in _t5_heads,
+            "setup_section": "2. Setup" in _t5_heads,
+            "figure_label_not_section": "T5" not in _t5_heads,
+            "running_header_not_section":
+                "20 Exploring the Limits of Transfer Learning" not in _t5_heads,
+            "numbered_appendix_still_section": "A1. Detailed Architectures" in _t5_heads,
+        }
+        results["numbered_appendix_bare"] = {
+            "t5_not_appendix": not _is_numbered_appendix_heading("T5"),
+            "a1_bare_not_appendix": not _is_numbered_appendix_heading("A1"),
+            "a1_dot_is_appendix": _is_numbered_appendix_heading("A1."),
+            "a1_title_is_appendix": _is_numbered_appendix_heading("A1. Detailed Architectures"),
         }
         md_appx = (
             "# Abstract \n"

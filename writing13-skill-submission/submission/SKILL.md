@@ -1,7 +1,7 @@
 ---
 name: latex-writing-compilation
 description: 把稿件（Markdown/纯文本/章节稿/PDF）与模板（.cls/.sty）整理成可编译、可维护的 LaTeX 源码，交付 .tex + .bib + BUILD.md + diff/change log + 可复核日志与构建收据；支持单命令 run、全工程 lint、真实编译、日志根因定位（file:line + 宏包映射 + 级联假设）、引擎回退链（latexmk→直引擎→tectonic，失败标 superseded）、repair 与 repair --safe 逐规则验证的 fix 规则库、verify/rollback、fact guard、evidence/sources 映射、句级引用审计（cites）、PDF 页面渲染预览与目检记录（preview/visual_check）、模板文件改动告警、解包预检（文件名大小写冲突/GBK·GB18030 编码探测与转码/缺字检测）、同源码树重复构建字节一致性弱证据、源码/PDF 新鲜度校验、check --require 任务必填项错误级检查。无编译器时诚实声明 unverified；finalize 的 status 由「契约必填字段 + 编译/lint + 源码新鲜度」共同决定，自动播种的题目台账不单独否决交付。当任务涉及 LaTeX 写作、编译、公式、表格、交叉引用、模板适配、编译报错、缺宏包/字体/子文件时使用。触发词：LaTeX、tex、编译、公式、表格、交叉引用、pdflatex、xelatex、模板、compile。
-version: 1.8.5
+version: 1.8.6
 license: MIT
 ---
 
@@ -53,7 +53,7 @@ python3 /skills/weekly-skill/scripts/latex.py run       # prep→scaffold→lint
 5. **模板必填项**：`check` 按 `resources/template_required.json` 核对模板类/venue 要求，并拒绝空的 `\title{}`/`\author{}`/摘要等占位符；普通 `article` 不无中生有地强制摘要、关键词或标题作者。**显式豁免（explicit waiver only）**：仅当 `case.json`（`optional_fields`/`not_required_fields`/`waived_fields`/`optional` 列表、`field_requirements`/`template_fields` 的 `required:false`、`required_fields` 白名单、契约字段 `required:false`）或 `task.md`（如「关键词：不要求 / keywords not required / 可选 / 非必填」）显式声明某字段不要求时，缺失才不强制失败，并把豁免记入 `verification.waived_required_fields`；无此声明时契约仍要求该字段，照常如实失败（如 arXiv v1 无关键词 → `missing_required=keywords`），绝不从论文内容或缺省推测豁免。
 6. **编译日志根因**：失败时 `_classify_log` 按 `error_rules.json` 分类（含 bibtex/biber 级错误 `missing_bib` 与 unicode 引擎下 inputenc 的 `engine_mismatch`）；`undefined_cs` 富解释区分 `custom_macro`/`package_loaded`/`missing_package`/`unknown`，级联错误标 `cascade_hypothesis`；`verify` 用上一轮假设对照本轮签名，根因消失而子错误保留时驳回假设。
 7. **预检三件套**：prep 解包时查 Linux 文件名大小写冲突与 GBK/GB18030 编码（高置信自动转码 src）；build 后做缺字检测（`Missing character` + `fc-list :charset=`）；预检结果与失败日志互证（`encoding_gbk`/`filename_case_conflict` 根因）。
-7. **最终收敛**：任一实际执行步骤非零即 build=error；最终 pass 仍有未解析 ref/cite、重复 label、rerun 要求或 >20pt Overfull box 时 check 不通过，不能只看 PDF 是否存在。
+7. **最终收敛**：任一实际执行步骤非零即 build=error；最终 pass 仍有未解析 ref/cite、重复 label、rerun 要求时 check 不通过，不能只看 PDF 是否存在；Overfull box（含 >20pt）作为排版警告完整记录于 `build.overfull_boxes` 与 `verification.warnings`，不因真实论文自带、需改表格/图片内容才能消除的溢出否决编译交付。
 8. **fact guard 与改动记录**：`.tex/.bib/.sty/.cls/.bst` 等文本改动写入 unified diff，图片等二进制改动记录 SHA-256；数字/单位/上下标/数学符号/引用键/label-ref/`\tag` 与输入不一致即标记；使用多重集检测重复符号删除；新建 scaffold 对照原稿与 `.bib` 查材料外数字/引用。
 9. **题目台账**：自动播种的 `noted`/`pending` 只进入 `verification.warnings`，不单独否决交付；Agent 明确标记 `pending_human`，或 `done` 但缺 `target`/`action`/真实存在的 `evidence`，仍进入 fail_count，防止假证据和“只编译通、没做题”。
 10. **源码/PDF 新鲜度**：build 保存全源码树 SHA-256；每轮新 build 先撤销上一轮输出 PDF，失败/无引擎时也不留旧预览；finalize 重算，编译后任何源码变化都撤销旧 PDF 并降级。

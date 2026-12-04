@@ -28,7 +28,7 @@
 
 用法：python3 nanopub.py extract|schema|check|contract|review|selftest|demo|finalize
 
-版本：1.2.0
+版本：1.2.1
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 
 def _try_import_fitz():
@@ -1234,29 +1234,36 @@ _GENERIC_SUBJECT_TOKENS = {"work", "paper", "study", "authors", "author", "resea
 
 
 def _required_tokens(a: dict, sentence: str) -> list:
-    """断言在句中的必需词：subject/object 关键 token + 数字 + 否定/情态/条件/比较/因果标记词。
+    """断言在句中的必需词：subject/predicate/object/conditions 关键 token + 数字 +
+    否定/情态/条件/比较/因果标记词。
 
     通用元引用主语（this work/paper/study…）的关键 token 不作为必需词（其语义锚点在 object）；
-    纯数字 token 交给 _NUMBER_RE 精确处理（避免 "60.6" 被拆成 "60"）。
+    纯数字 token 交给 _NUMBER_RE 精确处理（避免 "60.6" 被拆成 "60"）。v1.2.1 起把 predicate 与
+    conditions 一并纳入必需词与标记扫描：谓词（如 outperforms/causes）与条件（如 when/under/
+    given that，以及 conditions 中的实体 token）决定断言方向与成立范围，收缩时不得被丢掉。
     """
     s = str(a.get("subject") or "")
+    p = str(a.get("predicate") or "")
     o = str(a.get("object") or "")
+    c = str(a.get("conditions") or "")
     sent_l = sentence.lower()
     sent_toks = set(re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", sent_l))
     s_toks = _key_tokens(s)
+    p_toks = _key_tokens(p)
     o_toks = _key_tokens(o)
+    c_toks = _key_tokens(c)
     skip_subject = len(s_toks) == 1 and s_toks[0] in _GENERIC_SUBJECT_TOKENS
     req = []
-    for t in o_toks + ([] if skip_subject else s_toks):
+    for t in o_toks + c_toks + p_toks + ([] if skip_subject else s_toks):
         if t.isdigit():
             continue  # 数字由 _NUMBER_RE 精确匹配
         if t in sent_toks:
             req.append(t)
-    for num in _NUMBER_RE.findall(f"{s} {o}"):
+    for num in _NUMBER_RE.findall(f"{s} {p} {o} {c}"):
         if re.search(r"(?<![\w-])" + re.escape(num) + r"(?![\w-])", sent_l):
             req.append(num)
     for rx in (_NEGATION_RE, _MODALITY_RE, _CONDITIONAL_RE, _COMPARISON_RE, _CAUSAL_QUOTE_RE):
-        for m in rx.findall(f"{s} {o}"):
+        for m in rx.findall(f"{s} {p} {o} {c}"):
             for w in re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", str(m).lower()):
                 if w in sent_toks:
                     req.append(w)
@@ -2773,7 +2780,7 @@ def _decide_status(verification: dict, coverage: dict, missing: list) -> str:
 def cmd_finalize(wk_dir: Path, out_dir: Path, skill_root: Path, result: dict) -> None:
     data = _load_assertions(wk_dir)
     verification = C.read_json(wk_dir / "verification.json", {})
-    # Recompute if absent or stale (agent may skip check; check_version catches v1.2.0 升级)。
+    # Recompute if absent or stale (agent may skip check; check_version catches VERSION 升级)。
     if (not verification or verification.get("assertion_count") != len(data.get("assertions", []))
             or verification.get("check_version") != VERSION):
         verification = _run_check(wk_dir, skill_root)

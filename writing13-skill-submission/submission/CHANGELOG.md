@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.6 — 2026-12-04
+
+修复（BART / ACL 2019 真实工程第七轮自测发现）：
+
+- prep 主文件识别把按字母序排在前的 `acl2019.tex`（ACL 模板说明文件，本身也是完整 `\documentclass`+`\begin{document}` 文档）误判为编译根文件，忽略真正的 `main.tex`。现在 `case.json` 可显式声明 `main_file`（别名 `main_tex`/`root_file`/`entry`）指向根文件并优先采用；无声明时 `_find_main_tex` 先匹配命名为 `main.tex`/`paper.tex`/`manuscript.tex` 且为完整文档的文件，再回退任意完整文档，避免模板说明文件抢占根文件。
+- `check` 把 >20pt 的 Overfull box 当错误级（fail_count 增加、逼 Agent 改表格/图片内容才能消错，违反最小修改原则）。现在 Overfull box 一律只进 `verification.warnings`（完整保留在 `build.overfull_boxes`），与 `finalize` 摘要的告警口径一致，不否决编译交付；SKILL.md 最终收敛条款同步。
+- `contract_validation` 的 `filled/unfilled` 把回填为 `[]` 的契约字段（`unresolved_citations=[]`、`root_causes=[]`，即“0 个未解析/0 个根因”）误标为 unfilled。新增 `_contract_filled`：空列表是有效回填值（0 项），计入 filled；空 dict 仍保守计 unfilled。
+- `cmd_finalize` 的 `runtime.script_versions` 带 `if not _runtime.get(...)` 保护，重跑 finalize 时加载上一轮 result.json 会把旧版本号原样保留（升级后仍写 1.8.5 的假证据）。现在分步 finalize 也像 `run` 一样无条件写当前脚本版本。
+- 验证：BART 源码（main.tex + `\input{math_commands.tex}` 多文件 + acl2019.sty/tex + iclr2019_conference.bib/.bst + main.bbl + "new figures/" 7 图）prep 按 `main_file=main.tex` 定位根文件、预检无 encoding/大小写冲突误报；latexmk→pdflatex 驱动编译 10 页 PDF、0 未解析引用/文献、同源连续两构建 `byte_identical=true`；acl2019.sty 的 `\patchcmd` 在现代 LaTeX 内核下 `patch failed`（内核已把 `\box\@outputbox` 改为 `\unvbox`），最小修复为在 main.tex 前导重定义 `\@combinedblfloats`（不改官方 .sty）；repair --safe 仅应用 hyperref_last 且不新增 lint 问题、人工回退后 diff 只含必需的前导修复；伪造 latexmk 驱动级失败回退链标 `superseded`→pdflatex 成功；`check --require` 把 required:true 台账项升级为错误、回填 done 后 fail_count=0；cites 34 键 0 未解析；finalize status=ok、契约 5 键全部回填。
+
 ## 1.8.5 — 2026-12-03
 
 修复（SqueezeNet / ICLR 2017 真实工程第六轮自测发现）：

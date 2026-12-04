@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1（2026-12-03）
+
+第七轮新论文自测（skill-tests3/writing08/input-r7，BART / T5 / XLNet 真实全文素材）：
+用三篇同领域预训练论文全文（paper/*.md + evidence 节选 + refs.json 显式 access=full_text + our-method.md）跑 prep→renumber→check→finalize，手工构造英文引言草稿 + claim_map + comparison_matrix + gap_response_map，最终 `status=ok`、`fail_count=0`、`warn_count=0`、`missing_information=[]`、output_contract 回填齐全。回归确认 v1.5.0 全部校验在全新素材上成立：任务模式分流（4 模式判定 + 冲突/歧义退回 full + 子集模式不强制缺段、已写段落照查）、gap 两票制逐票词面交集（单票 `gap_under_supported`、一票无关即 `gap_not_derived`）、四组双语容差正则无真实文本误报、access 分级（full_text 保留 / metadata_only 禁标 direct）、quote 数字与否定极性拦截（真实数字 1.1→1.2 拒绝、诚实省略邻近指标/否定转述不误拒）、贡献动词强度（solve≠propose 拦截、propose=propose 放行）、空白五测链（完整不报/中间断裂 warn/起点终点缺失 fail/旧链接不报）、renumber 传播（删 T5 后正文/claim_map/matrix/gap_response_map/sources/verification 一并前移、change_log 逐号留痕）。本轮回测未发现需改动校验逻辑的缺陷，仅升级版本字符串记录本轮自测基线。
+
+- 版本字符串：`intro.py`/`_common.py` `__version__ = "1.5.1"`；SKILL.md `version`、README 标题同步。
+
 ## 1.5.0（2026-12-03）
 
 情报报告 writing08-intel-report.md 未实现项收尾（建议 5 五测链补全 + 建议 6 任务模式分流）：

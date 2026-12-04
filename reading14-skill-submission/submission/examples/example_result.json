@@ -63,7 +63,7 @@
     },
     "publication": {
       "id": "np-demo",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "license": "MIT",
       "generated_at": "",
       "schema_version": "nanopub/v1"
@@ -135,7 +135,7 @@
     "requests": 0,
     "elapsed_seconds": 0,
     "script_versions": {
-      "nanopub.py": "1.2.0"
+      "nanopub.py": "1.2.1"
     }
   },
   "output_contract": {},

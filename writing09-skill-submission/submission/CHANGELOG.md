@@ -1,6 +1,15 @@
 # CHANGELOG
 
-## 2.7.0（当前）
+## 2.7.1（当前）
+
+针对 DDPM（Denoising Diffusion Probabilistic Models）论文（Ho, Jain & Abbeel, NeurIPS 2020, arXiv:2006.11239v2）第 7 轮新论文自测（skill-tests3/writing09/input-r7：config.yaml〔T=1000/β1=1e-4/βT=0.02/lr=2e-4/batch=128/dropout=0.1/EMA=0.9999/CIFAR10/TPU v3-8 等〕+ notes.md〔第 3/4 节真实数字/引文〕+ train.log〔合成 fixture，标注 synthetic-test-fixture〕+ case.json/task.md，extract→build→finalize）发现并保守修复：
+
+- **β 调度 CLI/config 键未归并**：DDPM 前向过程方差调度的 CLI `--beta1`/`--betaT` 与 config `beta_1`/`beta_T` 是同一物理量（方差调度的起点/终点），但 `_canon_key` 未归并（beta1 vs beta_1、betat vs beta_t 四个键），导致参数表出现重复行，且 CLI/config 取值不一致时冲突检测漏报（同键不同值才触发 C1）。`_PARAM_ALIASES` 补 `beta1→beta_1`、`betat→beta_t`（betaT 经 lowercase 落到 betat 再归并）。
+- **V-RATIO 零命中台账缺失**：`_verification_checks` 只在正文存在划分比例时写 V-RATIO，无比例（DDPM 无 train/val 划分）的干净终稿 verification.checks 缺该条目，与 SKILL 承诺的「逐项写入」及 V-SRC-VER/V-SRC-CMD 的零命中台账不一致。改为无比例时也写 `checked=0/passed=0/failed=0`。
+
+验证（ddpm-methods-r7-001）：40 事实/0 冲突/0 缺口；正文 19/19 数值溯源、0 N01/V01/X01/P02/N02/D0x/R01/W01、40/40 quote 逐字命中、coverage.files_read=config.yaml/notes.md/train.log；W01/humanize 引文行豁免（`>` 行 approximately/several/in order to/robust and reliable 不动）、N01 标识符豁免（CIFAR10/FID/IS/β1/βT/T/arXiv:2006.11239v2/DOI 10.48550/arXiv.2006.11239/日期 2020-12-16/Table 1）均通过；打包卫生守卫正确拦截 scripts/__pycache__ 并记 1 条 degradation；selftest 113→117 例（新增 beta_cli_config_alias_canonical/conflict/same_value_ok、v_ratio_ledger_zero_hit_written）。
+
+## 2.7.0
 
 最后冲刺收敛版（不新增产出字段、不动 output_contract 字段名）。变更：
 

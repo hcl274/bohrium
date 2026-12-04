@@ -1,7 +1,7 @@
 ---
 name: methods-experiments-writing
 description: 把散落的实验材料（配置/日志/代码/CSV/LAMMPS/SLURM/笔记/PDF 文本层）自动抽取成带 file:line 的事实库与六段写作 brief，Agent 写自然正文，脚本自动把正文数字/版本/命令/划分比例/统计显著性回映射到材料，抓无来源数值版本比例(N01/V01/R01)、串条件(X01/T02)、捏造命令(P02)、占位符(M01)、冲突值(C1)、缺节/节空(D01/D02/D03)、含糊词(W01)，N01 对模型名/数据集名(ResNet-50/CIFAR-10)/DOI/arXiv/日期/图表号/Algorithm 编号豁免，裸年份(in/于/年/~ + 4 位数字且材料同段存在该年份文本)豁免，回映射容差收为 |Δ|≤1% 且相对差<0.5%（跨整数舍入 0.999→"1" 不认，报 N01），90k/90K 统一按千倍解析（KB 字节单位除外），build 先对自写句去模板化(humanize，> 引文行不动)，> 引文行也不参与数值/版本/比例溯源（材料原文逐字保留），再逐字校验事实 quote 为材料原文连续片段(Q01，找回失败退回 file:line 重取或标 uncertainty)，finalize 前打包卫生守卫（__pycache__/.pyc/.DS_Store/非白名单二进制 → warning 并拒绝进包清单）与 examples 审计（零第三方 import/全 synthetic 标注/脚本可独立运行），交付 methods.md+参数表(name/value/unit/object/scope/source/quote/status)+fact_map+问题清单+result.json 契约校验（docx/PDF 预览可选，默认关闭），status 由字段值与证据校验共同决定，NaN/Inf 已清洗保证 JSON 合法。用于方法章节、实验章节、复现、参数对齐、实验设置、对照实验、可复现性任务。触发词：方法章节、实验章节、方法、实验设置、参数、复现、baseline、methods、experiments、reproducibility。
-version: 2.7.0
+version: 2.7.1
 license: MIT
 ---
 
@@ -51,6 +51,7 @@ license: MIT
 17. **裸年份豁免（v2.7.0）**：正文 4 位年份在年份语境（in/于/年/~/( 前导或 年/)/） 后随）且材料文本同段存在该年份 → 豁免 N01（fact_map 记 type=year）；材料里没有该年份、或无年份语境的 "2015 个样本" 照常 N01。
 18. **k/K 后缀（v2.7.0）**：正文与事实值中的 90k/90K 统一按千倍解析为 90,000（此前 90k 被静默跳过、90K 当 90）；KB/kb 字节单位不按千倍（10KB → 10）。
 19. **打包卫生守卫（v2.7.0）**：finalize 前扫描包目录，发现 __pycache__/.pyc/.DS_Store/非白名单二进制 → stderr 输出 warning 并拒绝进包清单（明细不进 result.json 体积，只记 1 条 degradation 计数）；examples 审计：零第三方 import、全部文件标注 synthetic、示例脚本逐个 py_compile + 冒烟。
+20. **β 调度键归并 + V-RATIO 台账（v2.7.1）**：DDPM 前向过程方差调度的 CLI `--beta1`/`--betaT` 与 config `beta_1`/`beta_T` 归并到同一规范键（beta1→beta_1、betat/betaT→beta_t），避免参数表重复行与 CLI/config 不一致时冲突检测漏报；`verification.checks` 无划分比例时也写入 V-RATIO 零命中台账（与 V-SRC-VER/V-SRC-CMD 一致，不再缺该条目）。
 
 **status 判定（由字段值算出，不由乐观决定）**：
 

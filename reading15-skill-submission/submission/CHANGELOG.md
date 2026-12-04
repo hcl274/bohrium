@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.1 — 2026-12-03
+
+- 第 7 轮新论文自测（DDPM × Score-SDE，同领域两篇扩散/分数生成模型，预抽取 TXT 经 `corpus` 子命令建语料：77+143 段、11+21 表段）。无 LLM part_*.json，`finalize` 走确定性 AUTO_EXTRACT 兜底：37 节点 / 24 边 / 1 对齐（distinct）/ 3 查询，结构校验 fail 0、覆盖率 6/6、status=partial（AUTO 封顶）。核验通过：无跨篇边、无跨篇 same_as（value 一律 distinct）、节点 quote 为整句且逐字、query_results.json 7 模板真实遍历、9 产物齐全。
+- **修复 AUTO_EXTRACT 对「无 %/BLEU 单位」数值结果的漏抽**：扩散模型论文常报告 Inception score（9.46/9.89）、FID（3.17/2.20）、bits/dim（2.99）这类不带 %/BLEU/F1 等单位的测量值，旧 `_AUTO_VALUE_RE` 只认「数字 + 单位」，DDPM×Score-SDE 上仅抽到 1 个 value（"90%"）、reports_value 边为 0。现将 `bits/dim` 加入单位表，并新增 `_AUTO_VALUE_METRIC_RE`（只认「Inception score / FID(score) + of/is/=/（ + 数字」窄句式，避免把方程号/页码/引用号当数值）。复测：value 1→14、reports_value 0→5（DDPM model→9.89/2.20/2.45/2.78/2.41），fail 0、覆盖率 6/6。
+- 已知基线限制（不判 bug）：本批论文 method 名称多为小写/复数（"diffusion models"/"score-based models"）或裸缩写（DDPM），`_AUTO_METHOD_RE` 仅认「大写短语 + 单数 method/model」；且 markdown 抽取的 ">" 块引用表格行未被语料构建器判为 table，表格与正文合并成超长段，导致上述 reports_value 边为同段配对、metric 为「AUTO_EXTRACT 未标注指标」。跨段 reports_value 仍由 selftest 正反夹具验证通过；SimCLR×BYOL r6 全链路回归不受影响（44 节点/11 边，fail 0）。
+- selftest 17/17 负例 + 正例 + 跨段 reports_value/段落打分预算夹具 + demo 全通过；env `READING15_REGRESSION_INPUT` 复测 r6 回归仍通过。
+- 版本 1.3.0 → 1.3.1（graph.py / build_corpus.py / SKILL.md frontmatter）。未提交平台、未推 GitHub。
+
 ## v1.3.0 — 2026-12-03
 
 - **修复数值密集论文 AUTO_EXTRACT 的 reports_value 边过少**（r4/r6 遗留 ①）：旧版只在同段「method 出现在 value 之前 + 段间 cue」时建边，数值在表段/摘要段时几乎建不出边，且允许 dataset→value 这类弱证据边。现改为专属通道：对每个 value 节点，在「value 所在段（该数值名称在原文逐字出现的任意段）或相邻同节段」找 method 名称，窗口（value 句 ∪ method 句，或跨段两整句）含报告 cue（achieve/report/obtain/score/达到/取得，新增中文 cue）才建 method→value 边；quote 扩到覆盖两端句区间——跨段 = 先段整句 + "\n" + 后段整句（逐字拼接、锚定先段），新增 `_quote_ok_spanning` 机械校验（两段各为相邻段落原文子串且段 1 以句末标点收口，防碎片拼接）；无 method 或无 cue 一律不建边（不造假）。每个 value 节点最多 1 条 reports_value 边（同段优先、quote 最短）。SimCLR×BYOL r6 复测：reports_value 由旧版 4 条 dataset→value 变为 6 条 method→value（Our method→76.5%/85.8%/7%、SimCLR model→1%/10%、ResNet-50 model→100% 等，跨段 quote 如 "Our method, SimCLR, is shown in bold.\nUnder the linear evaluation protocol, SimCLR achieves 76.5% top-1 accuracy…"），总边数 6→11，fail 0、覆盖率 6/6。

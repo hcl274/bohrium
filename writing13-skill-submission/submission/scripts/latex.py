@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.5）。
+"""latex.py — LaTeX 写作与编译：单脚本多子命令（v1.8.6）。
 
 从稿件(.md/.txt/.docx) + 模板(.cls/.sty) + 文献库(.bib) 出发，交付可编译、可维护的
 .tex 源码与可复现构建记录：
@@ -333,33 +333,42 @@ def _seed_task_ledger(in_dir: Path, wk_dir: Path) -> dict:
     return ledger
 
 
-def _find_main_tex(found: dict, root: Path | None = None) -> str | None:
+def _find_main_tex(found: dict, root: Path | None = None, hint: str | None = None) -> str | None:
     """Return the main .tex RELATIVE path.
 
-    Prefer a file that actually contains both `\\documentclass` and
-    `\\begin{document}`; otherwise a directory containing sections/*.tex can
-    be mistaken for the root and the first section compiled as a standalone
-    document.
+    Precedence: (1) an explicit main-file hint from case.json
+    (`main_file`/`main_tex`/`root_file`/`entry`), (2) a file conventionally
+    named main.tex/paper.tex/manuscript.tex that is a real root document,
+    (3) any .tex that is a real root document.
+
+    A directory of section fragments is not a compilable root; return None so
+    scaffold can create a root instead of compiling the first fragment.
     """
     root = Path(root) if root else C.input_dir()
-    candidates = list(found["tex"])
-    for p in candidates:
+    tex = list(found["tex"])
+
+    def _is_root(rel: str) -> bool:
         try:
-            t = C.read_text(root / p)
+            t = C.read_text(root / rel)
         except Exception:
-            continue
-        if re.search(r"\\documentclass\b", t) and re.search(r"\\begin\s*\{document\}", t):
-            return p
-    # A directory of section fragments is not a compilable root.  Return None
-    # so scaffold can create a root instead of compiling the first fragment.
-    for p in candidates:
-        if Path(p).name.lower() in ("main.tex", "paper.tex", "manuscript.tex"):
-            try:
-                t = C.read_text(root / p)
-            except Exception:
-                t = ""
-            if re.search(r"\\documentclass\b", t) and re.search(r"\\begin\s*\{document\}", t):
-                return p
+            return False
+        return bool(re.search(r"\\documentclass\b", t) and
+                    re.search(r"\\begin\s*\{document\}", t))
+
+    if hint:
+        norm = str(hint).strip().replace("\\", "/").lstrip("./")
+        for rel in tex:
+            reln = str(rel).replace("\\", "/")
+            if reln == norm or Path(rel).name == Path(norm).name:
+                return rel
+    preferred = [rel for rel in tex
+                 if Path(rel).name.lower() in ("main.tex", "paper.tex", "manuscript.tex")]
+    for rel in preferred:
+        if _is_root(rel):
+            return rel
+    for rel in tex:
+        if _is_root(rel):
+            return rel
     return None
 
 
@@ -2244,10 +2253,11 @@ def cmd_check(wk_dir: Path, result: dict, require: bool = False) -> dict:
         issues.append("final_rerun_required")
     for label in build.get("duplicate_labels", []):
         issues.append(f"final_duplicate_label={label}")
-    # >20pt 视为明显溢出并降级；轻微溢出仍在 build.overfull_boxes 中完整保留。
-    overflow = [x for x in build.get("overfull_boxes", []) if x.get("pt", 0) > 20.0]
-    for box in overflow:
-        issues.append(f"overfull_box={box.get('pt')}pt@line{box.get('lines')}")
+    # Overfull box 是排版质量提示而非编译失败：完整保留在 build.overfull_boxes，
+    # 并进 warnings（finalize 摘要同样只告警）；不能要求改表格/图片内容去消除真实
+    # 论文自带的溢出（违反最小修改原则），故不因 >20pt 溢出否决编译交付。
+    for box in build.get("overfull_boxes", []):
+        task_warnings.append(f"overfull_box={box.get('pt')}pt@line{box.get('lines')}")
     # 缺字检查：系统字体均无该码点 → 该字符在 PDF 里必然丢失，错误级报告；
     # 只是当前字体缺但系统有字（换字体可解）→ 警告级提示，不否决交付。
     for g in build.get("missing_glyphs", []):
@@ -2724,7 +2734,15 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> dict:
     result["summary"] = ""
     result["status"] = "partial"
     found = _discover(in_dir)
-    main_rel = _find_main_tex(found, in_dir)
+    case = _load_primary_case(in_dir)
+    main_hint = None
+    if isinstance(case, dict):
+        for k in ("main_file", "main_tex", "root_file", "entry"):
+            v = case.get(k)
+            if isinstance(v, str) and v.strip():
+                main_hint = v.strip()
+                break
+    main_rel = _find_main_tex(found, in_dir, main_hint)
     manuscript_text = ""
     for mp in found["manuscript"]:
         manuscript_text += _read_manuscript(in_dir / mp) + "\n\n"
@@ -2736,7 +2754,6 @@ def cmd_prep(in_dir: Path, wk_dir: Path, result: dict) -> dict:
     # 已有 .tex 工程时 case.json 的 engine 字段同样是指定的编译引擎，
     # 不得因未内嵌稿件文本而丢失（文档声明 case.json engine 优先于默认引擎）。
     if not engine:
-        case = _load_primary_case(in_dir)
         req_engine = (case.get("engine") or "").strip().lower() if isinstance(case, dict) else ""
         if req_engine in ("xelatex", "pdflatex", "lualatex"):
             engine = req_engine
@@ -2948,6 +2965,22 @@ def _non_empty(v):
     if isinstance(v, str):
         return bool(v.strip())
     if isinstance(v, (list, dict)):
+        return len(v) > 0
+    return True
+
+
+def _contract_filled(v):
+    """A contract field is 'filled' when it carries a real value (not the null
+    template).  `[]` is a real answer for list fields such as
+    unresolved_citations/root_causes (0 items), so it counts as filled; an empty
+    dict stays unfilled (a `{}` fixed_source is not a deliverable record)."""
+    if v is None:
+        return False
+    if isinstance(v, str):
+        return bool(v.strip())
+    if isinstance(v, list):
+        return True
+    if isinstance(v, dict):
         return len(v) > 0
     return True
 
@@ -3520,7 +3553,7 @@ def _validate_contract(result_path: Path, contract, out_dir: Path) -> dict:
         if val is _CONTRACT_MISSING:
             missing.append(k)
             continue
-        if _non_empty(val):
+        if _contract_filled(val):
             filled_names.append(k)
         if val is None or (isinstance(val, str) and not val.strip()):
             null.append(k)
@@ -3949,10 +3982,11 @@ def cmd_finalize(wk_dir: Path, out_dir: Path, result: dict) -> None:
         result.setdefault("uncertainty", []).append("输出契约或产物路径复核未通过，已降级 partial。")
     result["contract_validation"] = validation
     result["uncertainty"] = list(dict.fromkeys(result.get("uncertainty", [])))
-    # 分步执行（prep→…→finalize）也把脚本版本写入运行元数据，run 已写则保持一致。
+    # 分步执行（prep→…→finalize）也把脚本版本写入运行元数据；始终记录当前脚本
+    # 版本，避免加载上一轮 result.json 后把旧版本号原样保留（版本升级后重跑 finalize
+    # 仍会留下旧 version 的假证据）。
     _runtime = result.setdefault("runtime", {})
-    if not _runtime.get("script_versions"):
-        _runtime["script_versions"] = {"latex.py": "1.8.5", "_common.py": "1.6.0"}
+    _runtime["script_versions"] = {"latex.py": "1.8.6", "_common.py": "1.6.0"}
     C.write_result(result)
     print(json.dumps({"status": status, "build": build.get("status", "unknown"),
                       "root_causes": len(root_causes), "changes": len(records),
@@ -4304,7 +4338,7 @@ def cmd_run(in_dir: Path, wk_dir: Path, out_dir: Path, result: dict) -> dict:
     cmd_check(wk_dir, result)
     cmd_finalize(wk_dir, out_dir, result)
     result.setdefault("runtime", {})["elapsed_seconds"] = round(time.time() - t0, 1)
-    result["runtime"]["script_versions"] = {"latex.py": "1.8.5", "_common.py": "1.6.0"}
+    result["runtime"]["script_versions"] = {"latex.py": "1.8.6", "_common.py": "1.6.0"}
     C.write_result(result)
     try:
         data = C.read_json(out_dir / "result.json", {}) or {}

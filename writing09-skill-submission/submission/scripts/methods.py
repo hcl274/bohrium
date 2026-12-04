@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""methods.py — 方法与实验章节写作 (v2.7.0)：抽取 → 写稿 → 回映射校验 → 交付。
+"""methods.py — 方法与实验章节写作 (v2.7.1)：抽取 → 写稿 → 回映射校验 → 交付。
 
 把散落的实验材料（配置/日志/代码/CSV/数据说明/依赖/笔记/PDF 文本层）自动
 抽取成带 file:line 的事实库，Agent 写自然正文（无需 [S#] 标记），build 把
@@ -1209,6 +1209,11 @@ _PARAM_ALIASES = {
     "trainsize": "train_size", "train_ratio": "train_size",
     # LoRA 风格键：rank/r 与 alpha 归并到单字母规范键，使笔记/配置可互比。
     "lora_r": "r", "lora_rank": "r", "rank": "r", "lora_alpha": "alpha",
+    # DDPM β 调度：CLI --beta1/--betaT 与 config beta_1/beta_T 是同一物理量
+    # （前向过程方差调度的起点/终点）。此前 beta1 vs beta_1、betat vs beta_t
+    # 被当成四个不同参数：参数表出现重复行，且 CLI/config 取值不一致时冲突
+    # 检测漏报。归并到带下划线的 config 写法。
+    "beta1": "beta_1", "betat": "beta_t",
 }
 
 
@@ -2564,9 +2569,10 @@ def _verification_checks(review, state, facts, param_rows, draft="", out_dir=Non
 
     ratios = int(review.get("prose_ratios", 0))
     mapped_ratios = int(review.get("mapped_ratios", 0))
-    if ratios:
-        add("V-RATIO", "正文划分比例可回溯", ratios, mapped_ratios,
-            max(0, ratios - mapped_ratios))
+    # 与 V-SRC-VER/V-SRC-CMD 一致：无划分比例也写入零命中台账，避免干净
+    # 终稿的 verification.checks 缺 V-RATIO 条目（SKILL 承诺逐项写入）。
+    add("V-RATIO", "正文划分比例可回溯", ratios, mapped_ratios,
+        max(0, ratios - mapped_ratios))
 
     # 含糊词（W01）与去模板化（humanize）：build 每轮都执行扫描，
     # 零命中也要写台账（checked=1/passed=1），否则干净终稿的
@@ -3536,7 +3542,7 @@ def cmd_finalize(wk_dir, out_dir, result):
     result["runtime"] = {
         "requests": 0,
         "elapsed_seconds": round(time.time() - started, 3) if started else result.get("runtime", {}).get("elapsed_seconds", 0),
-        "script_versions": {"methods.py": "2.7.0"},
+        "script_versions": {"methods.py": "2.7.1"},
     }
     # 写盘 → 重读 → 校验契约（保证 output_contract 字段真的落到了 result.json）
     C.write_result(result)
@@ -3993,10 +3999,37 @@ def cmd_selftest(wk_dir, result):
     ]
     v270_caught = [n for n, ok in v270_checks if ok]
     v270_missed = [n for n, ok in v270_checks if not ok]
+    # v2.7.1 回归：DDPM β 调度 CLI/config 写法归并（beta1↔beta_1、betat↔beta_t）。
+    # 此前 beta1 vs beta_1 被当成不同参数：参数表重复行 + 冲突检测漏报；同时
+    # 修复无划分比例时 verification.checks 缺 V-RATIO 台账条目。
+    beta_alias_ok = (_canon_key("beta1") == "beta_1"
+                     and _canon_key("betat") == "beta_t"
+                     and _canon_key("betaT") == "beta_t")
+    Fb = Facts()
+    Fb.add("config.yaml", 1, "config", "beta_1", 0.0001,
+           quote="beta_1: 1e-4", path="diffusion.beta_1")
+    Fb.add("train.log", 1, "cli", "beta1", 0.0002,
+           quote="--beta1 2e-4", path="beta1")
+    beta_alias_conflict = find_conflicts(Fb.to_dict())
+    Fb2 = Facts()
+    Fb2.add("config.yaml", 1, "config", "beta_1", 0.0001,
+            quote="beta_1: 1e-4", path="diffusion.beta_1")
+    Fb2.add("train.log", 1, "cli", "beta1", 0.0001,
+            quote="--beta1 1e-4", path="beta1")
+    beta_alias_same_ok = not find_conflicts(Fb2.to_dict())
+    vr_checks = _verification_checks({"prose_ratios": 0, "mapped_ratios": 0}, {}, [], [])
+    v271_checks = [
+        ("beta_cli_config_alias_canonical", beta_alias_ok),
+        ("beta_cli_config_alias_conflict", len(beta_alias_conflict) == 1),
+        ("beta_cli_config_alias_same_value_ok", beta_alias_same_ok),
+        ("v_ratio_ledger_zero_hit_written", any(c["id"] == "V-RATIO" for c in vr_checks)),
+    ]
+    v271_caught = [n for n, ok in v271_checks if ok]
+    v271_missed = [n for n, ok in v271_checks if not ok]
     all_cases = (len(cases) + len(extract_checks) + len(extra_checks) + len(new_checks)
-                 + len(style_checks) + len(v270_checks))
-    all_caught = caught + extract_caught + extra_caught + new_caught + style_caught + v270_caught
-    all_missed = missed + extract_missed + extra_missed + new_missed + style_missed + v270_missed
+                 + len(style_checks) + len(v270_checks) + len(v271_checks))
+    all_caught = caught + extract_caught + extra_caught + new_caught + style_caught + v270_caught + v271_caught
+    all_missed = missed + extract_missed + extra_missed + new_missed + style_missed + v270_missed + v271_missed
     print(json.dumps({"cases": all_cases, "caught": all_caught, "missed": all_missed,
                       "caught_count": len(all_caught)}, ensure_ascii=False))
 

@@ -2,7 +2,7 @@
 
 从稿件与文献库出发，完成引用提取（数值 `[N]`、LaTeX `\cite{key}`、著者—出版年、脚注，并排除方程号等非引用数字）、确定性去重、事务式编号同步、论断级引用重定位、论断支持五档核验、DOI 三态核验、计划式编辑锚点与格式转换（GB/T 7714 / 著者-出版年制 / APA），交付可继续编辑的稿件与同步文献表（BibTeX/RIS/CSV 三种导出）。
 
-版本 1.6.0。
+版本 1.6.1。
 
 ## 解决什么问题
 
@@ -60,7 +60,7 @@ python3 scripts/cite.py insert A000 3  # 可选：锚点处零宽插入新引用
 python3 scripts/cite.py check       # 编号一致 / 无重复 / DOI 格式 / 缺字段标 unknown / 著者—出版年一致性 / 未引用条目 warning（fail>0 退出码 1）
 python3 scripts/cite.py verify      # 论断支持五档 + 可选 CrossRef DOI 三态核验（contradicts>0 或网络失败退出码 1）
 python3 scripts/cite.py finalize    # 组装 manuscript.md + bibliography.csv/.bib/.ris + ledger.csv + dedup_report.md + citation_placement.json + result.json
-python3 scripts/cite.py selftest    # 负例自测（27 例，漏检退出码 1）
+python3 scripts/cite.py selftest    # 负例自测（31 例，漏检退出码 1）
 ```
 
 端到端自测（临时目录 + 环境变量覆盖 `/input`、`/app/work`、`/app/output`）：

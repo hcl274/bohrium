@@ -1001,7 +1001,7 @@ def _mark_figure_labels(blocks: list) -> int:
     marks = 0
     fig_captions = [b for b in blocks
                     if b.get("type") == "caption" and not b.get("chrome")
-                    and re.match(r"^(?:Fig(?:ure)?\.?\s*\d+|图\s*\d+)",
+                    and re.match(r"^(?:Fig(?:ure)?\.?\s*[1-9]\d*|图\s*[1-9]\d*)",
                                  b.get("text", "").strip(), re.I)]
     for cap in fig_captions:
         for b in blocks:
@@ -1245,9 +1245,9 @@ _APPENDIX_HEADING_RE = re.compile(
 _CAP_NUM_RE = r"(?:[A-Z]\.)?\d+"
 
 _CAPTION_RE = re.compile(
-    r"^(Fig(?:ure)?\.?\s*(?:[A-Z]\.)?\d+|图\s*\d+|"
-    r"Table\s+(?:[A-Z]\.)?\d+|表\s*\d+|"
-    r"Scheme\s+\d+|Algorithm\s+\d+|Equation\s*\d+)",
+    r"^(Fig(?:ure)?\.?\s*(?:[A-Z]\.)?[1-9]\d*|图\s*[1-9]\d*|"
+    r"Table\s+(?:[A-Z]\.)?[1-9]\d*|表\s*[1-9]\d*|"
+    r"Scheme\s+[1-9]\d*|Algorithm\s+[1-9]\d*|Equation\s*[1-9]\d*)",
     re.IGNORECASE,
 )
 
@@ -1294,6 +1294,32 @@ def _collapse_appendix(text: str) -> str:
     if not sep:
         return _collapse_letterspacing(text)
     return first + sep + _collapse_letterspacing(rest)
+
+
+_CLAUSE_HINT_RE = re.compile(
+    # Finite verbs / clause openers that mark a "N. " line as a wrapped
+    # footnote or list sentence rather than a section title.  Gerunds are
+    # deliberately absent so a real noun-phrase title is never rejected.
+    r"\b(?:is|are|was|were|be|been|being|am|has|have|had|do|does|did|"
+    r"can|could|shall|should|will|would|may|might|must|"
+    r"Since|Considering|Given|Although|Though|Despite|Whereas|Unless|Until|"
+    r"Because|While|When|Whenever|If|After|Before|As)\b|"
+    r"\b(?:show|shows|showed|shown|report|reports|reported|note|notes|noted|"
+    r"use|uses|used|propose|proposes|proposed|describe|describes|described|"
+    r"require|requires|required|learn|learns|learned|train|trains|trained|"
+    r"test|tests|tested|perform|performs|performed|include|includes|included|"
+    r"contain|contains|contained|follow|follows|followed|discuss|discusses|discussed|"
+    r"argue|argues|argued|present|presents|presented|find|finds|found|"
+    r"achieve|achieves|achieved|obtain|obtains|obtained|lead|leads|led|"
+    r"make|makes|made|say|says|said|call|calls|called|refer|refers|referred|"
+    r"define|defines|defined|consider|considers|considered|implement|implements|implemented|"
+    r"provide|provides|provided|improve|improves|improved|reduce|reduces|reduced|"
+    r"increase|increases|increased|apply|applies|applied|build|builds|built|"
+    r"compute|computes|computed|measure|measures|measured|compare|compares|compared|"
+    r"observe|observes|observed|demonstrate|demonstrates|demonstrated|"
+    r"indicate|indicates|indicated|suggest|suggests|suggested|assume|assumes|assumed)\b",
+    re.IGNORECASE,
+)
 
 
 def _is_heading_text(text: str) -> bool:
@@ -1356,15 +1382,27 @@ def _is_heading_text(text: str) -> bool:
     # and long real headings are Title-Case phrases with few lowercase words
     # ("4 Measuring and Preventing Memorization Of Benchmarks"); multi-level
     # numbers ("2.1 ...") do not match this pattern at all.
-    m_foot = (re.match(r"^(\d{1,2})\s+(\S.*)$", text)
-              or re.match(r"^(\d{1,2})\.\s+(\S.*)$", text))
-    if m_foot:
-        rest = m_foot.group(2)
+    m_foot_space = re.match(r"^(\d{1,2})\s+(\S.*)$", text)
+    m_foot_dot = re.match(r"^(\d{1,2})\.\s+(\S.*)$", text)
+    if m_foot_space or m_foot_dot:
+        rest = (m_foot_space or m_foot_dot).group(2)
         words = rest.split()
         sentence_flow = bool(words and
                              sum(1 for w in words if w[:1].islower()) / len(words) > 0.5)
-        if len(text) > 40 and (sentence_flow or re.search(r"[.!?。！？]$", rest)):
-            return False
+        if m_foot_space:
+            if len(text) > 40 and (sentence_flow or re.search(r"[.!?。！？]$", rest)):
+                return False
+        else:
+            # "N. " is also the standard numbered-section form.  A title-case
+            # noun phrase ("3. Visualization, ablation, and modes of error")
+            # stays a heading; a sentence-like remainder — clause opener/finite
+            # verb, a URL, or trailing sentence punctuation — is a wrapped
+            # footnote/list line ("1. Since the publication of ...",
+            # "3. "Region" is a generic term ...", "2. http://...").
+            if len(text) > 40 and (bool(_CLAUSE_HINT_RE.search(rest))
+                                   or re.search(r"(?:\b(?:https?|ftp)://|\bwww\.|\bhttp\b)", rest, re.I)
+                                   or re.search(r"[.!?。！？]$", rest)):
+                return False
     # A bare "N." followed by prose is a list number or a wrapped caption line
     # ("10. The responses are ...", "34. Right: ..."), not a section heading.
     # Real numbered sections use either a short title-like remainder or a
@@ -1943,7 +1981,11 @@ def classify_blocks(blocks: list) -> list:
                 centered = (gx0 - left >= 10.0) and (right - gx1 >= 10.0)
             else:
                 centered = None
-            if _looks_like_formula(merged, centered):
+            # A numbered equation whose number is embedded in the main line
+            # ("... k ŵ k 2 . (5)") still looks like a formula on its own even
+            # though the merged script fragments appended behind the number
+            # defeat the trailing-number and token-count heuristics.
+            if _looks_like_formula(merged, centered) or _looks_like_formula(text, centered):
                 t = "formula"
         # Track the caption chain so the reference-zone continuation check
         # above can follow multi-line, multi-sentence captions.
@@ -2044,6 +2086,11 @@ def _heading_continuation(blocks: list, heading: dict) -> str:
         if not t or len(t.split()) > 6:
             continue
         if re.search(r"[.!?。！？]\s*$", t):
+            continue
+        # A run-in subheading followed by body text ("Supervised pre-training.
+        # We discriminatively pre-trained ...") is not a wrapped title line;
+        # a real title continuation has no sentence break inside it.
+        if re.search(r"[.!?。！？]\s+\S", t):
             continue
         if not (t[0].isupper() or t[0].isdigit()):
             continue
@@ -2445,7 +2492,7 @@ def _attach_caption(page: int, bbox: list, caption_blocks: dict):
     for b in caption_blocks.get(page, []):
         cx0, cy0, cx1, cy1 = b["x0"], b["y0"], b["x1"], b["y1"]
         text = b["text"].strip()
-        is_table_caption = bool(re.match(r"^(Table\s*(?:[A-Z]\.)?\d+|表\s*\d+)", text, re.IGNORECASE))
+        is_table_caption = bool(re.match(r"^(Table\s*(?:[A-Z]\.)?[1-9]\d*|表\s*[1-9]\d*)", text, re.IGNORECASE))
         overlap_x = min(tx1, cx1) - max(tx0, cx0)
         if overlap_x <= 0:
             # A caption centred on the page (not on the tabular) is still the
@@ -2478,7 +2525,7 @@ def _attach_caption(page: int, bbox: list, caption_blocks: dict):
             best.get("caption_blocks", [best["id"]]))
 
 
-_TABLE_CAPTION_RE = re.compile(r"^(?:Table|TABLE|表)\s*(?:[A-Z]\.)?\d+", re.IGNORECASE)
+_TABLE_CAPTION_RE = re.compile(r"^(?:Table|TABLE|表)\s*(?:[A-Z]\.)?[1-9]\d*", re.IGNORECASE)
 
 
 def _is_table_caption(text: str) -> bool:
@@ -2497,8 +2544,8 @@ def _caption_line_start(ws: list, split_gap: float) -> bool:
         return False
     first = (cells[0][4] or "").strip()
     joined = " ".join((c[4] or "") for c in cells).strip()
-    cap_re = r"^(?:Table|表)\s*(?:[A-Z]\.)?\d"
-    fig_re = r"^(?:Fig(?:ure)?\.?|图)\s*(?:[A-Z]\.)?\d"
+    cap_re = r"^(?:Table|表)\s*(?:[A-Z]\.)?[1-9]\d*"
+    fig_re = r"^(?:Fig(?:ure)?\.?|图)\s*(?:[A-Z]\.)?[1-9]\d*"
     return bool(re.match(cap_re, joined, re.I) or re.match(fig_re, joined, re.I)
                 or re.match(cap_re, first, re.I) or re.match(fig_re, first, re.I))
 
@@ -3554,7 +3601,7 @@ def _extract_figures(pdf_path: Path, blocks: list, tables: list | None = None,
     # emitted.  Lettered appendix captions ("Figure G.20: ...") count as
     # figures even though their text-box artwork has no raster strokes.
     captions = [b for b in blocks if b["type"] == "caption"
-                and re.match(r"^(?:Fig(?:ure)?\.?\s*(?:[A-Z]\.)?\d+|图\s*\d+)",
+                and re.match(r"^(?:Fig(?:ure)?\.?\s*(?:[A-Z]\.)?[1-9]\d*|图\s*[1-9]\d*)",
                              b["text"], re.I)]
     panels = {cap["id"]: [] for cap in captions}
     for f in figures:
@@ -3652,7 +3699,11 @@ def _extract_formulas(blocks: list) -> list:
         # Detached limits/fractions remain in raw_text and components, but do
         # not erase the usable formula line merely because their exact order is
         # uncertain.
-        normalized = (b.get("group_text") or b["text"]).strip()
+        # A numbered equation keeps the clean main line as its primary text
+        # (the equation number is carried in `number`); a merged fragment
+        # group is only used when there is no number, so "(pos,2i)"-style
+        # unnumbered math is not lost.
+        normalized = (b["text"] if num else (b.get("group_text") or b["text"])).strip()
         text = normalized
         repairs = []
         if len(raw_blocks) > 1:
@@ -3819,7 +3870,7 @@ _AFFIL_KEYWORDS = re.compile(
     r"Center|Centre|Academy|\bCorp\.?\b|\bInc\.?\b|\bLtd\.?\b|Hospital|"
     r"Google|DeepMind|OpenAI|Microsoft|Amazon|IBM|Apple\b|Facebook|Meta\b|Tencent|Baidu|Alibaba|Huawei|"
     r"医院|大学|学院|研究所|研究院|实验室|研究中心|学院|系|"
-    r"@[a-z0-9.\-]+\.[a-z]{2,}|Beijing|Shanghai|Guangzhou|Shenzhen|Hangzhou|Nanjing|Wuhan|"
+    r"@[a-z0-9.\-]+\.[a-z]{2,}|Beijing|Shanghai|Guangzhou|Shenzhen|Hangzhou|Nanjing|Wuhan|Berkeley|"
     r"\bChina\b|\bUSA\b|United States|\bUK\b|Germany|France|Japan|Korea)",
     re.IGNORECASE,
 )
@@ -4018,8 +4069,8 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
             continue
         if not re.search(r"[A-Za-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", t):
             continue  # numeric tick labels / footnote markers are not authors
-        if re.match(r"^\(Version\s|^\(v\d|^arXiv:", t, re.I):
-            continue  # version stamp is not an author or an affiliation
+        if re.match(r"^\(Version\s|^\(v\d|^arXiv:|^(?:Tech|Technical)\s+[Rr]eport", t, re.I):
+            continue  # version stamp / tech-report banner is not an author or an affiliation
         if (len(t.split()) <= 6 and "," not in t
                 and re.search(r"@\s*[A-Za-z0-9.\-]+\s*\.\s*[A-Za-z]{2,}", t, re.I)):
             continue  # standalone contact e-mail line: not an author, not an affiliation
@@ -4090,6 +4141,10 @@ def _extract_title_meta(blocks: list, page_dims: dict | None = None) -> dict:
                 continue
             if page_w > 0 and (b["x1"] - b["x0"]) > 0.75 * page_w:
                 continue  # full-width title/abstract lines are not credits
+            # Brace-wrapped contact lines ("{a, b}@x.edu") are e-mail, not
+            # affiliations; the fallback must not turn them into affiliations.
+            if t.startswith("{") and "@" in t:
+                continue
             if not (_AFFIL_KEYWORDS.search(t) or t.startswith("{")
                     or t.startswith("\u2022")):
                 misses += 1

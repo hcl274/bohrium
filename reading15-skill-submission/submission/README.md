@@ -108,7 +108,12 @@ python3 scripts/graph.py demo      # 用 resources/demo_corpus.json + demo_graph
 
 ## 变更记录
 
-见 `CHANGELOG.md`。v1.3.0 摘要：
+见 `CHANGELOG.md`。v1.3.1 摘要：
+
+- AUTO_EXTRACT 数值结果（value）补抽：新增 `bits/dim` 单位 + 「Inception score / FID(score) + of/is/=/（ + 数字」窄句式，扩散/分数模型论文（DDPM×Score-SDE）的 IS/FID/bits-dim 数值不再漏抽（value 1→14、reports_value 0→5，fail 0）。
+- 已知基线限制：method 名称小写/复数或裸缩写（diffusion models / DDPM）不被 `_AUTO_METHOD_RE` 抽取，" >" 块引用表格行未被语料构建器判为 table，导致 AUTO 基线的 reports_value 为同段配对且 metric 为占位；跨段 reports_value 仍由 selftest 夹具验证。
+
+v1.3.0 摘要：
 
 - AUTO_EXTRACT 跨段 reports_value：value 所在段或相邻同节段出现 method 且窗口含报告 cue（achieve/report/obtain/score/达到/取得）才建 method→value 边，quote 扩到两端句区间（跨段 = 两段整句换行拼接，逐字可核实）；无 method/无 cue 不建边（不造假）。
 - 段落打分与预算：段落打分 = 含数值数 + 方法词命中数 + 结果词命中数；max_paragraphs（case params / env）给定 k 时每篇取 top-k 段，默认不截断（不超请求预算）；节点预算每篇 ≤ 22 按类型配比（method>value>dataset>task>researcher）+ 余额回填。

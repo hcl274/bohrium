@@ -48,7 +48,7 @@ python3 scripts/notes.py check       # C1–C3 硬校验 + C2b 错页修复建�
 # 只改 quote_ok=false / anchor_state=not_found 的条目；按 suggested_page+repair 改错页；逐条核对 warnings
 python3 scripts/notes.py finalize    # 无条件组装最终产物 + requirements/main_result + TSV/JATS/validation + output_contract 门禁
 python3 scripts/notes.py query -- reading order   # 检索知识点（可复用性入口）
-python3 scripts/notes.py selftest    # 端到端 + 负例 + DOCX + 双栏 + 1.4.0 新机制（不触碰 /input）
+python3 scripts/notes.py selftest    # 端到端 + 负例 + DOCX + 双栏 + 1.4.1 新机制（不触碰 /input）
 ```
 
 > 复用提示：`knowledge.jsonl` 一行一条知识点，可直接 `grep -i "关键词" output/knowledge.jsonl`，

@@ -451,6 +451,10 @@ def main(argv=None):
             elif not entry_hash:
                 missing_hash_segments.append(sid)
 
+        # v1.4.1：masked_token_missing/unknown 与 source_hash_mismatch 是追加在
+        # check_segment 返回之后的硬失败，必须重算 pass——否则只写入 checks[].failures
+        # 却不进 fail_count/failed_segments，agent 按 failed_segments 重译时漏掉错段。
+        chk["pass"] = not chk["failures"]
         checks.append({"id": sid, "pass": chk["pass"],
                        "failures": chk["failures"], "warnings": chk["warnings"]})
         if is_not_done:

@@ -1,5 +1,14 @@
 # 变更记录
 
+## 1.6.1 — 2026-12-03
+
+修复（BART 真实论文第七轮全流程自测发现，`skill-tests3/writing04/input-r7`，case `w04-bart-refs-007`，34 条文献（去重后 33）+ 60 处引用标记 + Fig./Table/Sect. 非引用数字与 1 组 arXiv/正式版重复）：
+
+- **否定词冲突误判 contradicts（关键修复）**：`_negation_contradiction` 1.5.4 起方向化（内容词必须在否定词之后）但仍保留 ≤24 字符窗口，把 BART 稿「…there is no easy extractive summary of the document.」（`no` + 两个修饰词 + `summary`，语义上描述 XSum 的高抽象性、并非否定 summary）误判为 `contradicts`（真实论文 1 处硬失败，verify 退出码 1）。1.6.1 起把「字符窗口」改为「夹词数」：否定词与条目内容词之间至多夹 1 个词（约 `does not use X` / `without X` / `uses no X`）才判 contradicts，两个以上夹词降级为 unverified/partial 等诚实档位、不再硬失败。自测新增 `negation_contradiction_intervening_words`（`no easy extractive summary` 不判 contradicts、`does not use attention` 仍判 contradicts）。
+- **editor 字段回退 authors**：BibTeX `@proceedings`/`@book` 只有 `editor`（如 BART 稿的 `agirre2007semantic`）时，原实现 `authors` 为空并误报 `missing_authors` warning；1.6.1 起 `editor` 在无 `author`/`authors`/`au` 时回退为 `authors`，不再误报。
+- **BART 全链路回归（input-r7）**：34→33 条（`mnli`/`williams2018broad` 同题名同作者不同年份，按 arXiv/正式版自动合并）；编号 1..33 连续、`citation_audit.json` applied（base/after 双哈希 + collision_check/expected_text_check=ok + before/after 快照）；verify 五档 11/24/3/0/36，contradicts 由 1→0（修复后）；DOI 三态 unchecked=1 + skipped=32 **零伪造**（仅 bert 保留原始 DOI `10.18653/v1/N19-1423`，其余无 DOI 不编造）；12 处 Fig./Table/Sect. 非引用整数全部落入 `non_citation_offsets`；anchor 60 处 + insert A000 零宽插入 `[3]`（position 1793，精确定位无漂移）+ 二次 renumber 恒等路由 74 标记；et al./e.g./i.e./Fig. 缩写句点不误拆，place needs_review=0 无裸尾引用；自测 30→31 例全过。
+- **版本号 1.6.0→1.6.1**。
+
 ## 1.6.0 — 2026-12-03
 
 修复（第四轮遗留缺陷 + SqueezeNet 第六轮全流程回归，`skill-tests3/writing04/input-r3`/`input-r6`）：

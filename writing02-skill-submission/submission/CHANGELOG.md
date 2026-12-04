@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1 — 2026-12-03
+
+- 第 7 轮新论文自测（DeBERTa 摘要 + 引言前四段真实文本，`w02-deberta-abstract-intro-001`）：prepare→verify→repair→finalize 全链路跑通；未改原文 0 fail（8 段 fail_count=0、finalize status=ok、missing_information 为空）；数字保护 span（`89.9` 被改为 `89.7` 时 `protected_changed=89.9` + `number_fabricated=89.7` 必报并回退）；相似度阈值（整句重写 `rewrite_not_edit(sim=0.24)` + `type_mismatch` 必报并回退，正常 grammar/punctuation/word_choice/terminology 最小编辑不误报）；否定辖域/同义黑名单对照不误报（含 `not only ... but` 加逗号的最小编辑保留否定、6 处良性修改 0 误报）；作者-年份引用保护（`Vaswani et al., 2017` 整体 citation，篡改为 `2018` 时 `protected_changed` 必报并回退，selftest 无逗号 `Devlin et al. 2019` 检测断言通过）；no-change 行（finalize 输出 21 条覆盖度行：5 段级 + 16 句级，`coverage.unchanged_sentences/unchanged_segments` 计数正确）。
+- 本轮未发现需改动的功能性缺陷（保守原则：不做无依据的行为变更）；`repair` 确定性回退 3 句、`rejected_changes` 显式记录 3 条（含 reject_reasons），被回退句与良性修改均正确落盘。
+- selftest 保持 46/46 负路径全命中、14 对照 0 误报、12 检测断言、3 语域、repair/change/no-change/glossary 端到端断言全通过（`all_passed=true`）。
+- 版本号：SKILL.md frontmatter、README、`polish.py`/`_checks.py`/`_common.py` 同步为 1.5.1。
+
 ## 1.5.0 — 2026-12-03
 
 - 修复（无逗号作者-年份引用盲点，r5/r6 遗留 ①）：`Devlin et al. 2019`（无逗号、含 et al./and 与 4 位年）此前只把年份当裸数字保护，作者名改动漏报。`_CITE_AUTHYEAR_RE` 新增多作者无逗号分支（`Author et al. 2019`、`Author and Other 2019`），整体注册为 citation span（内部年份不再落为裸数字）；`et al., 2019`/`et al. (2019)` 兼容保持；单作者无逗号（`Smith 2019`）保守不注册，避免普通专名+数字误当引用。`_JOURNAL_SIGNAL_RE` 同步该形态作为期刊论文信号。

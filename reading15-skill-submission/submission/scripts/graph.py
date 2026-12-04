@@ -39,7 +39,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 # ---------------------------------------------------------------------------
 # Input discovery (JATS-style JSON, NOT PDF)
@@ -1406,7 +1406,14 @@ def cmd_demo(skill_root: Path, wk_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 _AUTO_VALUE_RE = re.compile(
-    r"(?<![\w.])([-+]?\d+(?:\.\d+)?\s*(?:%|BLEU|F1|EM|ppl|points?))(?![A-Za-z0-9])", re.I)
+    r"(?<![\w.])([-+]?\d+(?:\.\d+)?\s*(?:%|BLEU|F1|EM|ppl|points?|bits/dim))(?![A-Za-z0-9])", re.I)
+# 指标 cue + 裸数值（v1.3.1）：扩散/分数生成模型论文常报告 Inception score / FID
+# 这类不带 %/BLEU 等单位的数值结果，旧正则漏抽，导致 value 节点与 reports_value 边
+# 双双为 0。只认「Inception score / FID(score) + of/is/=/（ + 数字」窄句式，
+# 并把 bits/dim 加入 _AUTO_VALUE_RE 的单位表，避免把方程号/页码/引用号当数值。
+_AUTO_VALUE_METRIC_RE = re.compile(
+    r"(?i)\b(?:inception\s+score|fid(?:\s+score)?)\s*(?:of\s+|is\s+|=\s*|\(\s*)"
+    r"([-+]?\d+(?:\.\d+)?)(?![A-Za-z0-9]|\s*\.\d)")
 _AUTO_METHOD_RE = re.compile(
     r"([A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,4})\s+(model|method|architecture|mechanism|attention|layer|network|embedding|objective)\b")
 _AUTO_DATASET_RE = re.compile(
@@ -1583,6 +1590,8 @@ def _auto_extract(wk_dir: Path, corpus: dict, vocab: dict = None, max_paragraphs
             continue
         score = _score_paragraph(text)
         for m in _AUTO_VALUE_RE.finditer(text):
+            add_node(m.group(1).strip(), "value", sid, pid, text, score)
+        for m in _AUTO_VALUE_METRIC_RE.finditer(text):
             add_node(m.group(1).strip(), "value", sid, pid, text, score)
         for m in _AUTO_METHOD_RE.finditer(text):
             add_node(f"{m.group(1)} {m.group(2)}".strip(), "method", sid, pid, text, score)

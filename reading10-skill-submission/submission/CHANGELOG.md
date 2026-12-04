@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.4.1 (2026-12-03)
+
+修复（T5 arXiv:1910.10683v4 JMLR Markdown 全文第 7 轮自测发现，210k 字符）：
+
+- **无空行普通标题切章失败 → 全文坍缩为单节**：T5 转写的章节标题是**不带 `#`** 的
+  普通行（"Abstract"/"1. Introduction"/"2.1 Model"），且前后无空行；v1.3.8 只给
+  ATX `#` 标题行补空行，普通标题行整篇被并成一个 Front matter（1 节 210930 字符）。
+  `_sections_from_text` 的空行补齐改为 `_atx.match(_ln) or _is_heading(_ln)`，
+  普通编号/关键词标题行同样两侧补空行，T5 恢复 42 节（Front matter + Abstract +
+  1–4 章及全部子节 + Acknowledgments + Appendix A–E + References）。
+- **图内大字号标签被转换器写成 `#` 标题 → 误切章**：`# T5`/`# Language model`/
+  `# Prefix LM` 是 Figure 1/4 的图内标签，v1.3.9 的「首个真实章节后无条件信任 `#`」
+  会把它们切成空章节。新增 `_figure_captionish`：`#` 行剥前缀后不是编号/关键词/
+  附录标题时，若**下一段是块引用（`>`）或 "Figure N:"/"Table N:" 题注**则降级为正文，
+  否则仍信任自由文本 `#` 标题（DOCX Heading1 不回归）。
+- **`_is_numbered_appendix_heading("T5")` 误判**：裸「字母+数字」无后缀标点、无标题词
+  时原实现 `return True`，模型名 "T5" 被当编号附录（`A1.` 的裸编号放行误伤 "T5"/"A1"）。
+  改为 `return bool(m.group(3))`——只放行 "A1."/"A1)"，不放行 "T5"/"A1"。
+- **运行页眉 "20 Exploring the Limits of Transfer Learning" 误当编号章节**：JMLR 每页
+  页眉（页码 + 论文标题）部分未进 `>` 块引用，被当 6 词标题章节。编号分支新增守卫：
+  `^\d{2,}\s`（裸 ≥2 位整数页码，无小数点/句点）+ 标题 ≥5 词 → 拒绝。
+- 其他：`_VERSION`→1.4.1，SKILL.md/README/example_result 同步；selftest 新增
+  `plain_heading_no_blank_line`/`numbered_appendix_bare` 两组（共 56 组全部通过，54 组不回归）；
+  T5 r7 全链路 status=ok、42 节、core_coverage=1.0、verified_citations=74、
+  quote/anchor 0 失败、requirements 6/6 met、finalize 双跑逐字节一致、TSV 220 行一致、
+  JATS well-formed、标题恢复 "Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer"。
+
 ## 1.4.0 (2026-12-03)
 
 从「及格」到「优秀」的增量：任务覆盖矩阵、主答案内联、错页自动修复建议、label_audit、

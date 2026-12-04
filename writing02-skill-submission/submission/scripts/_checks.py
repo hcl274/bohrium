@@ -20,7 +20,7 @@ from pathlib import Path
 
 import _common as C
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 
 # 相似度阈值（difflib.SequenceMatcher.ratio，0–1）：
 # 整句相似度 <0.30 → 该条修改是整句重写冒充最小编辑（rewrite_not_edit，fail）；

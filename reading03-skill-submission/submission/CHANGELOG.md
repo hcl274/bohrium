@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 1.4.1
+
+- **verify.py 硬失败回传修复**：`masked_token_missing`/`masked_token_unknown`（S10）与 `source_hash_mismatch`（S11）是在 `check_segment()` 返回之后才追加进 `checks[].failures` 的硬失败，但 `chk["pass"]` 未随追加重算——它们只写进 `checks` 明细，却不进 `fail_count`/`failed_segments`/`coverage`。后果：agent 按 SKILL 第 6 步只读 `failed_segments` 重译时会漏掉「只丢了专名占位符」或「译错段（哈希不一致）」的段落；`source_hash_mismatch` 场景下 verify stdout 甚至报 `fail_count=0` 而 finalize 却记 required 缺口，两处口径不一致。现在追加完所有硬失败后重算 `chk["pass"] = not chk["failures"]`，S10/S11 硬失败正确进入 fail_count/failed_segments/coverage（与 finalize 的 required 缺口口径一致）。原 selftest 31 组 `ok:true` 全过（旧断言扫描 `checks` 明细，未发现此口径差）。
+- 回归：input-r7（BART 全文，v1.4.1 遮蔽路径）真实中文样本（标题/作者块/摘要/引言）跑通 prepare→gen_translations→verify→finalize：113 段、19 完成、94 显式 skipped、fail 0、warn 0、术语一致率 1.0、source_hash 账本 0 缺失、S4 数字多重集 0 缺失、S10 占位符守恒 0 缺失、S12 长度比 0 误报；translation.md 回填后 0 残留占位符、花括号邮箱 `{mikelewis,yinhanliu,naman }@fb.com`/URL/arXiv/`6 ROUGE`/`1.1 BLEU` 逐字恢复。负例复测：丢专名占位符 `⟪P5⟫`(BERT) → fail_count=1 + `masked_token_missing` + finalize required 缺口；错 source_hash → fail_count=1 + `source_hash_mismatch` + failed_segments；截短译文 → `length_ratio_off=0.03` warning；重复年份多重集 `2017` 丢一个即捕获、双保留不误报。
+- 版本 1.4.0 → 1.4.1（SKILL.md frontmatter 与 `finalize._SCRIPT_VERSIONS`/`runtime.script_versions` 同步）。
+
 ## 1.4.0
 
 - **译前占位符遮蔽（源头防改数，最重要）**：`prepare.mask_text` 把数字/单位后缀/量级词（`400 million`、`110M`、`25 C`、`12.4%`）/公式编号 `(N)`/引用标记 `[N]`/作者-年引用 `(Dai & Le, 2015; Peters et al., 2018; …)`/专名（含数字字母串 GPT-3、驼峰 ImageNet、全大写缩写 OCR，句尾标点不入遮蔽区）/URL/DOI/邮箱 替换为 `⟪Pn⟫`，逐段产出 `masked_text` 与 `mask_map`（`{placeholder, original, kind}`）；agent 只译占位符外文字、占位符原样保留（SKILL.md 第 4 步改为遮蔽工作流）；`finalize` 从译文按 `mask_map` 回填并核对数量守恒——**缺占位符/未声明占位符 = required 缺口（硬失败，status 不得判 ok）**。译文不使用占位符时走旧路径（S4–S9 译后核验）兜底，行为与 ≤1.3.11 完全一致。数字与字母粘连的 token（GPT-3/ResNet-50/16x16/arXiv:2103.00020v1）整体遮蔽不拆开。新增 selftest 夹具 `mask_unit_roundtrip`（遮蔽-还原逐字守恒）/`mask_pipeline_roundtrip`（遮蔽路径 e2e：回填后 status=ok、translation.md 无残留占位符）/`mask_pipeline_missing_placeholder`（吞掉一个数字占位符 → failure + required 缺口 + status≠ok）。

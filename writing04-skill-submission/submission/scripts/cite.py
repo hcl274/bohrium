@@ -54,7 +54,7 @@ from pathlib import Path
 
 import _common as C
 
-_VERSION = "1.6.0"
+_VERSION = "1.6.1"
 
 # ---------------------------------------------------------------------------
 # Bibliography parsing
@@ -247,7 +247,7 @@ def _load_bibliography(in_dir: Path) -> list:
         f = e.get("fields", {})
         if not e.get("key"):
             e["key"] = f.get("id", f.get("citekey", ""))
-        e["authors"] = f.get("author", f.get("authors", f.get("au", "")))
+        e["authors"] = f.get("author", f.get("authors", f.get("au", f.get("editor", ""))))
         e["year"] = f.get("year", f.get("py", f.get("da", "")))
         e["title"] = f.get("title", f.get("ti", ""))
         e["venue"] = f.get("journal", f.get("booktitle", f.get("jo", f.get("t2", ""))))
@@ -2278,14 +2278,16 @@ def _acronym_match(sentence: str, title: str) -> bool:
 
 
 def _negation_contradiction(sentence: str, meta_tokens: set) -> bool:
-    """contradicts 信号：否定词**之后**短窗口内出现条目题名/关键词的内容词。
+    """contradicts 信号：否定词**之后**出现条目题名/关键词内容词，且否定词与该
+    内容词之间至多夹 1 个词（通常为 use/employ 等动词，如 "does not use X"、
+    "without X"、"uses no X"）。
 
-    1.5.4 修复：原实现按「同从句且 |内容词位置 - 否定词位置| ≤ 40」双向匹配，
-    把「Nesterov momentum ... without dampening」（否定修饰 dampening、内容词
-    momentum 在否定词之前）与「(without data augmentation) ... 引
-    FractalNet: ... without residuals」误判为 contradicts（真实 DenseNet 论文
-    第五轮自测：2 处硬失败）。否定语义修饰其后成分，故改为：内容词必须出现在
-    否定词之后、且相距 ≤24 字符（约 3 词），才判为否定该内容的冲突信号。"""
+    1.5.4 修复了方向（内容词必须在否定词之后），但保留 ≤24 字符窗口仍把
+    "there is no easy extractive summary"（no + 两个修饰词 + summary，语义上
+    描述 XSum 的高抽象性、并非否定 summary）误判为 contradicts（BART 真实论文
+    第七轮自测：1 处硬失败）。1.6.1 起把「字符窗口」改为「夹词数」：否定词与
+    内容词之间至多 1 个词，两个以上夹词不再判 contradicts（降级为
+    unverified/partial 等诚实档位，不冒充已核验）。"""
     norm = C.normalize_quote(sentence or "").lower()
     if not _NEGATION_WORD_RE.search(norm):
         return False
@@ -2293,12 +2295,21 @@ def _negation_contradiction(sentence: str, meta_tokens: set) -> bool:
         negs = list(_NEGATION_WORD_RE.finditer(clause))
         if not negs:
             continue
+        toks = list(re.finditer(r"[a-z0-9]+", clause))
         for etok in sorted(meta_tokens):
             if len(etok) < 3:
                 continue
-            for mt in re.finditer(r"\b" + re.escape(etok) + r"\b", clause):
+            for mt in toks:
+                if mt.group(0) != etok:
+                    continue
                 for ng in negs:
-                    if mt.start() > ng.start() and mt.start() - ng.end() <= 24:
+                    if mt.start() <= ng.end():
+                        continue
+                    between = 0
+                    for t in toks:
+                        if ng.end() <= t.start() and t.end() <= mt.start():
+                            between += 1
+                    if between <= 1:
                         return True
     return False
 
@@ -3080,6 +3091,23 @@ def cmd_selftest(skill_root: Path, wk_dir: Path, result: dict) -> dict:
     cases.append(("identical_title_different_paper_not_merged", None, None,
                   "identical_title_different_paper_not_merged"))
     (caught if tc_ok else missed).append("identical_title_different_paper_not_merged")
+    # 1.6.1：否定词与内容词之间夹词数 >1 不判 contradicts（BART 真实论文第七轮
+    # 自测发现："there is no easy extractive summary" 描述 XSum 高抽象性，不是否定
+    # summary；而 "does not use attention" 仍判 contradicts）。
+    neg_fp = _claim_entry_support(
+        entry("xsum-neg", "Don't give me the details, just the summary! topic-aware "
+                          "convolutional neural networks for extreme summarization",
+              "", "N, C", "2018"),
+        "Following [1], we remove the first sentence of the article prior to "
+        "summarizing it, so there is no easy extractive summary of the document.", "")
+    neg_real = _claim_entry_support(
+        entry("attn-neg", "Attention is all you need", "", "V, S", "2017"),
+        "Our model does not use attention", "")
+    neg_ok = (neg_fp["support_status"] != "contradicts"
+              and neg_real["support_status"] == "contradicts")
+    cases.append(("negation_contradiction_intervening_words", None, None,
+                  "negation_contradiction_intervening_words"))
+    (caught if neg_ok else missed).append("negation_contradiction_intervening_words")
     report = {"cases": len(cases), "caught": caught, "missed": missed,
               "caught_count": len(caught)}
     print(json.dumps(report, ensure_ascii=False))
